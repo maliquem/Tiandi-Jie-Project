@@ -1,0 +1,148 @@
+schema_version = 1
+preset = "custom"
+
+[game]
+slug = "smzz"
+title = "Tiandi Jie: Shenmo Zhizun Zhuan (天地劫：神魔至尊傳)"
+platform = "pc_win32_cp950"
+source_lang = "zh"
+target_langs = [
+    "en",
+]
+base_rom_region = "tw"
+writing_direction = "horizontal_ltr"
+endianness = "little"
+quirks = []
+
+[encoding]
+kind = "big5"
+bom = false
+unit_bytes = 1
+newline_token = """
+
+"""
+page_token = "{PAGE}"
+string_align = 1
+pad_byte = 0
+forbid_embedded_terminator = true
+allow_raw_escapes = true
+u16_escape_endian = "little"
+
+[normalization]
+line_endings = "lf"
+fold_smart_quotes = true
+fold_dashes = "--"
+fold_ellipsis = "..."
+fold_cjk_punctuation = true
+strip_invisible = true
+width_mode = "keep"
+diacritics = "error"
+collapse_spaces = false
+trim_lines = false
+
+[font]
+mode = "vwf"
+default_glyph_px = 6
+space_px = 6
+halfwidth_px = 6
+fullwidth_px = 12
+tracking_px = 0
+line_height_px = 13
+cell_w = 12
+cell_h = 12
+bpp = 1
+has_diacritics_pt = false
+has_diacritics_es = false
+needs_vwf_hack = true
+
+[tags]
+default_var_px = 60
+default_var_chars = 10
+ordered_tags = [
+    "%s",
+    "%d",
+    "%X",
+    "<VAR:0>",
+    "<VAR:1>",
+    "<VAR:2>",
+]
+forbid_literal_escapes = true
+
+[wrap]
+mode = "preserve_manual"
+prefer_balanced = false
+hyphenate = false
+min_hyphen_left = 3
+min_hyphen_right = 3
+non_breaking_prefixes = [
+    "Mr.",
+    "Mrs.",
+    "Ms.",
+    "Dr.",
+    "St.",
+    "Sr.",
+    "Sra.",
+    "HP",
+    "MP",
+    "Lv.",
+    "No.",
+]
+allow_page_split = false
+max_pages_default = 1
+strip_trailing_space_per_line = true
+
+[boxes.default]
+can_add_pages = false
+padding_px = 0
+padding_v_px = 0
+speaker_line_cost = 0
+quote_indent_px = 0
+expansion_warn_ratio = 2.5
+preserve_edge_whitespace = false
+forbid_empty = true
+
+[boxes.dialogue]
+match_categories = [
+    "dialogue",
+    "dialogo",
+    "cutscene",
+]
+max_px = 184
+max_lines = 4
+max_pages = 8
+can_add_pages = true
+padding_px = 0
+padding_v_px = 0
+speaker_line_cost = 0
+quote_indent_px = 0
+expansion_warn_ratio = 2.5
+preserve_edge_whitespace = false
+forbid_empty = true
+
+[boxes.menu]
+match_categories = [
+    "ui",
+    "system",
+]
+max_px = 72
+max_lines = 1
+max_pages = 1
+can_add_pages = false
+padding_px = 0
+padding_v_px = 0
+speaker_line_cost = 0
+quote_indent_px = 0
+expansion_warn_ratio = 2.0
+preserve_edge_whitespace = false
+forbid_empty = true
+
+[rules]
+block_on_unreviewed_scenes = true
+block_on_missing_glyph = true
+block_on_overflow = true
+block_on_byte_overflow = true
+block_on_tag_error = true
+block_on_residual_eastern = true
+block_on_roundtrip_mismatch = true
+block_on_unverified_critical_quirks = true
+require_approved_fmv_if_present = true

@@ -1,7 +1,7 @@
 # AGENTS.md — Tiandi Jie Project
 Regras do repositorio para modernizacao e traducao ZH -> EN dos 3 jogos Tiandi Jie (1999-2002).
-Estado atual: Fase 2B de `smzz` concluida (`runtime/smzz/` -> `ddraw.dll` PE32 x86 + `smzz_runtime.ini` em `work/smzz/game/`, widescreen real `428x200` com 41 sitios `.text` + 5 hooks pre-draw `vtable[1]` `.rdata` + centralizacao 4:3/Bink D3D11 lock-safe, suite `13/13` OK).
-Proximo passo: Fase 3 de `smzz` (1999) — extracao/repack de textos (`tools/smzz/`), fonte/word-wrap ingles e traducao `ZH -> EN` via `gametrans`.
+Estado atual: Fase 3A de `smzz` concluida (Fase 2B commitada em `bed6663`; auditoria binaria de texto/fonte em `docs/smzz_localization.md`; pipeline deterministico `tools/smzz/` com round-trip `SHA-256` 100% identico em `80 .MSG` + `40 .DAT` e `10/10` testes OK; `Misc/Tfont.dat` exportado em `traducao/smzz/{font_atlas.png,font_widths.json}`; projeto `gametrans` `traducao/smzz/` indexado com `178` cenas / `5.294` linhas e Passo 1 concluido em `traducao/serie/{biblia_serie.md,glossario_serie.md}` com `89` termos travados).
+Proximo passo: Fase 3B de `smzz` (1999) — lotes de traducao `ZH -> EN` (`Passo 2 -> Passo 3` com Opus/Sonnet e fallback Neon/Hydrogen), hook RAM de strings `.EXE` + VWF/ajuste dos 23 glifos ASCII largos em `ddraw.dll` e reinsercao em staging.
 
 ## 1. Jogos e slugs (medido em `Jogos/`)
 | Slug | Jogo | Ano | Pasta de midia (`Jogos/`) | Midia local |

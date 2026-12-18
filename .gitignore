@@ -24,6 +24,7 @@ tmp/
 *.pdb
 *.redb
 *.redb-lock
+traducao/*/extracted/
 
 # Segredos e ambiente local
 .env

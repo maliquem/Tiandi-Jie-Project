@@ -1,7 +1,7 @@
 # Plano Mestre — Tiandi Jie Project
 Plano tecnico de modernizacao (Win11, No-CD, 1080p/4K, CRT, 60 FPS) e traducao ZH -> EN da trilogia Tiandi Jie.
-Estado atual: Fase 2B de `smzz` pronta (`runtime/smzz/` build PE32 x86 `ddraw.dll` + `smzz_runtime.ini` instalados em `work/smzz/game/`, widescreen real `428x200` com 41 sitios `.text` + 5 hooks pre-draw `vtable[1]` `.rdata` + centralizacao 4:3/Bink D3D11 lock-safe + suite `13/13` OK). Jogo ativo: `smzz` (1999).
-Proximo passo: Fase 3 de `smzz` — parsers/repackers de texto (`tools/smzz/`), fonte/word-wrap ingles e localizacao `ZH -> EN` via `gametrans`.
+Estado atual: Fase 3A de `smzz` pronta (Fase 2B commitada em `bed6663`; auditoria binaria `docs/smzz_localization.md`; pipeline loss-less `tools/smzz/` provando round-trip `SHA-256` 100% identico em `80 .MSG` + `40 .DAT`, suite `10/10` OK; `Tfont.dat` exportado; `traducao/smzz/` inicializado com `178` cenas / `5.294` linhas e Passo 1 da serie sincronizado com `89` termos travados). Jogo ativo: `smzz` (1999).
+Proximo passo: Fase 3B de `smzz` — traducao em lote `Passo 2 -> Passo 3` (`ZH -> EN`, Opus/Sonnet com fallback Neon/Hydrogen), hook RAM de strings `.EXE` + VWF/ajuste dos 23 glifos ASCII largos em `ddraw.dll` e reinsercao.
 
 ## 1. Decisoes fechadas (decisao dela, 2026-12-18)
 - Escopo e ordem: cronologica, um jogo por vez — 1) `smzz` (1999, Shenmo Zhizun Zhuan), 2) `ychjl` (2001, Youcheng Huanjian Lu), 3) `hsj` (2002, Huan Shen Jie).
@@ -32,7 +32,8 @@ Proximo passo: Fase 3 de `smzz` — parsers/repackers de texto (`tools/smzz/`), 
 | 1. Extracao e diagnostico | Pronta | `CD1..2` extraidos em `work/smzz/{cd1,cd2}`, merge No-CD em `work/smzz/game/` (`2,270` arqs) e ficha completa em `docs/smzz.md` |
 | 2A. Runtime moderno Win11 | Pronta | `runtime/smzz/` (`ddraw.dll` PE32 `0x014C` + `smzz_runtime.ini` em `work/smzz/game/`): No-CD + registro virtual + Big5->UTF-16 + presenter D3D11 1080p/4K 60 Hz (PAR `1:1.2`, sharp-pixel + CRT) + `--qa-dump` + mapa `docs/smzz_widescreen.md`; suite `smzz_runtime_tests.exe` 4/4 OK |
 | 2B. Widescreen real `428x200` | Pronta | `runtime/smzz/src/widescreen_patch.{h,cpp}` + `hooks.cpp`: 41 sitios `.text` + 5 hooks pre-draw `vtable[1]` `.rdata` (`CLayerManager`, `CMessageBox`, `CMlevPro`, `CMisBri`, `CMapView`) verificados em `Sm_win2.exe`, transicao dinamica `428x200` (16:9) <-> `320x200` (4:3 pillarbox) sem corte de UI/retratos, clamp pre-draw de mapas `< 428 px`, Bink D3D11 lock-safe sem flicker, `--headless`; suite `13/13` OK + smoke Bink 4:3 real (`docs/smzz_widescreen.md`) |
-| 3. Localizacao (`gametrans`) | Proximo | `project_init` + `insert_init`, extracao completa de textos e texturas com texto, Biblia/Glossario da serie, traducao ZH -> EN com Opus/Sonnet (fallback Neon/Hydrogen) na trava Passo 1->2->3 |
+| 3A. Toolchain texto/fonte + Passo 1 | Pronta | `docs/smzz_localization.md`, `tools/smzz/` (round-trip `SHA-256` `80 .MSG` + `40 .DAT`, `10/10` OK), `traducao/smzz/{font_atlas.png,font_widths.json}`, `gametrans` `traducao/smzz/` (`178` cenas, `5.294` linhas) + Passo 1 (`biblia_serie.md`, `glossario_serie.md`, `89` termos travados em `series.redb`) |
+| 3B. Traducao `ZH -> EN` + hook `.EXE`/VWF | Proximo | Lotes `Passo 2 -> Passo 3` (Opus/Sonnet com fallback Neon/Hydrogen), injecao RAM das 47 strings de `Sm_win2.exe` e VWF/ajuste dos 23 glifos ASCII largos em `ddraw.dll`, repack staging |
 | 4. Reinsercao e QA (`agy-vision`) | Pendente | Reempacotar textos/fontes/texturas, `insert_qa_vision` (`plan` -> `run_batch` -> `gallery`), validacao visual e smoke test; ao fechar `smzz`, repetir Fases 1-4 em `ychjl` e depois `hsj` |
 
 ## 5. Decisoes arquiteturais adicionais (2026-12-18)

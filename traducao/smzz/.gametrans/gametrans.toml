@@ -1,0 +1,52 @@
+usd_to_brl = 5.5
+max_concurrency = 4
+
+[fast]
+kind = "api"
+provider = "gemini"
+model = "gemini-4-hydrogen"
+api_key_env = "GEMINI_API_KEY"
+use_batch = true
+use_context_cache = true
+temperature = 0.10000000149011612
+is_local = false
+
+[writer]
+kind = "api"
+provider = "gemini"
+model = "gemini-4-neon"
+api_key_env = "GEMINI_API_KEY"
+use_batch = true
+use_context_cache = true
+temperature = 0.6499999761581421
+is_local = false
+
+[master]
+kind = "api"
+provider = "gemini"
+model = "gemini-4-carbon"
+api_key_env = "GEMINI_API_KEY"
+use_batch = false
+use_context_cache = true
+temperature = 0.75
+is_local = false
+
+[vision_ocr]
+kind = "api"
+provider = "open_ai_compat"
+model = "qwen2.5-vl:7b"
+api_key_env = "QWEN_VL_API_KEY"
+base_url = "http://127.0.0.1:11434/v1"
+use_batch = false
+use_context_cache = false
+temperature = 0.0
+is_local = true
+
+[image_edit]
+kind = "api"
+provider = "gemini"
+model = "gemini-2.5-flash-image-preview"
+api_key_env = "GEMINI_API_KEY"
+use_batch = false
+use_context_cache = false
+is_local = false
