@@ -237,7 +237,10 @@ def list_dat_toc(path: Path) -> List[Tuple[str, int, int]]:
         top_count = struct.unpack_from("<I", hdr, 12)[0]
         n_recs = (toc_end_quirk - VFS_RECORD_SIZE) // VFS_RECORD_SIZE
         fp.seek(VFS_HEADER_SIZE)
-        toc_buf = fp.read(n_recs * VFS_RECORD_SIZE)
+        expected_toc_bytes = n_recs * VFS_RECORD_SIZE
+        toc_buf = fp.read(expected_toc_bytes)
+        if len(toc_buf) < expected_toc_bytes:
+            raise ValueError(f"{path}: truncated VFS .DAT TOC ({len(toc_buf)} < {expected_toc_bytes} B)")
 
     raw_recs: List[Tuple[int, int, str, int]] = []
     for i in range(n_recs):
@@ -252,6 +255,8 @@ def list_dat_toc(path: Path) -> List[Tuple[str, int, int]]:
     def _walk(idx: int, count: int, prefix: str) -> int:
         cur = idx
         for _ in range(count):
+            if cur >= n_recs:
+                raise ValueError(f"{path}: VFS .DAT directory walk exceeded record count {n_recs}")
             is_dir_val, size_or_cnt, name, off = raw_recs[cur]
             rel = f"{prefix}/{name}" if prefix else name
             if is_dir_val:
@@ -261,7 +266,9 @@ def list_dat_toc(path: Path) -> List[Tuple[str, int, int]]:
                 cur += 1
         return cur
 
-    _walk(0, top_count, "")
+    end_idx = _walk(0, top_count, "")
+    if end_idx != n_recs:
+        raise ValueError(f"{path}: VFS .DAT record tree consumed {end_idx} of {n_recs} records")
     return out
 
 
@@ -269,6 +276,8 @@ def discover_vfs_dat_files(game_dir: Path, max_size_bytes: Optional[int] = None)
     """Discover all VFS .DAT archives in work/ychjl/game/ (excluding localization overlays and Bink/Shopitem)."""
     found: List[Path] = []
     for p in sorted(game_dir.rglob("*.[dD][aA][tT]")):
+        if not p.is_file():
+            continue
         top = p.relative_to(game_dir).parts[0].lower()
         if top in {"en", "pt-br", "es"}:
             continue
