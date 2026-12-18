@@ -1,0 +1,41 @@
+# Plano Mestre — Tiandi Jie Project
+Plano tecnico de modernizacao (Win11, No-CD, 1080p/4K, CRT, 60 FPS) e traducao ZH -> EN da trilogia Tiandi Jie.
+Estado atual: Fase 1 de `smzz` concluida (`CD1..2` extraidos em `work/smzz/{cd1,cd2}`, instalacao unificada em `work/smzz/game/` e ficha tecnica medida em `docs/smzz.md`). Jogo ativo: `smzz` (1999).
+Proximo passo: Fase 2 de `smzz` — runtime moderno Win11 (No-CD + registro virtual + scaling 1080p/4K + shaders CRT + presenter 60 Hz sobre simulação 25 Hz) (secao 4).
+
+## 1. Decisoes fechadas (decisao dela, 2026-12-18)
+- Escopo e ordem: cronologica, um jogo por vez — 1) `smzz` (1999, Shenmo Zhizun Zhuan), 2) `ychjl` (2001, Youcheng Huanjian Lu), 3) `hsj` (2002, Huan Shen Jie).
+- Idioma: chines (`zh`) -> ingles (`en`), alta qualidade editorial em texto e texturas que precisam de traducao.
+- Orquestracao: Gemini com **Carbon** liderando o projeto.
+- Modelos na traducao: usar **Opus** e **Sonnet** primeiro (cota completa disponivel); quando a cota acabar, fazer fallback para **Neon** e **Hydrogen** retomando dos checkpoints do `gametrans`.
+- Toolchain de localizacao: `gametrans` (serie compartilhada `traducao/serie/` + projeto por jogo) + `agy-vision` (QA deterministico `L10N_*` + OCR).
+- Modernizacao obrigatoria: Windows 11 sem montar CDs, **widescreen real 16:9 sem esticar a imagem** (expansao real de viewport horizontal em 1080p e 4K; centralizacao sem stretch em telas/cutscenes fixas 4:3), suporte a shaders CRT e 60 FPS preservando velocidade logica.
+- Politica visual de texturas: **upscale HD apenas em arte 2D ilustrada** (retratos `Face/`, ilustracoes/CGs pintados), **proibido fazer upscale em pixel art / sprites / tiles**.
+
+## 2. Inventario local (medido em 2026-12-18)
+- `Jogos/Tiandi Jie Shenmo Zhizun Zhuan (天地劫：神魔至尊傳, 1999)/`: `天地劫神魔至尊传CD1..2.{mdf,mds}` (2 CDs).
+- `Jogos/Tiandi Jie Prequel Youcheng Huanjian Lu (天地劫序傳：幽城幻劍錄, 2001)/`: `幽城幻劍錄CD1..5.{mdf,mds}` (5 CDs) + `Manual.pdf` + `Manual Images.zip`.
+- `Jogos/Tiandi Jie Gaiden Huan Shen Jie (天地劫外傳：寰神結, 2002)/`: `寰神结CD1..4.{mdf,mds}` (4 CDs) + `寰神结台版1.06E补丁.7z` + `Manual.pdf` + `Manual Images.zip`.
+- `traducao/serie/`: `series.redb`, `biblia_serie.md`, `glossario_serie.md` criados via `gametrans::series_init` (`slug=tiandi-jie`, `zh -> en`).
+
+## 3. Medicoes confirmadas (`smzz`, `docs/smzz.md`) e hipoteses para `ychjl`/`hsj`
+- Encoding (`smzz` confirmado): **Big5 / CP950** puro (edicao taiwanesa v1.00.000); renderizacao 100% por software via `Misc/Tfont.dat` (`330,984 B` = `13,791` glifos `12x12` 1bpp BE, com ASCII `< 0x80` half-width `6x12` nativo nos primeiros 256 slots — zero dependencia de locale chines no Windows 11).
+- Video (`smzz` confirmado): framebuffer interno **`320x200` @ 16-bit `RGB555`** (`CDib16`, `pitch = 640 B`, videos Bink `BIKf` `320x200` @ 15 FPS), apresentado via `DirectDrawCreate` (`Swordman.exe`) ou `GDI32!StretchDIBits` (`Sm_win1.exe` 1x `320x200` / `Sm_win2.exe` 2x `640x400`). (`ychjl`/`hsj` provavelmente `640x480` 16-bit — medir na Fase 1 deles.)
+- Protecao de CD (`smzz` confirmado): **zero DRM comercial**; apenas checagem `GetDriveTypeA == DRIVE_CDROM` + `GetVolumeInformationA == "SWORDMAN_2"` em `0x004129A0` e leitura de `HKLM\SOFTWARE\漢堂資訊\天地劫\1.00.000` em `0x00403169`. (`hsj` ainda deve ser medido para StarForce/SafeDisc.)
+- Taxa de quadros (`smzz` confirmado): **`25.0 FPS` fixos** (`WINMM!timeSetEvent` com `uDelay = 40 ms` em `0x0044F695` e `cmp eax, 25` em `0x0044F6B0`). Exige presenter/interpolacao a 60 Hz desacoplado do tick logico de `25 Hz` para nao acelerar a jogabilidade em `2.4x`.
+- Referencias externas conhecidas a investigar se util: `CastleReforge` (`ychjl`), `RPGViewer` (formatos Han-Tang), wrappers DirectDraw (`cnc-ddraw` / `dgVoodoo2` / `DxWnd`) e pipeline de shaders CRT.
+
+## 4. Fases (executadas 1 jogo por vez: `smzz` -> `ychjl` -> `hsj`)
+| Fase | Estado (`smzz`) | Entrega |
+| :--- | :--- | :--- |
+| 0. Bootstrap do projeto | Pronta | `.gitignore`, `README.md`, `AGENTS.md`, `docs/PLANO.md`, `traducao/serie/` (`series_init`) |
+| 1. Extracao e diagnostico | Pronta | `CD1..2` extraidos em `work/smzz/{cd1,cd2}`, merge No-CD em `work/smzz/game/` (`2,270` arqs) e ficha completa em `docs/smzz.md` |
+| 2. Runtime moderno Win11 | Proximo | DLL proxy/wrapper No-CD (`0x004129A0`) + registro virtual + presenter 1080p/4K (`1440x1080` / `2880x2160` 4:3 CRT) + shaders CRT + 60 Hz sobre logica 25 Hz |
+| 3. Localizacao (`gametrans`) | Pendente | `project_init` + `insert_init`, extracao completa de textos e texturas com texto, Biblia/Glossario da serie, traducao ZH -> EN com Opus/Sonnet (fallback Neon/Hydrogen) na trava Passo 1->2->3 |
+| 4. Reinsercao e QA (`agy-vision`) | Pendente | Reempacotar textos/fontes/texturas, `insert_qa_vision` (`plan` -> `run_batch` -> `gallery`), validacao visual e smoke test; ao fechar `smzz`, repetir Fases 1-4 em `ychjl` e depois `hsj` |
+
+## 5. Decisoes arquiteturais adicionais (2026-12-18)
+- **Proporcao de tela (FECHADO):** **Widescreen real (16:9) sem esticar a imagem** — expandir o viewport horizontal da engine/camera (ex.: em `smzz`, base `320x200` PAR `1:1.2` -> `426x200` / `428x200` PAR `1:1.2` para 16:9 nativo em `1920x1080` e `3840x2160`), mantendo telas fixas 4:3, menus estaticos e videos Bink `320x200` sem deformacao/stretch.
+- **Escopo de texturas e upscale (FECHADO):** traduzir todas as texturas com texto (`gametrans` + `agy-vision`) e aplicar **upscale HD somente em arte 2D ilustrada** (retratos `Face/`, splash/CGs pintados), **nunca em pixel art, sprites de personagens/inimigos ou tiles de mapa**.
+- **Runtime Win11 / 60 FPS:** wrapper/DLL hook + patch cirurgico de viewport/camera sobre o executavel original (`Sm_win2.exe` / `Swordman.exe`), com presenter GPU D3D11/OpenGL a 60 Hz + shaders CRT.
+- **Papeis Opus/Sonnet na Fase 3 (`gametrans`):** definir no inicio da Fase 3 (`providers_config` vs sessoes locais; sugestao padrao: Opus para Biblia/Glossario + Passo 1/cenas-chave e Sonnet para Passo 2 volume + Passo 3 auditoria).

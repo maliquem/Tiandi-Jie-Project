@@ -1,0 +1,45 @@
+# Midia original dos jogos (copyright, leitura apenas)
+Jogos/
+*.mdf
+*.mds
+*.iso
+*.bin
+*.cue
+*.img
+
+# Extracao local, instalacoes temporarias e builds
+work/
+build/
+dist/
+out/
+tmp/
+*.7z
+*.zip
+*.rar
+
+# Capturas pesadas, bancos binarios locais e dumps de QA/perfil
+*.rqabuf
+*.wav
+*.dmp
+*.pdb
+*.redb
+*.redb-lock
+
+# Segredos e ambiente local
+.env
+.env.*
+*.key
+
+# Python / Rust / C++ / SO
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+target/
+CMakeFiles/
+CMakeCache.txt
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+desktop.ini
