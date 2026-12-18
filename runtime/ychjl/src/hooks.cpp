@@ -1,0 +1,943 @@
+#include "hooks.h"
+
+#include "config.h"
+#include "d3d11_presenter.h"
+#include "iat_hook.h"
+#include "l10n_hook.h"
+#include "pixel_math.h"
+#include "runtime_util.h"
+
+#include <windowsx.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cstring>
+#include <filesystem>
+#include <mutex>
+#include <string>
+
+namespace ychjl {
+namespace {
+
+constexpr uintptr_t kVirtualRegHandleVal = 0x5943484Au; // 'YCHJ'
+HKEY virtual_reg_handle() {
+    return reinterpret_cast<HKEY>(kVirtualRegHandleVal);
+}
+
+RuntimeConfig g_cfg{};
+HMODULE g_mainExe = nullptr;
+bool g_isYchjlHost = false;
+std::string g_exeDirA;
+std::string g_gameRootA;
+std::wstring g_iniPathW;
+std::once_flag g_configOnce;
+std::once_flag g_l10nOnce;
+
+// Immortal heap-allocated presenter so CRT atexit never joins threads or releases D3D11 COM under Loader Lock.
+std::atomic<D3D11Presenter*> g_presenter{nullptr};
+std::atomic<bool> g_presenterActive{false};
+std::atomic<bool> g_exitRequested{false};
+std::atomic<HWND> g_gameHwnd{nullptr};
+std::mutex g_presenterInitMutex;
+WNDPROC g_origWndProc = nullptr;
+bool g_isFullscreen = false;
+WINDOWPLACEMENT g_savedPlacement{sizeof(WINDOWPLACEMENT)};
+thread_local HHOOK g_cbtCreateHook = nullptr;
+thread_local bool g_capturingMainWindow = false;
+
+LRESULT CALLBACK Hook_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+LRESULT CALLBACK CbtCreateMainWindowProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode == HCBT_CREATEWND && g_capturingMainWindow) {
+        HWND hwnd = reinterpret_cast<HWND>(wParam);
+        if (hwnd) {
+            g_capturingMainWindow = false;
+            g_gameHwnd.store(hwnd, std::memory_order_release);
+            WNDPROC prevProc = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&Hook_WndProc)));
+            if (prevProc && prevProc != &Hook_WndProc) {
+                g_origWndProc = prevProc;
+            }
+        }
+    }
+    return CallNextHookEx(g_cbtCreateHook, nCode, wParam, lParam);
+}
+
+D3D11Presenter& get_presenter() {
+    D3D11Presenter* p = g_presenter.load(std::memory_order_acquire);
+    if (!p) {
+        auto* created = new D3D11Presenter();
+        if (g_presenter.compare_exchange_strong(p, created, std::memory_order_acq_rel)) {
+            p = created;
+        } else {
+            delete created;
+        }
+    }
+    return *p;
+}
+
+// Original Win32 / BASS / Bink function pointers (exact x86 __stdcall signatures).
+using FnGetDriveTypeA = UINT(WINAPI*)(LPCSTR);
+using FnCreateFileA = HANDLE(WINAPI*)(LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
+using FnGetFileAttributesA = DWORD(WINAPI*)(LPCSTR);
+using FnFindFirstFileA = HANDLE(WINAPI*)(LPCSTR, LPWIN32_FIND_DATAA);
+using FnSHGetValueA = DWORD(WINAPI*)(HKEY, LPCSTR, LPCSTR, DWORD*, void*, DWORD*);
+using FnRegOpenKeyExA = LSTATUS(WINAPI*)(HKEY, LPCSTR, DWORD, REGSAM, PHKEY);
+using FnRegQueryValueExA = LSTATUS(WINAPI*)(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+using FnRegCloseKey = LSTATUS(WINAPI*)(HKEY);
+using FnRegisterClassExA = ATOM(WINAPI*)(const WNDCLASSEXA*);
+using FnDefWindowProcA = LRESULT(WINAPI*)(HWND, UINT, WPARAM, LPARAM);
+using FnCreateWindowExA = HWND(WINAPI*)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+using FnSetWindowTextA = BOOL(WINAPI*)(HWND, LPCSTR);
+using FnShowWindow = BOOL(WINAPI*)(HWND, int);
+using FnSetFocus = HWND(WINAPI*)(HWND);
+using FnSetForegroundWindow = BOOL(WINAPI*)(HWND);
+using FnUpdateWindow = BOOL(WINAPI*)(HWND);
+using FnMoveWindow = BOOL(WINAPI*)(HWND, int, int, int, int, BOOL);
+using FnGetClientRect = BOOL(WINAPI*)(HWND, LPRECT);
+using FnClientToScreen = BOOL(WINAPI*)(HWND, LPPOINT);
+using FnGetCursorPos = BOOL(WINAPI*)(LPPOINT);
+using FnSetCursorPos = BOOL(WINAPI*)(int, int);
+using FnShowCursor = int(WINAPI*)(BOOL);
+using FnMessageBoxA = int(WINAPI*)(HWND, LPCSTR, LPCSTR, UINT);
+
+// BASS 1.x exact x86 __stdcall signatures verified in RPG.exe (0x00404EA2, 0x0040505B, 0x00404FEF, 0x00404FAF).
+using FnBassInit = BOOL(WINAPI*)(int, DWORD, DWORD, HWND);
+using FnBassSetVolume = BOOL(WINAPI*)(DWORD);
+using FnBassSetGlobalVolumes = BOOL(WINAPI*)(int, int, int);
+using FnBassSlideVolume = BOOL(WINAPI*)(int, int, int);
+
+// Bink 1.x exact x86 __stdcall signatures verified in RPG.exe (0x00401C7A, 0x00401CAB).
+using FnBinkSetSoundSystem = int32_t(WINAPI*)(void*, uint32_t);
+using FnBinkOpen = void*(WINAPI*)(const char*, uint32_t);
+using FnBinkSetSoundOnOff = int32_t(WINAPI*)(void*, int32_t);
+
+FnGetDriveTypeA g_origGetDriveTypeA = nullptr;
+FnCreateFileA g_origCreateFileA = nullptr;
+FnGetFileAttributesA g_origGetFileAttributesA = nullptr;
+FnFindFirstFileA g_origFindFirstFileA = nullptr;
+FnSHGetValueA g_origSHGetValueA = nullptr;
+FnRegOpenKeyExA g_origRegOpenKeyExA = nullptr;
+FnRegQueryValueExA g_origRegQueryValueExA = nullptr;
+FnRegCloseKey g_origRegCloseKey = nullptr;
+FnRegisterClassExA g_origRegisterClassExA = nullptr;
+FnDefWindowProcA g_origDefWindowProcA = nullptr;
+FnCreateWindowExA g_origCreateWindowExA = nullptr;
+FnSetWindowTextA g_origSetWindowTextA = nullptr;
+FnShowWindow g_origShowWindow = nullptr;
+FnSetFocus g_origSetFocus = nullptr;
+FnSetForegroundWindow g_origSetForegroundWindow = nullptr;
+FnUpdateWindow g_origUpdateWindow = nullptr;
+FnMoveWindow g_origMoveWindow = nullptr;
+FnGetClientRect g_origGetClientRect = nullptr;
+FnClientToScreen g_origClientToScreen = nullptr;
+FnGetCursorPos g_origGetCursorPos = nullptr;
+FnSetCursorPos g_origSetCursorPos = nullptr;
+FnShowCursor g_origShowCursor = nullptr;
+FnMessageBoxA g_origMessageBoxA = nullptr;
+
+FnBassInit g_origBassInit = nullptr;
+FnBassSetVolume g_origBassSetVolume = nullptr;
+FnBassSetGlobalVolumes g_origBassSetGlobalVolumes = nullptr;
+FnBassSlideVolume g_origBassSlideVolume = nullptr;
+
+FnBinkSetSoundSystem g_origBinkSetSoundSystem = nullptr;
+FnBinkOpen g_origBinkOpen = nullptr;
+
+bool raw_file_exists_no_hook(const char* path) {
+    if (!path || path[0] == '\0') return false;
+    const DWORD attrs = g_origGetFileAttributesA ? g_origGetFileAttributesA(path) : GetFileAttributesA(path);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+void ensure_config_loaded() {
+    std::call_once(g_configOnce, [] {
+        const wchar_t* cmdLine = GetCommandLineW();
+        g_cfg = load_runtime_config(g_iniPathW, cmdLine ? std::wstring(cmdLine) : std::wstring{});
+
+        if (!g_cfg.logFile.empty()) {
+            std::wstring logPath = utf8_to_wstring(g_cfg.logFile);
+            const bool isAbs = (logPath.size() >= 2 && logPath[1] == L':') ||
+                               (logPath.size() >= 2 && logPath[0] == L'\\' && logPath[1] == L'\\');
+            if (!isAbs && !g_exeDirA.empty()) {
+                logPath = utf8_to_wstring(g_exeDirA) + L"\\" + logPath;
+            }
+            RuntimeLogger::instance().set_log_path(logPath);
+        }
+        RuntimeLogger::instance().logf(
+            "Config loaded: %dx%d %s crt=%s lang=%s vwf=%d headless=%d qa_dump='%s' exit_after=%d",
+            g_cfg.windowWidth, g_cfg.windowHeight, pixel_format_name(g_cfg.pixelFormat),
+            crt_mode_name(g_cfg.crtMode), g_cfg.language.c_str(), g_cfg.vwf ? 1 : 0,
+            g_cfg.headless ? 1 : 0, g_cfg.qaDumpDir.c_str(), g_cfg.qaExitAfterDumps);
+    });
+}
+
+void ensure_l10n_and_vwf_applied() {
+    ensure_config_loaded();
+    std::call_once(g_l10nOnce, [] {
+        if (!g_isYchjlHost || !g_mainExe) return;
+        const bool isEn = (lower_ascii(g_cfg.language) == "en");
+
+        std::string reason;
+        if (apply_ychjl_vwf_patches(g_mainExe, isEn && g_cfg.vwf, &reason)) {
+            RuntimeLogger::instance().logf("Font24 VWF hooks applied (enabled=%d)", (isEn && g_cfg.vwf) ? 1 : 0);
+        } else {
+            RuntimeLogger::instance().logf("Font24 VWF hooks skipped: %s", reason.c_str());
+        }
+
+        if (isEn && !g_gameRootA.empty()) {
+            const std::string cand1 = g_gameRootA + "\\en\\ychjl_exe_strings.json";
+            const std::string cand2 = g_gameRootA + "\\en\\exe\\ychjl_exe_strings.json";
+            const std::string& chosen = raw_file_exists_no_hook(cand1.c_str()) ? cand1 : cand2;
+            std::string strReason;
+            if (raw_file_exists_no_hook(chosen.c_str())) {
+                if (apply_ychjl_exe_strings_from_file(g_mainExe, chosen, &strReason)) {
+                    RuntimeLogger::instance().logf("Applied RAM EXE string overrides from %s", chosen.c_str());
+                } else {
+                    RuntimeLogger::instance().logf("RAM EXE string override failed (%s): %s", chosen.c_str(), strReason.c_str());
+                }
+            } else {
+                RuntimeLogger::instance().logf("No ychjl_exe_strings.json found under %s\\en\\", g_gameRootA.c_str());
+            }
+        }
+    });
+}
+
+bool apply_nocd_and_l10n_path(LPCSTR lpFileName, bool isWriteOperation, std::string& outPath) {
+    ensure_config_loaded();
+    if (!lpFileName || lpFileName[0] == '\0') return false;
+
+    std::string rewritten;
+    const bool didCdRewrite = rewrite_nocd_path(lpFileName, g_gameRootA, rewritten);
+    const char* effective = didCdRewrite ? rewritten.c_str() : lpFileName;
+
+    std::string localized;
+    if (resolve_ychjl_overlay_path(
+            effective, g_exeDirA, g_gameRootA, g_cfg.language, isWriteOperation, localized, raw_file_exists_no_hook)) {
+        outPath = std::move(localized);
+        return true;
+    }
+    if (didCdRewrite) {
+        outPath = std::move(rewritten);
+        return true;
+    }
+    return false;
+}
+
+bool matches_virtual_cd_root(LPCSTR rootPath) {
+    if (!rootPath || rootPath[0] == '\0' || rootPath[1] != ':') return false;
+    const char drv = static_cast<char>(std::toupper(static_cast<unsigned char>(rootPath[0])));
+    return drv == g_cfg.virtualCdDrive;
+}
+
+void compute_window_rect(int clientW, int clientH, bool fullscreen, bool headless, DWORD& outStyle, RECT& outRect) {
+    if (headless) {
+        outStyle = WS_POPUP;
+        outRect = RECT{0, 0, std::max(640, clientW), std::max(480, clientH)};
+        return;
+    }
+
+    HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{sizeof(MONITORINFO)};
+    GetMonitorInfoW(mon, &mi);
+
+    if (fullscreen) {
+        outStyle = WS_POPUP | WS_VISIBLE;
+        outRect = mi.rcMonitor;
+        return;
+    }
+
+    outStyle = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+    const int workW = mi.rcWork.right - mi.rcWork.left;
+    const int workH = mi.rcWork.bottom - mi.rcWork.top;
+    const int w = std::min(clientW, workW);
+    const int h = std::min(clientH, workH);
+    RECT adj{0, 0, w, h};
+    AdjustWindowRect(&adj, outStyle, FALSE);
+    const int fullW = std::min(static_cast<int>(adj.right - adj.left), workW);
+    const int fullH = std::min(static_cast<int>(adj.bottom - adj.top), workH);
+    const int x = mi.rcWork.left + std::max(0, (workW - fullW) / 2);
+    const int y = mi.rcWork.top + std::max(0, (workH - fullH) / 2);
+    outRect = RECT{x, y, x + fullW, y + fullH};
+}
+
+void toggle_borderless_fullscreen(HWND hwnd) {
+    if (!hwnd || g_cfg.headless) return;
+    if (!g_isFullscreen) {
+        g_savedPlacement.length = sizeof(WINDOWPLACEMENT);
+        GetWindowPlacement(hwnd, &g_savedPlacement);
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{sizeof(MONITORINFO)};
+        if (GetMonitorInfoW(mon, &mi)) {
+            SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+            SetWindowPos(
+                hwnd, HWND_TOP,
+                mi.rcMonitor.left, mi.rcMonitor.top,
+                mi.rcMonitor.right - mi.rcMonitor.left,
+                mi.rcMonitor.bottom - mi.rcMonitor.top,
+                SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            g_isFullscreen = true;
+        }
+    } else {
+        SetWindowLongW(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+        SetWindowPlacement(hwnd, &g_savedPlacement);
+        SetWindowPos(
+            hwnd, nullptr, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        g_isFullscreen = false;
+    }
+}
+
+void ensure_presenter_initialized(HWND hwnd) {
+    ensure_config_loaded();
+    if (g_presenterActive.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> initLock(g_presenterInitMutex);
+    if (g_presenterActive.load(std::memory_order_acquire)) return;
+
+    HWND curMain = g_gameHwnd.load(std::memory_order_acquire);
+    HWND target = hwnd ? hwnd : curMain;
+    if (!target && !g_cfg.headless) return;
+    if (target && !curMain) {
+        g_gameHwnd.store(target, std::memory_order_release);
+    }
+
+    auto onExit = [target]() {
+        g_exitRequested.store(true, std::memory_order_release);
+        HWND h = g_gameHwnd.load(std::memory_order_acquire);
+        if (!h) h = target;
+        if (h) {
+            PostMessageW(h, WM_CLOSE, 0, 0);
+        }
+    };
+
+    if (get_presenter().init_window(target, g_cfg, onExit)) {
+        g_presenterActive.store(true, std::memory_order_release);
+        RuntimeLogger::instance().logf(
+            "D3D11Presenter initialized (hwnd=%p headless=%d warp=%d)",
+            target, g_cfg.headless ? 1 : 0, get_presenter().is_warp() ? 1 : 0);
+    } else {
+        RuntimeLogger::instance().logf("D3D11Presenter init failed: %s", get_presenter().last_error().c_str());
+    }
+}
+
+LRESULT CALLBACK Hook_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_ERASEBKGND:
+            if (g_presenterActive.load(std::memory_order_acquire)) return 1;
+            break;
+
+        case WM_SIZE:
+            if (!g_cfg.headless && g_presenterActive.load(std::memory_order_acquire) && wParam != SIZE_MINIMIZED) {
+                const int w = LOWORD(lParam);
+                const int h = HIWORD(lParam);
+                if (w > 0 && h > 0) get_presenter().resize(w, h);
+            }
+            break;
+
+        case WM_KEYDOWN:
+            if (g_presenterActive.load(std::memory_order_acquire)) {
+                if (wParam == VK_F11) {
+                    toggle_borderless_fullscreen(hwnd);
+                    return 0;
+                }
+                if (wParam == VK_F9) {
+                    const CrtMode m = get_presenter().cycle_crt_mode();
+                    RuntimeLogger::instance().logf("CRT mode switched to %s", crt_mode_name(m));
+                    return 0;
+                }
+            }
+            break;
+
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONUP:
+        case WM_RBUTTONDOWN:
+        case WM_RBUTTONUP:
+        case WM_LBUTTONDBLCLK:
+        case WM_RBUTTONDBLCLK:
+            if (g_presenterActive.load(std::memory_order_acquire)) {
+                const int wx = GET_X_LPARAM(lParam);
+                const int wy = GET_Y_LPARAM(lParam);
+                const Point2i pt = remap_mouse_to_engine(wx, wy, get_presenter().active_viewport(), 640, 480);
+                lParam = MAKELPARAM(pt.x, pt.y);
+            }
+            break;
+
+        case WM_CLOSE:
+            // RPG.exe processes active Bink playback at the top of WndProc before WM_DESTROY;
+            // sending VK_ESCAPE first cleanly closes any active Bink stream so WM_NCDESTROY never dereferences freed C_DDW_PRO.
+            if (g_origWndProc) {
+                CallWindowProcW(g_origWndProc, hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+            }
+            break;
+
+        case WM_DESTROY:
+            if (g_presenterActive.exchange(false, std::memory_order_acq_rel)) {
+                if (D3D11Presenter* p = g_presenter.load(std::memory_order_acquire)) {
+                    p->shutdown();
+                }
+            }
+            if (hwnd == g_gameHwnd.load(std::memory_order_acquire)) {
+                g_gameHwnd.store(nullptr, std::memory_order_release);
+            }
+            break;
+
+        default:
+            break;
+    }
+
+    if (g_origWndProc) {
+        return CallWindowProcW(g_origWndProc, hwnd, msg, wParam, lParam);
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+// --- KERNEL32 No-CD & en/ Overlay hooks ---
+
+UINT WINAPI Hook_GetDriveTypeA(LPCSTR lpRootPathName) {
+    ensure_config_loaded();
+    if (matches_virtual_cd_root(lpRootPathName)) {
+        return DRIVE_CDROM;
+    }
+    const UINT realType = g_origGetDriveTypeA ? g_origGetDriveTypeA(lpRootPathName) : DRIVE_NO_ROOT_DIR;
+    return (realType == DRIVE_CDROM) ? DRIVE_FIXED : realType;
+}
+
+HANDLE WINAPI Hook_CreateFileA(
+    LPCSTR lpFileName,
+    DWORD dwDesiredAccess,
+    DWORD dwShareMode,
+    LPSECURITY_ATTRIBUTES lpSecurityAttributes,
+    DWORD dwCreationDisposition,
+    DWORD dwFlagsAndAttributes,
+    HANDLE hTemplateFile) {
+    const bool isWrite =
+        (dwDesiredAccess & (GENERIC_WRITE | FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE)) != 0 ||
+        (dwCreationDisposition == CREATE_ALWAYS || dwCreationDisposition == CREATE_NEW || dwCreationDisposition == TRUNCATE_EXISTING);
+    std::string rewritten;
+    const LPCSTR effective = apply_nocd_and_l10n_path(lpFileName, isWrite, rewritten) ? rewritten.c_str() : lpFileName;
+    return g_origCreateFileA
+               ? g_origCreateFileA(effective, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile)
+               : INVALID_HANDLE_VALUE;
+}
+
+DWORD WINAPI Hook_GetFileAttributesA(LPCSTR lpFileName) {
+    std::string rewritten;
+    const LPCSTR effective = apply_nocd_and_l10n_path(lpFileName, false, rewritten) ? rewritten.c_str() : lpFileName;
+    return g_origGetFileAttributesA ? g_origGetFileAttributesA(effective) : INVALID_FILE_ATTRIBUTES;
+}
+
+HANDLE WINAPI Hook_FindFirstFileA(LPCSTR lpFileName, LPWIN32_FIND_DATAA lpFindFileData) {
+    std::string rewritten;
+    const LPCSTR effective = apply_nocd_and_l10n_path(lpFileName, false, rewritten) ? rewritten.c_str() : lpFileName;
+    return g_origFindFirstFileA ? g_origFindFirstFileA(effective, lpFindFileData) : INVALID_HANDLE_VALUE;
+}
+
+// --- Virtual Registry hooks (Software\game\kalpa2) ---
+
+std::string resolve_virtual_reg_value(LPCSTR valueName) {
+    const std::string vn = valueName ? lower_ascii(valueName) : std::string{};
+    if (vn.find("media") != std::string::npos || vn.find("data") != std::string::npos) {
+        return g_gameRootA + "\\MultiMedia";
+    }
+    if (vn.find("exe") != std::string::npos) {
+        return g_exeDirA;
+    }
+    return g_gameRootA;
+}
+
+DWORD WINAPI Hook_SHGetValueA(
+    HKEY hkey,
+    LPCSTR pszSubKey,
+    LPCSTR pszValue,
+    DWORD* pdwType,
+    void* pvData,
+    DWORD* pcbData) {
+    ensure_config_loaded();
+    const DWORD res = g_origSHGetValueA ? g_origSHGetValueA(hkey, pszSubKey, pszValue, pdwType, pvData, pcbData) : ERROR_FILE_NOT_FOUND;
+    if (res == ERROR_SUCCESS || !is_virtual_registry_key(pszSubKey)) {
+        return res;
+    }
+    const std::string val = resolve_virtual_reg_value(pszValue);
+    if (pdwType) *pdwType = REG_SZ;
+    const DWORD needed = static_cast<DWORD>(val.size() + 1u);
+    if (!pvData || !pcbData) {
+        if (pcbData) *pcbData = needed;
+        return ERROR_SUCCESS;
+    }
+    if (*pcbData < needed) {
+        *pcbData = needed;
+        return ERROR_MORE_DATA;
+    }
+    std::memcpy(pvData, val.c_str(), needed);
+    *pcbData = needed;
+    return ERROR_SUCCESS;
+}
+
+LSTATUS WINAPI Hook_RegOpenKeyExA(HKEY hKey, LPCSTR lpSubKey, DWORD ulOptions, REGSAM samDesired, PHKEY phkResult) {
+    ensure_config_loaded();
+    const LSTATUS res = g_origRegOpenKeyExA ? g_origRegOpenKeyExA(hKey, lpSubKey, ulOptions, samDesired, phkResult) : ERROR_FILE_NOT_FOUND;
+    if (res == ERROR_SUCCESS || !is_virtual_registry_key(lpSubKey)) {
+        return res;
+    }
+    if (phkResult) *phkResult = virtual_reg_handle();
+    return ERROR_SUCCESS;
+}
+
+LSTATUS WINAPI Hook_RegQueryValueExA(
+    HKEY hKey,
+    LPCSTR lpValueName,
+    LPDWORD lpReserved,
+    LPDWORD lpType,
+    LPBYTE lpData,
+    LPDWORD lpcbData) {
+    if (hKey == virtual_reg_handle()) {
+        const std::string val = resolve_virtual_reg_value(lpValueName);
+        if (lpType) *lpType = REG_SZ;
+        const DWORD needed = static_cast<DWORD>(val.size() + 1u);
+        if (!lpData || !lpcbData) {
+            if (lpcbData) *lpcbData = needed;
+            return ERROR_SUCCESS;
+        }
+        if (*lpcbData < needed) {
+            *lpcbData = needed;
+            return ERROR_MORE_DATA;
+        }
+        std::memcpy(lpData, val.c_str(), needed);
+        *lpcbData = needed;
+        return ERROR_SUCCESS;
+    }
+    return g_origRegQueryValueExA
+               ? g_origRegQueryValueExA(hKey, lpValueName, lpReserved, lpType, lpData, lpcbData)
+               : ERROR_FILE_NOT_FOUND;
+}
+
+LSTATUS WINAPI Hook_RegCloseKey(HKEY hKey) {
+    if (hKey == virtual_reg_handle()) return ERROR_SUCCESS;
+    return g_origRegCloseKey ? g_origRegCloseKey(hKey) : ERROR_SUCCESS;
+}
+
+// --- USER32 Big5->UTF-16 & Headless hooks ---
+
+ATOM WINAPI Hook_RegisterClassExA(const WNDCLASSEXA* wc) {
+    ensure_l10n_and_vwf_applied();
+    if (!wc) return 0;
+    WNDCLASSEXW wcw{};
+    wcw.cbSize = sizeof(WNDCLASSEXW);
+    wcw.style = wc->style;
+    wcw.lpfnWndProc = wc->lpfnWndProc;
+    wcw.cbClsExtra = wc->cbClsExtra;
+    wcw.cbWndExtra = wc->cbWndExtra;
+    wcw.hInstance = wc->hInstance;
+    wcw.hIcon = wc->hIcon;
+    wcw.hCursor = wc->hCursor;
+    wcw.hbrBackground = wc->hbrBackground;
+    wcw.hIconSm = wc->hIconSm;
+
+    std::wstring menuW;
+    if (wc->lpszMenuName && !IS_INTRESOURCE(wc->lpszMenuName)) {
+        menuW = big5_to_utf16(wc->lpszMenuName);
+        wcw.lpszMenuName = menuW.c_str();
+    } else {
+        wcw.lpszMenuName = reinterpret_cast<LPCWSTR>(wc->lpszMenuName);
+    }
+
+    std::wstring clsW;
+    if (wc->lpszClassName && !IS_INTRESOURCE(wc->lpszClassName)) {
+        clsW = big5_to_utf16(wc->lpszClassName);
+        wcw.lpszClassName = clsW.c_str();
+    } else {
+        wcw.lpszClassName = reinterpret_cast<LPCWSTR>(wc->lpszClassName);
+    }
+    return RegisterClassExW(&wcw);
+}
+
+LRESULT WINAPI Hook_DefWindowProcA(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+HWND WINAPI Hook_CreateWindowExA(
+    DWORD dwExStyle,
+    LPCSTR lpClassName,
+    LPCSTR lpWindowName,
+    DWORD dwStyle,
+    int X,
+    int Y,
+    int nWidth,
+    int nHeight,
+    HWND hWndParent,
+    HMENU hMenu,
+    HINSTANCE hInstance,
+    LPVOID lpParam) {
+    ensure_l10n_and_vwf_applied();
+
+    std::wstring clsW;
+    LPCWSTR clsPtr = nullptr;
+    if (lpClassName && !IS_INTRESOURCE(lpClassName)) {
+        clsW = big5_to_utf16(lpClassName);
+        clsPtr = clsW.c_str();
+    } else {
+        clsPtr = reinterpret_cast<LPCWSTR>(lpClassName);
+    }
+
+    std::wstring titleW = !localized_window_title_utf16().empty()
+                              ? localized_window_title_utf16()
+                              : big5_to_utf16(lpWindowName);
+    if (titleW.empty()) {
+        titleW = L"Tiandi Jie Prequel: Youcheng Huanjian Lu";
+    }
+
+    DWORD finalExStyle = dwExStyle;
+    DWORD finalStyle = dwStyle;
+    int finalX = X, finalY = Y, finalW = nWidth, finalH = nHeight;
+    const bool isTopLevel = (hWndParent == nullptr);
+
+    if (isTopLevel) {
+        RECT winRect{};
+        compute_window_rect(g_cfg.windowWidth, g_cfg.windowHeight, g_cfg.fullscreen, g_cfg.headless, finalStyle, winRect);
+        finalX = winRect.left;
+        finalY = winRect.top;
+        finalW = winRect.right - winRect.left;
+        finalH = winRect.bottom - winRect.top;
+        if (g_cfg.headless) {
+            finalExStyle &= ~WS_EX_TOPMOST;
+            finalExStyle |= WS_EX_NOACTIVATE;
+            finalStyle &= ~WS_VISIBLE;
+        }
+        g_isFullscreen = g_cfg.fullscreen && !g_cfg.headless;
+    }
+
+    const bool shouldCaptureMain = isTopLevel && (g_gameHwnd.load(std::memory_order_acquire) == nullptr);
+    if (shouldCaptureMain) {
+        g_capturingMainWindow = true;
+        g_cbtCreateHook = SetWindowsHookExW(WH_CBT, &CbtCreateMainWindowProc, nullptr, GetCurrentThreadId());
+    }
+
+    HWND hwnd = CreateWindowExW(
+        finalExStyle, clsPtr, titleW.c_str(), finalStyle,
+        finalX, finalY, finalW, finalH, hWndParent, hMenu, hInstance, lpParam);
+
+    if (shouldCaptureMain) {
+        if (g_cbtCreateHook) {
+            UnhookWindowsHookEx(g_cbtCreateHook);
+            g_cbtCreateHook = nullptr;
+        }
+        g_capturingMainWindow = false;
+    }
+
+    if (hwnd && shouldCaptureMain) {
+        if (g_gameHwnd.load(std::memory_order_acquire) == nullptr) {
+            g_gameHwnd.store(hwnd, std::memory_order_release);
+            WNDPROC prevProc = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&Hook_WndProc)));
+            if (prevProc && prevProc != &Hook_WndProc) {
+                g_origWndProc = prevProc;
+            }
+        }
+        RuntimeLogger::instance().logf(
+            "Main window created hwnd=%p %dx%d headless=%d",
+            hwnd, finalW, finalH, g_cfg.headless ? 1 : 0);
+        ensure_presenter_initialized(hwnd);
+    } else if (!hwnd && shouldCaptureMain) {
+        shutdown_runtime_hooks();
+        g_gameHwnd.store(nullptr, std::memory_order_release);
+        g_origWndProc = nullptr;
+    }
+    return hwnd;
+}
+
+BOOL WINAPI Hook_SetWindowTextA(HWND hWnd, LPCSTR lpString) {
+    const std::wstring w = big5_to_utf16(lpString);
+    return SetWindowTextW(hWnd, w.c_str());
+}
+
+BOOL WINAPI Hook_ShowWindow(HWND hWnd, int nCmdShow) {
+    ensure_config_loaded();
+    if (g_cfg.headless && hWnd && hWnd == g_gameHwnd.load(std::memory_order_acquire)) {
+        return TRUE;
+    }
+    return g_origShowWindow ? g_origShowWindow(hWnd, nCmdShow) : ShowWindow(hWnd, nCmdShow);
+}
+
+HWND WINAPI Hook_SetFocus(HWND hWnd) {
+    ensure_config_loaded();
+    if (g_cfg.headless && hWnd && hWnd == g_gameHwnd.load(std::memory_order_acquire)) {
+        return hWnd;
+    }
+    return g_origSetFocus ? g_origSetFocus(hWnd) : SetFocus(hWnd);
+}
+
+BOOL WINAPI Hook_SetForegroundWindow(HWND hWnd) {
+    ensure_config_loaded();
+    if (g_cfg.headless && hWnd && hWnd == g_gameHwnd.load(std::memory_order_acquire)) {
+        return TRUE;
+    }
+    return g_origSetForegroundWindow ? g_origSetForegroundWindow(hWnd) : SetForegroundWindow(hWnd);
+}
+
+BOOL WINAPI Hook_UpdateWindow(HWND hWnd) {
+    ensure_config_loaded();
+    if (g_cfg.headless && hWnd && hWnd == g_gameHwnd.load(std::memory_order_acquire)) {
+        return TRUE;
+    }
+    return g_origUpdateWindow ? g_origUpdateWindow(hWnd) : UpdateWindow(hWnd);
+}
+
+BOOL WINAPI Hook_MoveWindow(HWND hWnd, int X, int Y, int nWidth, int nHeight, BOOL bRepaint) {
+    ensure_config_loaded();
+    if (hWnd && hWnd == g_gameHwnd.load(std::memory_order_acquire)) {
+        // Keep modern configured window size rather than shrinking back to 640x480.
+        return TRUE;
+    }
+    return g_origMoveWindow ? g_origMoveWindow(hWnd, X, Y, nWidth, nHeight, bRepaint) : MoveWindow(hWnd, X, Y, nWidth, nHeight, bRepaint);
+}
+
+BOOL WINAPI Hook_GetClientRect(HWND hWnd, LPRECT lpRect) {
+    if (lpRect && hWnd && hWnd == g_gameHwnd.load(std::memory_order_acquire)) {
+        lpRect->left = 0;
+        lpRect->top = 0;
+        lpRect->right = 640;
+        lpRect->bottom = 480;
+        return TRUE;
+    }
+    return g_origGetClientRect ? g_origGetClientRect(hWnd, lpRect) : GetClientRect(hWnd, lpRect);
+}
+
+BOOL WINAPI Hook_ClientToScreen(HWND hWnd, LPPOINT lpPoint) {
+    if (lpPoint && hWnd && hWnd == g_gameHwnd.load(std::memory_order_acquire)) {
+        return TRUE;
+    }
+    return g_origClientToScreen ? g_origClientToScreen(hWnd, lpPoint) : ClientToScreen(hWnd, lpPoint);
+}
+
+BOOL WINAPI Hook_GetCursorPos(LPPOINT lpPoint) {
+    ensure_config_loaded();
+    if (!lpPoint) return FALSE;
+    if (g_cfg.headless) {
+        lpPoint->x = 320;
+        lpPoint->y = 240;
+        return TRUE;
+    }
+    const BOOL ok = g_origGetCursorPos ? g_origGetCursorPos(lpPoint) : GetCursorPos(lpPoint);
+    HWND hwnd = g_gameHwnd.load(std::memory_order_acquire);
+    if (ok && hwnd && g_presenterActive.load(std::memory_order_acquire)) {
+        POINT clientPt = *lpPoint;
+        if (ScreenToClient(hwnd, &clientPt)) {
+            const Point2i eng = remap_mouse_to_engine(clientPt.x, clientPt.y, get_presenter().active_viewport(), 640, 480);
+            lpPoint->x = eng.x;
+            lpPoint->y = eng.y;
+        }
+    }
+    return ok;
+}
+
+BOOL WINAPI Hook_SetCursorPos(int X, int Y) {
+    ensure_config_loaded();
+    if (g_cfg.headless) return TRUE;
+    int screenX = X;
+    int screenY = Y;
+    HWND hwnd = g_gameHwnd.load(std::memory_order_acquire);
+    if (hwnd && g_presenterActive.load(std::memory_order_acquire)) {
+        const Point2i clientPt = remap_engine_to_mouse(X, Y, get_presenter().active_viewport(), 640, 480);
+        POINT pt{clientPt.x, clientPt.y};
+        const BOOL mapped = g_origClientToScreen ? g_origClientToScreen(hwnd, &pt) : ClientToScreen(hwnd, &pt);
+        if (mapped) {
+            screenX = pt.x;
+            screenY = pt.y;
+        }
+    }
+    return g_origSetCursorPos ? g_origSetCursorPos(screenX, screenY) : SetCursorPos(screenX, screenY);
+}
+
+int WINAPI Hook_ShowCursor(BOOL bShow) {
+    ensure_config_loaded();
+    if (g_cfg.headless) return bShow ? 0 : -1;
+    return g_origShowCursor ? g_origShowCursor(bShow) : ShowCursor(bShow);
+}
+
+int WINAPI Hook_MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uType) {
+    ensure_config_loaded();
+    const std::wstring textW = big5_to_utf16(lpText);
+    const std::wstring capW = big5_to_utf16(lpCaption);
+    RuntimeLogger::instance().logf("MessageBoxA intercepted: caption='%s' text='%s'", wide_to_utf8(capW).c_str(), wide_to_utf8(textW).c_str());
+    if (g_cfg.headless) {
+        if ((uType & MB_YESNO) != 0 || (uType & MB_YESNOCANCEL) != 0) return IDNO;
+        return IDOK;
+    }
+    return MessageBoxW(hWnd, textW.c_str(), capW.c_str(), uType);
+}
+
+// --- BASS.dll & binkw32.dll Silent Headless hooks ---
+
+BOOL WINAPI Hook_BassInit(int device, DWORD freq, DWORD flags, HWND win) {
+    ensure_config_loaded();
+    if (!g_origBassInit) return FALSE;
+    if (g_cfg.headless) {
+        // BASS 1.x NoSound device is -2 (fallback to 0 + zero volume if a newer BASS build is present).
+        BOOL ok = g_origBassInit(-2, freq, flags, win);
+        if (!ok) {
+            ok = g_origBassInit(0, freq, flags, win);
+        }
+        if (g_origBassSetVolume) g_origBassSetVolume(0u);
+        if (g_origBassSetGlobalVolumes) g_origBassSetGlobalVolumes(0, 0, 0);
+        RuntimeLogger::instance().logf("BASS_Init muted for headless mode (ok=%d)", ok ? 1 : 0);
+        return ok;
+    }
+    return g_origBassInit(device, freq, flags, win);
+}
+
+BOOL WINAPI Hook_BassSetVolume(DWORD volume) {
+    ensure_config_loaded();
+    if (!g_origBassSetVolume) return TRUE;
+    return g_origBassSetVolume(g_cfg.headless ? 0u : volume);
+}
+
+BOOL WINAPI Hook_BassSetGlobalVolumes(int musvol, int samvol, int strvol) {
+    ensure_config_loaded();
+    if (!g_origBassSetGlobalVolumes) return TRUE;
+    if (g_cfg.headless) return g_origBassSetGlobalVolumes(0, 0, 0);
+    return g_origBassSetGlobalVolumes(musvol, samvol, strvol);
+}
+
+BOOL WINAPI Hook_BassSlideVolume(int musvol, int samvol, int strvol) {
+    ensure_config_loaded();
+    if (!g_origBassSlideVolume) return TRUE;
+    if (g_cfg.headless) return g_origBassSlideVolume(0, 0, 0);
+    return g_origBassSlideVolume(musvol, samvol, strvol);
+}
+
+int32_t WINAPI Hook_BinkSetSoundSystem(void* openFn, uint32_t param) {
+    ensure_config_loaded();
+    if (g_cfg.headless) {
+        RuntimeLogger::instance().logf("_BinkSetSoundSystem@8 suppressed for silent headless mode");
+        return 1;
+    }
+    return g_origBinkSetSoundSystem ? g_origBinkSetSoundSystem(openFn, param) : 1;
+}
+
+void* WINAPI Hook_BinkOpen(const char* name, uint32_t flags) {
+    ensure_config_loaded();
+    if (g_cfg.headless && g_cfg.qaSkipIntro) {
+        RuntimeLogger::instance().logf("_BinkOpen@8 '%s' skipped via --qa-skip-intro", name ? name : "");
+        return nullptr;
+    }
+    std::string rewritten;
+    const char* effective = apply_nocd_and_l10n_path(name, false, rewritten) ? rewritten.c_str() : name;
+    void* hBink = g_origBinkOpen ? g_origBinkOpen(effective, flags) : nullptr;
+    if (hBink) {
+        RuntimeLogger::instance().logf("_BinkOpen@8 '%s' -> %p", effective ? effective : "", hBink);
+        if (g_cfg.headless) {
+            if (HMODULE binkMod = GetModuleHandleA("binkw32.dll")) {
+                auto pSetSound = reinterpret_cast<FnBinkSetSoundOnOff>(GetProcAddress(binkMod, "_BinkSetSoundOnOff@8"));
+                if (pSetSound) {
+                    pSetSound(hBink, 0);
+                }
+            }
+        }
+    }
+    return hBink;
+}
+
+} // namespace
+
+void install_runtime_hooks(HMODULE selfDll) {
+    (void)selfDll;
+    g_mainExe = GetModuleHandleA(nullptr);
+    g_isYchjlHost = verify_ychjl_binary(g_mainExe);
+    if (!g_isYchjlHost) {
+        return;
+    }
+
+    char exePathA[MAX_PATH] = {};
+    const DWORD lenA = GetModuleFileNameA(g_mainExe, exePathA, static_cast<DWORD>(std::size(exePathA)));
+    if (lenA > 0 && lenA < std::size(exePathA)) {
+        std::string full(exePathA, lenA);
+        const size_t slash = full.find_last_of("\\/");
+        g_exeDirA = (slash == std::string::npos) ? std::string{} : full.substr(0, slash);
+        const size_t parentSlash = g_exeDirA.find_last_of("\\/");
+        g_gameRootA = (parentSlash == std::string::npos) ? g_exeDirA : g_exeDirA.substr(0, parentSlash);
+    }
+
+    wchar_t exePathW[MAX_PATH] = {};
+    const DWORD lenW = GetModuleFileNameW(g_mainExe, exePathW, static_cast<DWORD>(std::size(exePathW)));
+    if (lenW > 0 && lenW < std::size(exePathW)) {
+        std::wstring fullW(exePathW, lenW);
+        const size_t slash = fullW.find_last_of(L"\\/");
+        const std::wstring dirW = (slash == std::wstring::npos) ? std::wstring{} : fullW.substr(0, slash);
+        g_iniPathW = dirW + L"\\ychjl_runtime.ini";
+    }
+
+    // Install IAT hooks (zero LoadLibrary, zero thread creation inside DllMain).
+    patch_module_iat(g_mainExe, "KERNEL32.dll", "GetDriveTypeA", reinterpret_cast<void*>(&Hook_GetDriveTypeA), reinterpret_cast<void**>(&g_origGetDriveTypeA));
+    patch_module_iat(g_mainExe, "KERNEL32.dll", "CreateFileA", reinterpret_cast<void*>(&Hook_CreateFileA), reinterpret_cast<void**>(&g_origCreateFileA));
+    patch_module_iat(g_mainExe, "KERNEL32.dll", "GetFileAttributesA", reinterpret_cast<void*>(&Hook_GetFileAttributesA), reinterpret_cast<void**>(&g_origGetFileAttributesA));
+    patch_module_iat(g_mainExe, "KERNEL32.dll", "FindFirstFileA", reinterpret_cast<void*>(&Hook_FindFirstFileA), reinterpret_cast<void**>(&g_origFindFirstFileA));
+
+    patch_module_iat(g_mainExe, "SHLWAPI.dll", "SHGetValueA", reinterpret_cast<void*>(&Hook_SHGetValueA), reinterpret_cast<void**>(&g_origSHGetValueA));
+    patch_module_iat(g_mainExe, "ADVAPI32.dll", "RegOpenKeyExA", reinterpret_cast<void*>(&Hook_RegOpenKeyExA), reinterpret_cast<void**>(&g_origRegOpenKeyExA));
+    patch_module_iat(g_mainExe, "ADVAPI32.dll", "RegQueryValueExA", reinterpret_cast<void*>(&Hook_RegQueryValueExA), reinterpret_cast<void**>(&g_origRegQueryValueExA));
+    patch_module_iat(g_mainExe, "ADVAPI32.dll", "RegCloseKey", reinterpret_cast<void*>(&Hook_RegCloseKey), reinterpret_cast<void**>(&g_origRegCloseKey));
+
+    patch_module_iat(g_mainExe, "USER32.dll", "RegisterClassExA", reinterpret_cast<void*>(&Hook_RegisterClassExA), reinterpret_cast<void**>(&g_origRegisterClassExA));
+    patch_module_iat(g_mainExe, "USER32.dll", "DefWindowProcA", reinterpret_cast<void*>(&Hook_DefWindowProcA), reinterpret_cast<void**>(&g_origDefWindowProcA));
+    patch_module_iat(g_mainExe, "USER32.dll", "CreateWindowExA", reinterpret_cast<void*>(&Hook_CreateWindowExA), reinterpret_cast<void**>(&g_origCreateWindowExA));
+    patch_module_iat(g_mainExe, "USER32.dll", "SetWindowTextA", reinterpret_cast<void*>(&Hook_SetWindowTextA), reinterpret_cast<void**>(&g_origSetWindowTextA));
+    patch_module_iat(g_mainExe, "USER32.dll", "ShowWindow", reinterpret_cast<void*>(&Hook_ShowWindow), reinterpret_cast<void**>(&g_origShowWindow));
+    patch_module_iat(g_mainExe, "USER32.dll", "SetFocus", reinterpret_cast<void*>(&Hook_SetFocus), reinterpret_cast<void**>(&g_origSetFocus));
+    patch_module_iat(g_mainExe, "USER32.dll", "SetForegroundWindow", reinterpret_cast<void*>(&Hook_SetForegroundWindow), reinterpret_cast<void**>(&g_origSetForegroundWindow));
+    patch_module_iat(g_mainExe, "USER32.dll", "UpdateWindow", reinterpret_cast<void*>(&Hook_UpdateWindow), reinterpret_cast<void**>(&g_origUpdateWindow));
+    patch_module_iat(g_mainExe, "USER32.dll", "MoveWindow", reinterpret_cast<void*>(&Hook_MoveWindow), reinterpret_cast<void**>(&g_origMoveWindow));
+    patch_module_iat(g_mainExe, "USER32.dll", "GetClientRect", reinterpret_cast<void*>(&Hook_GetClientRect), reinterpret_cast<void**>(&g_origGetClientRect));
+    patch_module_iat(g_mainExe, "USER32.dll", "ClientToScreen", reinterpret_cast<void*>(&Hook_ClientToScreen), reinterpret_cast<void**>(&g_origClientToScreen));
+    patch_module_iat(g_mainExe, "USER32.dll", "GetCursorPos", reinterpret_cast<void*>(&Hook_GetCursorPos), reinterpret_cast<void**>(&g_origGetCursorPos));
+    patch_module_iat(g_mainExe, "USER32.dll", "SetCursorPos", reinterpret_cast<void*>(&Hook_SetCursorPos), reinterpret_cast<void**>(&g_origSetCursorPos));
+    patch_module_iat(g_mainExe, "USER32.dll", "ShowCursor", reinterpret_cast<void*>(&Hook_ShowCursor), reinterpret_cast<void**>(&g_origShowCursor));
+    patch_module_iat(g_mainExe, "USER32.dll", "MessageBoxA", reinterpret_cast<void*>(&Hook_MessageBoxA), reinterpret_cast<void**>(&g_origMessageBoxA));
+
+    patch_module_iat(g_mainExe, "BASS.dll", "BASS_Init", reinterpret_cast<void*>(&Hook_BassInit), reinterpret_cast<void**>(&g_origBassInit));
+    patch_module_iat(g_mainExe, "BASS.dll", "BASS_SetVolume", reinterpret_cast<void*>(&Hook_BassSetVolume), reinterpret_cast<void**>(&g_origBassSetVolume));
+    patch_module_iat(g_mainExe, "BASS.dll", "BASS_SetGlobalVolumes", reinterpret_cast<void*>(&Hook_BassSetGlobalVolumes), reinterpret_cast<void**>(&g_origBassSetGlobalVolumes));
+    patch_module_iat(g_mainExe, "BASS.dll", "BASS_SlideVolume", reinterpret_cast<void*>(&Hook_BassSlideVolume), reinterpret_cast<void**>(&g_origBassSlideVolume));
+
+    patch_module_iat(g_mainExe, "binkw32.dll", "_BinkSetSoundSystem@8", reinterpret_cast<void*>(&Hook_BinkSetSoundSystem), reinterpret_cast<void**>(&g_origBinkSetSoundSystem));
+    patch_module_iat(g_mainExe, "binkw32.dll", "_BinkOpen@8", reinterpret_cast<void*>(&Hook_BinkOpen), reinterpret_cast<void**>(&g_origBinkOpen));
+}
+
+DirectDrawCallbacks get_ddraw_callbacks() {
+    ensure_l10n_and_vwf_applied();
+    DirectDrawCallbacks cb;
+    cb.pixelFormat = g_cfg.pixelFormat;
+    cb.onCooperativeHwnd = [](HWND hwnd) {
+        ensure_presenter_initialized(hwnd);
+    };
+    cb.onPresentFrame = [](const uint8_t* bgra8, int width, int height) {
+        ensure_presenter_initialized(g_gameHwnd.load(std::memory_order_acquire));
+        if (g_presenterActive.load(std::memory_order_acquire)) {
+            get_presenter().submit_frame_bgra8(bgra8, width, height);
+        }
+    };
+    return cb;
+}
+
+void shutdown_runtime_hooks() {
+    if (g_presenterActive.exchange(false, std::memory_order_acq_rel)) {
+        if (D3D11Presenter* p = g_presenter.load(std::memory_order_acquire)) {
+            p->shutdown();
+        }
+    }
+}
+
+void notify_process_detach() {
+    if (g_presenterActive.exchange(false, std::memory_order_acq_rel)) {
+        if (D3D11Presenter* p = g_presenter.load(std::memory_order_acquire)) {
+            p->request_stop();
+        }
+    }
+}
+
+bool is_ychjl_host_process() {
+    return g_isYchjlHost;
+}
+
+} // namespace ychjl
