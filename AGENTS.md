@@ -1,7 +1,7 @@
 # AGENTS.md — Tiandi Jie Project
 Regras do repositorio para modernizacao e traducao ZH -> EN dos 3 jogos Tiandi Jie (1999-2002).
-Estado atual: Fase 3A de `smzz` concluida (Fase 2B commitada em `bed6663`; auditoria binaria de texto/fonte em `docs/smzz_localization.md`; pipeline deterministico `tools/smzz/` com round-trip `SHA-256` 100% identico em `80 .MSG` + `40 .DAT` e `10/10` testes OK; `Misc/Tfont.dat` exportado em `traducao/smzz/{font_atlas.png,font_widths.json}`; projeto `gametrans` `traducao/smzz/` indexado com `178` cenas / `5.294` linhas e Passo 1 concluido em `traducao/serie/{biblia_serie.md,glossario_serie.md}` com `89` termos travados).
-Proximo passo: Fase 3B de `smzz` (1999) — lotes de traducao `ZH -> EN` (`Passo 2 -> Passo 3` com Opus/Sonnet e fallback Neon/Hydrogen), hook RAM de strings `.EXE` + VWF/ajuste dos 23 glifos ASCII largos em `ddraw.dll` e reinsercao em staging.
+Estado atual: Fase 3B.1 de `smzz` concluida (Fase 3A commitada em `75180ee`; `runtime/smzz/src/l10n_hook.{h,cpp}` integrado ao `ddraw.dll` com VWF real `95/95`, overlay `work/smzz/game/en/` `lang=en|zh` e injecao RAM das `47` strings `.EXE`; `16/16` C++ + `10/10` Python testes OK; Onda 1 `gametrans` aprovada com `45/178` cenas / `1.431/5.294` linhas — `100%` `.EXE`, `100%` `40 .DAT`, `5` `Misc/*.MSG`, `Stage00..01` e `Rpg00..01` — `124` termos travados em `series.redb`, empacotado em `work/smzz/game/en/` com `0` erros).
+Proximo passo: Fase 3B.2 de `smzz` (1999) — Onda 2 de traducao `ZH -> EN` das `133` cenas `.MSG` restantes (`Stage02..35` e `Rpg02..26`, `3.863` linhas) via subagentes paralelos + repack final `100%` em `work/smzz/game/en/`.
 
 ## 1. Jogos e slugs (medido em `Jogos/`)
 | Slug | Jogo | Ano | Pasta de midia (`Jogos/`) | Midia local |

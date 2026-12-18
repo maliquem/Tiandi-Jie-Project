@@ -115,18 +115,23 @@ def wrap_fixed_column_dat(
     text: str,
     col_bytes: int,
     max_bytes: int,
+    max_width_px: int = 0,
+    widths: Optional[Dict[str, int]] = None,
 ) -> str:
     """Word-wrap English text for engine byte-count splitters (SDES 26 B/line, Item/Mag 42 B/line).
 
     Because CMisBri (0x0042FBC7) and the help bar (0x0041C070) ignore '\\n' and wrap purely
     at `col_bytes`, padding line 1 with trailing spaces to `col_bytes` makes line 2 start
-    cleanly on a word boundary — provided total bytes <= max_bytes.
+    cleanly on a word boundary — provided total bytes <= max_bytes and visible line 1 width
+    fits max_width_px under the active VWF table.
     """
     clean = " ".join(text.split())
     if col_bytes <= 0:
         return clean
     enc = clean.encode("cp950")
-    if len(enc) <= col_bytes:
+    if len(enc) <= col_bytes and (
+        max_width_px <= 0 or measure_line_px(clean, widths=widths) <= max_width_px
+    ):
         return clean
 
     words = clean.split(" ")
@@ -136,12 +141,14 @@ def wrap_fixed_column_dat(
     while idx < len(words):
         w_len = len(words[idx].encode("cp950"))
         add = w_len if not line1_words else 1 + w_len
-        if line1_len + add <= col_bytes:
-            line1_words.append(words[idx])
-            line1_len += add
-            idx += 1
-        else:
+        if line1_len + add > col_bytes:
             break
+        cand = " ".join(line1_words + [words[idx]])
+        if max_width_px > 0 and measure_line_px(cand, widths=widths) > max_width_px:
+            break
+        line1_words.append(words[idx])
+        line1_len += add
+        idx += 1
 
     if not line1_words:
         # Single word exceeds col_bytes; caller validation will catch overflow
@@ -233,7 +240,9 @@ def validate_entry_budget(
 
     if max_width_px > 0:
         for i, line in enumerate(lines):
-            w = measure_line_px(line, widths=widths, var_reserve_px=var_reserve_px)
+            # Fixed-column .DAT lines pad line 1 with trailing spaces to col_bytes; ignore invisible trailing padding.
+            vis_line = line.rstrip(" ") if max_line_bytes > 0 else line
+            w = measure_line_px(vis_line, widths=widths, var_reserve_px=var_reserve_px)
             if w > max_width_px:
                 issues.append(
                     ValidationIssue(

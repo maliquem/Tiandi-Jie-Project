@@ -1,6 +1,7 @@
 #include "config.h"
 #include "d3d11_presenter.h"
 #include "iat_hook.h"
+#include "l10n_hook.h"
 #include "pixel_math.h"
 #include "png_writer.h"
 #include "widescreen_patch.h"
@@ -1032,6 +1033,216 @@ void test_fixed43_vs_widescreen_ui_layout_non_clipping() {
     std::printf("[PASS] test_fixed43_vs_widescreen_ui_layout_non_clipping\n");
 }
 
+void test_l10n_vwf_and_exe_strings_disk_verification() {
+    size_t vwfCount = 0;
+    const smzz::VwfPatchSite* vwfSites = smzz::smzz_win2_vwf_sites(&vwfCount);
+    EXPECT(vwfSites != nullptr && vwfCount == 3u, "VWF table contains 3 verified Sm_win2.exe sites");
+
+    size_t strCount = 0;
+    const smzz::ExeStringSite* strSites = smzz::smzz_win2_exe_string_sites(&strCount);
+    EXPECT(strSites != nullptr && strCount == 47u, "EXE string table contains all 47 verified sites");
+
+    // Ensure zero RVA byte overlap with the 41 widescreen patch sites
+    size_t wsCount = 0;
+    const smzz::PatchSite* wsSites = smzz::smzz_win2_patch_sites(&wsCount);
+    for (size_t i = 0; i < vwfCount; ++i) {
+        const uint32_t vStart = vwfSites[i].rva;
+        const uint32_t vEnd = vStart + vwfSites[i].size;
+        for (size_t j = 0; j < wsCount; ++j) {
+            const uint32_t wStart = wsSites[j].rva;
+            const uint32_t wEnd = wStart + wsSites[j].size;
+            EXPECT(vEnd <= wStart || wEnd <= vStart, "VWF patch site does not overlap widescreen site");
+        }
+    }
+
+    std::filesystem::path exePath = "work\\smzz\\game\\Sm_win2.exe";
+    if (!std::filesystem::exists(exePath)) {
+        exePath = "..\\..\\work\\smzz\\game\\Sm_win2.exe";
+    }
+    EXPECT(std::filesystem::exists(exePath), "work/smzz/game/Sm_win2.exe found for l10n disk verification");
+    if (!std::filesystem::exists(exePath)) {
+        return;
+    }
+
+    std::ifstream ifs(exePath, std::ios::binary | std::ios::ate);
+    const std::streamsize fileSize = ifs.tellg();
+    ifs.seekg(0, std::ios::beg);
+    std::vector<uint8_t> exeBytes(static_cast<size_t>(fileSize));
+    ifs.read(reinterpret_cast<char*>(exeBytes.data()), fileSize);
+
+    std::string reason;
+    EXPECT(smzz::verify_smzz_win2_vwf_sites(exeBytes.data(), exeBytes.size(), true, &reason),
+           reason.empty() ? "All 3 VWF sites match Sm_win2.exe byte-for-byte" : reason.c_str());
+
+    // Mutate CFont::DrawText VWF site and verify transactional rejection
+    std::vector<uint8_t> mutVwf = exeBytes;
+    mutVwf[0x016477u] ^= 0xFFu;
+    EXPECT(!smzz::verify_smzz_win2_vwf_sites(mutVwf.data(), mutVwf.size(), true, &reason),
+           "Mutated CFont VWF site rejected");
+
+    // Verify all 47 EXE string sites, .data pointer slots, and .text imm32 xrefs
+    reason.clear();
+    EXPECT(smzz::verify_smzz_win2_exe_string_sites(exeBytes.data(), exeBytes.size(), true, &reason),
+           reason.empty() ? "All 47 Sm_win2.exe string sites match disk binary" : reason.c_str());
+
+    // Mutate a .data pointer slot (exe_title_new slot 0x0046A49C -> off 0x06A49C) and verify rejection
+    std::vector<uint8_t> mutPtr = exeBytes;
+    mutPtr[0x06A49Cu] ^= 0x01u;
+    EXPECT(!smzz::verify_smzz_win2_exe_string_sites(mutPtr.data(), mutPtr.size(), true, &reason),
+           "Mutated .data string pointer slot rejected");
+
+    std::printf("[PASS] test_l10n_vwf_and_exe_strings_disk_verification (3 VWF + 47 EXE string sites verified)\n");
+}
+
+void test_vwf_table_parity_with_font_widths_json() {
+    std::filesystem::path jsonPath = "traducao\\smzz\\font_widths.json";
+    if (!std::filesystem::exists(jsonPath)) {
+        jsonPath = "..\\..\\traducao\\smzz\\font_widths.json";
+    }
+    EXPECT(std::filesystem::exists(jsonPath), "traducao/smzz/font_widths.json found on disk");
+    if (!std::filesystem::exists(jsonPath)) return;
+
+    std::ifstream ifs(jsonPath, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    const size_t widthsPos = text.find("\"widths\"");
+    EXPECT(widthsPos != std::string::npos, "font_widths.json contains \"widths\" section");
+    if (widthsPos == std::string::npos) return;
+
+    const size_t braceStart = text.find('{', widthsPos);
+    const size_t braceEnd = text.find("\n  }", braceStart);
+    EXPECT(braceStart != std::string::npos && braceEnd != std::string::npos, "font_widths.json widths object bounds");
+    if (braceStart == std::string::npos || braceEnd == std::string::npos) return;
+
+    const std::string block = text.substr(braceStart, braceEnd - braceStart + 4);
+    int matched = 0;
+    for (uint8_t code = smzz::kVwfAsciiFirst; code <= smzz::kVwfAsciiLast; ++code) {
+        std::string key = "\"";
+        if (code == '"') key += "\\\"";
+        else if (code == '\\') key += "\\\\";
+        else key.push_back(static_cast<char>(code));
+        key += "\":";
+
+        const size_t kpos = block.find(key);
+        EXPECT(kpos != std::string::npos, "ASCII char present in font_widths.json widths");
+        if (kpos == std::string::npos) continue;
+        size_t vpos = kpos + key.size();
+        while (vpos < block.size() && (block[vpos] == ' ' || block[vpos] == '\t')) ++vpos;
+        const int jsonW = std::atoi(block.c_str() + vpos);
+        const int cppW = smzz::kSmzzVwfAsciiWidths[code - smzz::kVwfAsciiFirst];
+        EXPECT(jsonW == cppW, "C++ VWF width matches font_widths.json 1:1");
+        if (jsonW == cppW) ++matched;
+    }
+    EXPECT(matched == static_cast<int>(smzz::kVwfAsciiCount), "All 95 ASCII VWF widths matched 1:1");
+
+    // Verify runtime VWF toggle: enabled vs disabled measurement
+    smzz::set_active_vwf_enabled(true);
+    EXPECT(smzz::measure_smzz_string_px("W") == 11u, "VWF enabled: 'W' = 11 px");
+    EXPECT(smzz::measure_smzz_string_px("i") == 4u, "VWF enabled: 'i' = 4 px");
+    EXPECT(smzz::measure_smzz_string_px(" ") == 4u, "VWF enabled: ' ' = 4 px");
+    smzz::set_active_vwf_enabled(false);
+    EXPECT(smzz::measure_smzz_string_px("W") == 6u, "VWF disabled (ZH): 'W' = 6 px");
+    EXPECT(smzz::measure_smzz_string_px("i") == 6u, "VWF disabled (ZH): 'i' = 6 px");
+    smzz::set_active_vwf_enabled(true);
+
+    std::printf("[PASS] test_vwf_table_parity_with_font_widths_json (95/95 exact parity)\n");
+}
+
+bool mock_overlay_exists_only_for_item_and_stage00(const char* path) {
+    if (!path) return false;
+    const std::string p(path);
+    return p == "C:\\game\\en\\Misc\\Item_dat.dat" ||
+           p == "C:\\game\\en\\Stage\\Stage00\\SDES_00.DAT";
+}
+
+void test_l10n_overlay_resolution_and_json_config() {
+    std::string out;
+
+    // 1. lang=en resolves existing relative & CD-rewritten assets to <exeDir>\en\<rel>
+    EXPECT(smzz::resolve_localized_overlay_path(
+               "Misc\\Item_dat.dat", "C:\\game", "en", false, out, mock_overlay_exists_only_for_item_and_stage00),
+           "lang=en resolves existing relative Misc\\Item_dat.dat");
+    EXPECT(out == "C:\\game\\en\\Misc\\Item_dat.dat", "overlay path matches expected en/ file");
+
+    EXPECT(smzz::resolve_localized_overlay_path(
+               "C:\\game\\Stage/Stage00/SDES_00.DAT", "C:\\game\\", "en", false, out, mock_overlay_exists_only_for_item_and_stage00),
+           "lang=en resolves absolute gameDir path into en/ overlay");
+    EXPECT(out == "C:\\game\\en\\Stage\\Stage00\\SDES_00.DAT", "overlay normalized slashes match");
+
+    // 2. Missing file in en/ falls back cleanly to original ZH
+    EXPECT(!smzz::resolve_localized_overlay_path(
+               "Misc\\Tfont.dat", "C:\\game", "en", false, out, mock_overlay_exists_only_for_item_and_stage00),
+           "Missing overlay file falls back to original ZH path");
+
+    // 3. lang=zh never redirects
+    EXPECT(!smzz::resolve_localized_overlay_path(
+               "Misc\\Item_dat.dat", "C:\\game", "zh", false, out, mock_overlay_exists_only_for_item_and_stage00),
+           "lang=zh never redirects to en/");
+
+    // 4. Write operations and save files NEVER redirect into en/
+    EXPECT(!smzz::resolve_localized_overlay_path(
+               "Misc\\Item_dat.dat", "C:\\game", "en", true, out, mock_overlay_exists_only_for_item_and_stage00),
+           "Write operation never redirects into en/");
+    EXPECT(smzz::is_non_overlay_filename("SAVE01.SAV"), "SAVE01.SAV excluded from overlay");
+    EXPECT(smzz::is_non_overlay_filename("GAMEDATA.GCF"), "GAMEDATA.GCF excluded from overlay");
+    EXPECT(smzz::is_non_overlay_filename("smzz_runtime.ini"), "INI excluded from overlay");
+    EXPECT(!smzz::is_non_overlay_filename("Misc\\Item_dat.dat"), "Misc\\Item_dat.dat allowed in overlay");
+
+    // 5. Config lang parsing (INI, SMZZ_LANG, --lang=zh / --lang en)
+    SetEnvironmentVariableW(L"SMZZ_LANG", nullptr);
+    const auto iniZh = smzz::parse_config_text("[l10n]\nlang=zh\n");
+    EXPECT(iniZh.lang == "zh", "INI [l10n] lang=zh parsed");
+
+    const auto cliZh = smzz::load_runtime_config(L"", L"Sm_win2.exe --lang=zh");
+    EXPECT(cliZh.lang == "zh", "CLI --lang=zh parsed");
+
+    const auto cliEnSpace = smzz::load_runtime_config(L"", L"Sm_win2.exe --lang=zh --lang en");
+    EXPECT(cliEnSpace.lang == "en", "CLI --lang en overrides earlier --lang=zh");
+
+    SetEnvironmentVariableW(L"SMZZ_LANG", L"zh");
+    const auto envZh = smzz::load_runtime_config(L"", L"Sm_win2.exe");
+    EXPECT(envZh.lang == "zh", "SMZZ_LANG=zh honored");
+    const auto cliOverEnv = smzz::load_runtime_config(L"", L"Sm_win2.exe --lang=en");
+    EXPECT(cliOverEnv.lang == "en", "CLI --lang=en overrides SMZZ_LANG=zh");
+    SetEnvironmentVariableW(L"SMZZ_LANG", nullptr);
+
+    // 6. smzz_exe_strings.json parser round-trip (with escapes & multiple xrefs/slots)
+    const std::string sampleJson =
+        "{\n"
+        "  \"exe\": \"Sm_win2.exe\",\n"
+        "  \"overrides\": [\n"
+        "    {\n"
+        "      \"entry_id\": \"exe_win_title\",\n"
+        "      \"va_hex\": \"0x0046A654\",\n"
+        "      \"text_xrefs_hex\": [],\n"
+        "      \"data_ptr_slots_hex\": [\"0x0046A650\"],\n"
+        "      \"target\": \"Tiandi Jie: Gods & Demons\"\n"
+        "    },\n"
+        "    {\n"
+        "      \"entry_id\": \"exe_postgame_serial\",\n"
+        "      \"va_hex\": \"0x0045E7E4\",\n"
+        "      \"text_xrefs_hex\": [\"0x00408F29\"],\n"
+        "      \"data_ptr_slots_hex\": [],\n"
+        "      \"target\": \"Line 1\\nSerial: %X-%X\"\n"
+        "    }\n"
+        "  ]\n"
+        "}\n";
+    std::vector<smzz::ExeStringOverride> parsed;
+    std::string parseErr;
+    EXPECT(smzz::parse_exe_strings_json(sampleJson, parsed, &parseErr),
+           parseErr.empty() ? "parse_exe_strings_json succeeded" : parseErr.c_str());
+    EXPECT(parsed.size() == 2u, "Parsed 2 overrides");
+    if (parsed.size() == 2u) {
+        EXPECT(parsed[0].entryId == "exe_win_title" && parsed[0].va == 0x0046A654u &&
+                   parsed[0].dataPtrSlots.size() == 1u && parsed[0].dataPtrSlots[0] == 0x0046A650u,
+               "Override 0 fields exact");
+        EXPECT(parsed[1].target == "Line 1\nSerial: %X-%X" && parsed[1].textXrefs.size() == 1u &&
+                   parsed[1].textXrefs[0] == 0x00408F29u,
+               "Override 1 newline escape & xref exact");
+    }
+
+    std::printf("[PASS] test_l10n_overlay_resolution_and_json_config\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1055,6 +1266,9 @@ int main(int argc, char** argv) {
     test_bink_pixel_conversion_and_43_render();
     test_vtable_hook_sites_and_pre_draw_clamping();
     test_fixed43_vs_widescreen_ui_layout_non_clipping();
+    test_l10n_vwf_and_exe_strings_disk_verification();
+    test_vwf_table_parity_with_font_widths_json();
+    test_l10n_overlay_resolution_and_json_config();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "TOTAL FAILURES: %d\n", g_failures);

@@ -22,6 +22,8 @@ add_library(smzz_core STATIC
     src/iat_hook.cpp
     src/widescreen_patch.h
     src/widescreen_patch.cpp
+    src/l10n_hook.h
+    src/l10n_hook.cpp
     src/hooks.h
     src/hooks.cpp
 )

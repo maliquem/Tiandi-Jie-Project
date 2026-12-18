@@ -38,7 +38,14 @@ def count_cjk_chars(text: str) -> int:
 
 
 def discover_msg_files(game_dir: Path) -> List[Path]:
-    return sorted(game_dir.rglob("*.[mM][sS][gG]"))
+    found: List[Path] = []
+    for p in sorted(game_dir.rglob("*.[mM][sS][gG]")):
+        top = p.relative_to(game_dir).parts[0].lower()
+        # Exclude non-destructive runtime localization overlay folders (e.g. work/smzz/game/en/)
+        if top in {"en", "pt-br", "es"}:
+            continue
+        found.append(p)
+    return found
 
 
 def cmd_extract(game_dir: Path, out_dir: Path) -> Dict:
@@ -73,11 +80,19 @@ def cmd_extract(game_dir: Path, out_dir: Path) -> Dict:
                 "notes": " | ".join(note_parts),
             }
             if r.get("max_width_px", 0) > 0:
-                item["max_px"] = r["max_width_px"]
+                if r.get("max_line_bytes", 0) > 0 and r.get("max_lines", 0) > 1:
+                    # Fixed-column .DAT descriptions have no '\n'; Sm_win2.exe splits at col 42/26 across 2 lines.
+                    # Give gametrans the total multi-line budget while tools/smzz/wordwrap.py enforces per-line px.
+                    item["max_px"] = r["max_width_px"] * r["max_lines"]
+                else:
+                    item["max_px"] = r["max_width_px"]
             if r.get("max_lines", 0) > 0:
                 item["max_lines"] = r["max_lines"]
             elif r.get("lines_per_page", 0) > 0:
-                item["max_lines"] = r["lines_per_page"]
+                # CMessageBox auto-paginates every 4 lines using '\n' (0x00 0x01), up to 8 pages (32 lines).
+                item["max_lines"] = r["lines_per_page"] * 8
+            elif "\n" in r.get("source", ""):
+                item["max_lines"] = max(8, r["source"].count("\n") + 2)
             out.append(item)
         return out
 
@@ -413,6 +428,10 @@ def cmd_repack(
     out_root = out_dir.resolve()
     if out_root == game_root:
         raise ValueError("out_dir must differ from game_dir (repack is strictly non-destructive)")
+    if out_root.is_relative_to(game_root):
+        top_part = out_root.relative_to(game_root).parts[0].upper()
+        if top_part in {"MISC", "STAGE", "RPG", "SPRITE", "MAGIC", "FACE", "MOVIE", "SOUND", "MUSIC"}:
+            raise ValueError(f"Refusing to write into original game asset folder: {out_root}")
 
     widths = _load_widths(widths_path)
     rows = _load_rows(translations_path)
@@ -459,8 +478,8 @@ def cmd_repack(
         dst_path = (out_root / rel).resolve()
         if not src_path.is_relative_to(game_root) or not dst_path.is_relative_to(out_root):
             raise ValueError(f"Unsafe relative path in translations: {rel!r}")
-        if dst_path.is_relative_to(game_root):
-            raise ValueError(f"Refusing to write inside game_dir: {dst_path}")
+        if dst_path == src_path:
+            raise ValueError(f"Refusing to overwrite original game asset: {dst_path}")
 
         upper = rel.upper()
         if upper.endswith(".MSG"):
@@ -494,8 +513,24 @@ def cmd_repack(
                 spec = field_specs.get(field_name)
                 col_b = r.get("max_line_bytes", spec.max_line_bytes if spec else 0)
                 max_b = r.get("max_bytes", spec.max_bytes if spec else 0)
+                max_w = r.get("max_width_px", spec.max_width_px if spec else 0)
+                max_l = r.get("max_lines", spec.max_lines if spec else 0)
                 if auto_wrap and col_b > 0 and max_b > 0:
-                    txt = wrap_fixed_column_dat(txt, col_b, max_b)
+                    txt = wrap_fixed_column_dat(txt, col_b, max_b, max_width_px=max_w, widths=widths)
+                entry_id = r.get("id") or f"dat::{rel}::{key}"
+                budget_issues = validate_entry_budget(
+                    entry_id,
+                    txt,
+                    max_width_px=max_w,
+                    max_lines=max_l,
+                    max_bytes=max_b,
+                    max_line_bytes=col_b,
+                    is_msg=False,
+                    widths=widths,
+                )
+                if budget_issues:
+                    detail = "; ".join(f"[{iss.kind}] {iss.message}" for iss in budget_issues)
+                    raise ValueError(f"Budget overflow in {entry_id}: {detail}")
                 replacements[key] = txt
             dst_path.parent.mkdir(parents=True, exist_ok=True)
             dst_path.write_bytes(repack_dat_bytes(raw, schema, replacements))

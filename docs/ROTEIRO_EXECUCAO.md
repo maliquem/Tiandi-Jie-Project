@@ -1,9 +1,9 @@
 # Roteiro Completo de Execução e Handoff — Tiandi Jie Project
 
 > **Atualizado em:** `2026-12-18`
-> **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`, commit base Fase 2B `bed6663`)
+> **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`, commit base Fase 3A `75180ee`)
 > **Jogo Ativo:** `1/3 — smzz` (*Tiandi Jie: Shenmo Zhizun Zhuan* / `天地劫：神魔至尊傳`, 1999)
-> **Fase Atual:** **Fase 3A concluída** → **Próxima ação imediata: Fase 3B (Lotes de tradução `ZH -> EN` Passo 2 -> Passo 3 com Opus/Sonnet + hook RAM `.EXE`/VWF + reinserção)**
+> **Fase Atual:** **Fase 3B.1 concluída** (VWF + Hook RAM `.EXE` + Overlay `en/` + Onda 1 `45/178` cenas aprovadas) → **Próxima ação imediata: Fase 3B.2 (Onda 2 de tradução `ZH -> EN` das `133` cenas `.MSG` restantes `Stage02..35` e `Rpg02..26` via subagentes paralelos + repack final `en/`)**
 
 ## 1. Escopo Fechado e Regras Inegociáveis
 
@@ -57,16 +57,18 @@
   - Build Win32 x86 Release 0 erros / 0 warnings `/W4`, instalado em `work/smzz/game/`, suíte `smzz_runtime_tests.exe` **`13/13` testes verdes** (incluindo verificação em disco dos 41 sítios `.text` + 5 slots `.rdata`, clamp pre-draw e não-corte `Fixed43_320`) e smoke headless validado em `Movie_00.mov` (`aspect = 1.3333` exato). Commit local `bed6663`.
 - **Fase 3A — Auditoria Binária de Texto/Fonte, Toolchain Loss-less e Passo 1 ([docs/smzz_localization.md](./smzz_localization.md), `tools/smzz/`, `traducao/`):**
   - Disassembly verificado em `Sm_win2.exe` de `CFont` (`0x004162F8..0x00416624`), `CMessage`/`CMessageBox` (`0x0042F830`, `0x00434240..0x00435CB8`, `MSG_BOX.SAF` `315×61 px` -> `184 px` com retrato / `297 px` sem retrato, `4` linhas/página), loaders dos 5 schemas `.DAT` com texto (`Item_dat.dat` `182 B`, `Mag_dat.DAT` `144 B`, `Man_base.dat` `58 B`, `STA_SCR.DAT` `26 B`, `36` `SDES_*.DAT` `128 B`), prova de zero texto em `137 .COD` e `GAMEDATA.GCF` (`XOR 0xA5`), e catálogo verificado das `47` strings visíveis de `Sm_win2.exe` `.data` para injeção em RAM via `ddraw.dll`.
-  - Suíte determinística `tools/smzz/` implementada (`msg_codec.py`, `dat_codec.py`, `exe_strings.py`, `font_tool.py`, `wordwrap.py`, `cli.py`, `test_smzz_text_pipeline.py`) provando **round-trip `SHA-256` 100% byte-idêntico** em todos os `80 .MSG` + `40 .DAT`, validação de limites físicos e `10/10` testes verdes (`1.1s`).
-  - `Misc/Tfont.dat` auditado (`13.791` glifos, `0` ASCII imprimíveis vazios, `23` glifos serifados `> 6 px` sinalizados para VWF/ajuste na Fase 3B) e exportado em `traducao/smzz/{font_atlas.png, font_widths.json}` (e `.gametrans/`).
-  - Projeto `gametrans` inicializado em `traducao/smzz/` vinculado a `traducao/serie/series.redb` (`slug=tiandi-jie`, `zh -> en`, `178` cenas / `5.294` linhas / `167.851` chars, `insertion_profile.toml` validado com `has_font_widths=true`) e **Passo 1 concluído** (`traducao/serie/biblia_serie.md` + `traducao/serie/glossario_serie.md` com `89` termos travados da trilogia).
+  - Suíte determinística `tools/smzz/` implementada (`msg_codec.py`, `dat_codec.py`, `exe_strings.py`, `font_tool.py`, `wordwrap.py`, `cli.py`, `test_smzz_text_pipeline.py`) provando **round-trip `SHA-256` 100% byte-idêntico** em todos os `80 .MSG` + `40 .DAT`, validação de limites físicos e `10/10` testes verdes. Commit local `75180ee`.
+- **Fase 3B.1 — VWF Real em `CFont`, Overlay `en/`, Hook RAM `.EXE` e Onda 1 `gametrans` ([docs/smzz_localization.md](./smzz_localization.md), `runtime/smzz/src/l10n_hook.{h,cpp}`):**
+  - `runtime/smzz/src/l10n_hook.{h,cpp}` integrado ao `ddraw.dll` (build Win32 x86 Release 0 erros / 0 warnings `/W4`, instalado em `work/smzz/game/`): (a) overlay não-destrutivo `work/smzz/game/en/` controlado por `lang=en|zh` em `smzz_runtime.ini` / `--lang=en|zh` / `SMZZ_LANG` (mantendo originais ZH e saves `SAVE*`/`*.SAV`/`GAMEDATA.GCF` intactos), (b) injeção transacional em RAM das `47` strings de `Sm_win2.exe` a partir de `work/smzz/game/en/smzz_exe_strings.json` + título UTF-16, e (c) VWF real em `CFont::DrawText` (`0x016477`), `CMessageBox::TickTypewriter` (`0x034C89`) e `CMisBri::Draw` (`0x02FB23`), com blitters nativos já desenhando os `12 px` completos dos 23 glifos serifados largos e paridade `95/95` com `font_widths.json`.
+  - Suítes **`smzz_runtime_tests.exe` `16/16` verdes** (verificando os 3 sítios VWF + 47 sítios `.EXE` contra `Sm_win2.exe` em disco e paridade `95/95` com `font_widths.json`) e **`test_smzz_text_pipeline.py` `10/10` verdes**.
+  - **Onda 1 `ZH -> EN` concluída e aprovada (`Passo 1 -> Passo 2 -> Rust Lint -> Passo 3`) no `gametrans` (`45/178` cenas, `1.431/5.294` linhas, `0` erros):** `100%` das `47` strings de `Sm_win2.exe` (`2` cenas), `100%` dos `40` arquivos `.DAT` (`28` cenas: `Item_dat`, `Mag_dat`, `Man_base`, `STA_SCR`, `36` `SDES_*`), `5` `Misc/*.MSG` e abertura (`Stage00..01` + `Rpg00..01`, `10` cenas). Glossário da trilogia expandido para **`124` termos travados** em `traducao/serie/{series.redb,glossario_serie.md}`.
+  - Pacote localizado Onda 1 empacotado em `work/smzz/game/en/` (`40 .DAT`, `10 .MSG`, `smzz_exe_strings.json`) com **`0` erros** no `cmd_validate` sob larguras VWF reais.
 
 ## 3. Próximas Fases de `smzz` (Passo a Passo)
 
-### Fase 3B — Tradução em Lote `ZH -> EN` (Passo 2 -> Passo 3), Hook `.EXE`/VWF e Reinserção (`smzz`) (PRÓXIMA AÇÃO IMEDIATA)
-1. **Tradução `gametrans` (`traducao/smzz/`, `178` cenas):** executar `Passo 2` (rascunhos com Opus/Sonnet, fallback Neon/Hydrogen via checkpoints) -> `Passo 3` (auditoria editorial, `text_lint`, `vitality_report` e limites de largura/bytes).
-2. **Runtime `ddraw.dll` (Texto/Fonte):** injetar em RAM as `47` strings localizadas de `Sm_win2.exe` (disco intacto) e aplicar VWF (`vwf_recommended_widths` em `font_widths.json`) ou ajuste de bitmap nos `23` glifos ASCII largos de `Tfont.dat`.
-3. **Empacotamento Staging:** gerar `.MSG`, `.DAT` e `smzz_exe_strings.json` localizados via `tools/smzz/cli.py repack` com validação zero-overflow.
+### Fase 3B.2 — Onda 2 `ZH -> EN` (`133` cenas `.MSG` restantes) e Empacotamento Final (`smzz`) (PRÓXIMA AÇÃO IMEDIATA)
+1. **Tradução `gametrans` (`traducao/smzz/`, `133` cenas restantes / `3.863` linhas):** executar `Passo 1 -> Passo 2 -> Passo 3` via subagentes paralelos (`Stage02..35` `89` cenas + `Rpg02..26` `44` cenas), mantendo consistência com os `124` termos travados da trilogia e limites VWF (`<= 184 px`).
+2. **Empacotamento Completo `en/`:** regerar `work/smzz/game/en/` com `100%` (`80/80 .MSG`, `40/40 .DAT`, `47/47` strings `.EXE`) e `0` erros no `cmd_validate` + `gametrans lint`.
 
 ### Fase 4 — Texturas com Texto e Upscale HD `4×` Exclusivo de Arte 2D (`smzz`)
 1. **Pipeline `.SAF` (`SAF\x05`, `1.456` arquivos):**

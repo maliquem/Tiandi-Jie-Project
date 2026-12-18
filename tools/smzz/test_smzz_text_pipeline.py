@@ -271,11 +271,18 @@ class TestSmzzTextPipeline(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 cmd_validate(corpus, widths_path=tmp_p / "missing.json", field="target")
 
-            # cmd_repack refuses destructive out_dir == game_dir and path traversal
+            # cmd_repack refuses destructive out_dir == game_dir, original asset subdirs, and path traversal
             tr_ok = tmp_p / "tr.json"
             tr_ok.write_text(json.dumps([]), encoding="utf-8")
             with self.assertRaises(ValueError):
                 cmd_repack(tmp_p, tr_ok, tmp_p)
+            with self.assertRaises(ValueError):
+                cmd_repack(tmp_p, tr_ok, tmp_p / "Misc")
+            # Dedicated overlay subdir (e.g. game_dir/en) is allowed without touching original assets
+            self.assertEqual(
+                cmd_repack(tmp_p, tr_ok, tmp_p / "en"),
+                {"written_msg": 0, "written_dat": 0, "exe_runtime_overrides": 0},
+            )
 
             tr_trav = tmp_p / "trav.json"
             tr_trav.write_text(
@@ -332,7 +339,12 @@ class TestSmzzTextPipeline(unittest.TestCase):
             self.assertTrue(atlas.exists() and atlas.stat().st_size > 500)
             self.assertTrue(widths.exists())
             parsed = json.loads(widths.read_text(encoding="utf-8"))
-            self.assertEqual(parsed["widths"]["A"], 6)
+            self.assertEqual(parsed["fixed_halfwidth_px"], 6)
+            self.assertTrue(parsed["vwf_enabled"])
+            self.assertEqual(parsed["widths"], parsed["vwf_recommended_widths"])
+            self.assertEqual(parsed["widths"][" "], 4)
+            self.assertEqual(parsed["widths"]["A"], 8)
+            self.assertEqual(parsed["widths"]["W"], 11)
             self.assertEqual(len(parsed["widths"]), 95)  # 0x20..0x7E
             self.assertGreaterEqual(payload["vwf_recommended_widths"]["W"], 9)
 
@@ -393,6 +405,91 @@ class TestSmzzTextPipeline(unittest.TestCase):
                 for e in extract_dat_bytes((stage_dir / "Stage" / "Stage00" / "SDES_00.DAT").read_bytes(), DAT_SCHEMAS["sdes"])
             }
             self.assertEqual(sdes_entries["r000_win_cond"], "Defeat all enemies.")
+
+    def test_11_vwf_fixed_column_dat_wrap_and_repack_budget(self) -> None:
+        """VWF wrap_fixed_column_dat + validate_entry_budget ignore trailing pad spaces and fail on overflow."""
+        vwf = {chr(c): 8 for c in range(0x21, 0x7F)}
+        vwf[" "] = 4
+        vwf["M"] = 10
+        vwf["W"] = 11
+        vwf["I"] = 4
+        vwf["."] = 3
+        vwf[";"] = 3
+
+        # Fits when wrapped by VWF pixel width and padded to col_bytes=42; trailing pad spaces push raw width > 252 px
+        ok_desc = "ARMOR OF MAXIMUM POWER AND MIGHT; STRONG GUARD."
+        wrapped_ok = wrap_fixed_column_dat(ok_desc, 42, 60, max_width_px=252, widths=vwf)
+        self.assertLessEqual(len(wrapped_ok.encode("cp950")), 60)
+        self.assertEqual(wrapped_ok[:42].rstrip(" "), "ARMOR OF MAXIMUM POWER AND MIGHT;")
+        self.assertEqual(wrapped_ok[42:], "STRONG GUARD.")
+        self.assertGreater(measure_line_px(wrapped_ok[:42], widths=vwf), 252)
+        self.assertLessEqual(measure_line_px(wrapped_ok[:42].rstrip(" "), widths=vwf), 252)
+        self.assertEqual(
+            validate_entry_budget(
+                "dat::Misc/Item_dat.dat::r000_desc",
+                wrapped_ok,
+                max_width_px=252,
+                max_lines=2,
+                max_bytes=60,
+                max_line_bytes=42,
+                widths=vwf,
+            ),
+            [],
+        )
+
+        # Wide 58 B description cannot pad to col_bytes=42 within 60 B -> fallback returns clean, which overflows line 1 px
+        overflow_desc = "ARMOR OF MAXIMUM POWER AND MIGHT; FORGED FOR GRAND BATTLE."
+        wrapped_fb = wrap_fixed_column_dat(overflow_desc, 42, 60, max_width_px=252, widths=vwf)
+        self.assertEqual(wrapped_fb, overflow_desc)
+        issues = validate_entry_budget(
+            "dat::Misc/Item_dat.dat::r000_desc",
+            wrapped_fb,
+            max_width_px=252,
+            max_lines=2,
+            max_bytes=60,
+            max_line_bytes=42,
+            widths=vwf,
+        )
+        self.assertTrue(any(iss.kind == "max_width_px" for iss in issues), f"Expected max_width_px, got {issues}")
+
+        # cmd_repack must reject the post-wrap overflow instead of silently writing a broken .DAT
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            misc_dir = tmp_p / "game" / "Misc"
+            misc_dir.mkdir(parents=True)
+            (misc_dir / "Item_dat.dat").write_bytes(bytes(DAT_SCHEMAS["item_dat"].stride))
+            widths_json = tmp_p / "font_widths.json"
+            widths_json.write_text(json.dumps({"widths": vwf}), encoding="utf-8")
+            tr_bad = tmp_p / "tr_bad.json"
+            tr_bad.write_text(
+                json.dumps(
+                    [
+                        {
+                            "id": "dat::Misc/Item_dat.dat::r000_desc",
+                            "target": overflow_desc,
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "max_width_px"):
+                cmd_repack(tmp_p / "game", tr_bad, tmp_p / "out_bad", widths_path=widths_json)
+
+            # And the valid padded description must succeed cleanly through cmd_repack
+            tr_ok = tmp_p / "tr_ok.json"
+            tr_ok.write_text(
+                json.dumps(
+                    [
+                        {
+                            "id": "dat::Misc/Item_dat.dat::r000_desc",
+                            "target": ok_desc,
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            res = cmd_repack(tmp_p / "game", tr_ok, tmp_p / "out_ok", widths_path=widths_json)
+            self.assertEqual(res["written_dat"], 1)
 
 
 if __name__ == "__main__":

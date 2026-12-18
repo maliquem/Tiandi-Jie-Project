@@ -153,14 +153,15 @@ def export_font_assets(
     atlas_out.parent.mkdir(parents=True, exist_ok=True)
     img.save(atlas_out)
 
-    # Export font_widths.json compatible with gametrans / agy-vision & our wordwrap tool
-    widths_map: Dict[str, int] = {}
+    # Export font_widths.json compatible with gametrans / agy-vision & our wordwrap tool.
+    # "widths" reflects the live CFont VWF pixel advances patched by runtime/smzz/src/l10n_hook.cpp;
+    # "fixed_halfwidth_px" preserves the unmodified 1999 engine advance (6 px) for reference.
+    fixed_widths_map: Dict[str, int] = {}
     vwf_recommended_px: Dict[str, int] = {}
     glyph_details: Dict[str, Dict] = {}
 
     for m in metrics:
-        widths_map[m.char] = m.engine_advance_px
-        # Recommended proportional advance (ink width + 1px kerning, space=4px) for optional Fase 3B VWF hook
+        fixed_widths_map[m.char] = m.engine_advance_px
         vwf_w = 4 if m.code == 0x20 else max(3, min(11, (m.ink_max_x + 2) if not m.is_blank else 4))
         vwf_recommended_px[m.char] = vwf_w
         glyph_details[m.char] = {
@@ -178,17 +179,34 @@ def export_font_assets(
         "encoding": "cp950",
         "glyph_w": TFONT_GLYPH_W,
         "glyph_h": TFONT_GLYPH_H,
+        "vwf_enabled": True,
+        "fixed_halfwidth_px": ENGINE_ASCII_ADVANCE_PX,
+        "default_glyph_px": ENGINE_ASCII_ADVANCE_PX,
+        "space_px": vwf_recommended_px[" "],
         "default_ascii_px": ENGINE_ASCII_ADVANCE_PX,
         "default_cjk_px": ENGINE_CJK_ADVANCE_PX,
         "char_gap_px": 0,
+        "tracking_px": 0,
         "line_gap_px": 1,
         "line_step_px": 13,
+        "line_height_px": 13,
+        "default_var_px": 60,
+        "tag_widths_px": {
+            "%X": 24,
+            "%d": 24,
+            "%s": 60,
+            "<VAR:0>": 60,
+            "<VAR:1>": 60,
+            "<VAR:2>": 60,
+        },
         "glyph_count": audit["glyph_count"],
         "table_layout": audit["table_layout"],
         "empty_printable_ascii": audit["empty_printable_ascii"],
         "overflow_halfwidth_chars": audit["overflow_halfwidth_chars"],
-        "widths": widths_map,
+        "glyph_widths": vwf_recommended_px,
+        "widths": vwf_recommended_px,
         "vwf_recommended_widths": vwf_recommended_px,
+        "fixed_widths": fixed_widths_map,
         "glyphs": glyph_details,
     }
     widths_out.parent.mkdir(parents=True, exist_ok=True)

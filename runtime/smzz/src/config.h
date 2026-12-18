@@ -26,6 +26,8 @@ struct RuntimeConfig {
 
     char virtualCdDrive = 'Y';
 
+    std::string lang = "en";
+
     std::string qaDumpDir;
     int qaDumpEveryN = 1;
     int qaDumpMaxFrames = 60;

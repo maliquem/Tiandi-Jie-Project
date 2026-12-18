@@ -42,8 +42,9 @@ trim_lines = false
 
 [font]
 mode = "vwf"
+metrics_path = ".gametrans/font_widths.json"
 default_glyph_px = 6
-space_px = 6
+space_px = 4
 halfwidth_px = 6
 fullwidth_px = 12
 tracking_px = 0
@@ -53,7 +54,7 @@ cell_h = 12
 bpp = 1
 has_diacritics_pt = false
 has_diacritics_es = false
-needs_vwf_hack = true
+needs_vwf_hack = false
 
 [tags]
 default_var_px = 60
@@ -108,7 +109,7 @@ match_categories = [
     "cutscene",
 ]
 max_px = 184
-max_lines = 4
+max_lines = 32
 max_pages = 8
 can_add_pages = true
 padding_px = 0

@@ -128,6 +128,44 @@ int parse_tribool_flag_from_cmdline(const std::wstring& cmdLine, const std::wstr
     return result;
 }
 
+std::string parse_string_flag_from_cmdline(const std::wstring& cmdLine, const std::wstring& flag) {
+    // Supports `--flag=val` and `--flag val` (last occurrence wins).
+    std::string result;
+    size_t searchFrom = 0;
+    while (searchFrom < cmdLine.size()) {
+        size_t pos = cmdLine.find(flag, searchFrom);
+        if (pos == std::wstring::npos) break;
+        const bool validLead = (pos == 0 || cmdLine[pos - 1] == L' ' || cmdLine[pos - 1] == L'\t');
+        const size_t after = pos + flag.size();
+        const bool validSep = (after < cmdLine.size() &&
+                               (cmdLine[after] == L' ' || cmdLine[after] == L'\t' || cmdLine[after] == L'='));
+        if (!validLead || !validSep) {
+            searchFrom = after;
+            continue;
+        }
+        size_t valPos = after;
+        if (cmdLine[valPos] == L'=') {
+            ++valPos;
+        } else {
+            while (valPos < cmdLine.size() && (cmdLine[valPos] == L' ' || cmdLine[valPos] == L'\t')) {
+                ++valPos;
+            }
+        }
+        if (valPos >= cmdLine.size()) break;
+        size_t end = cmdLine.find_first_of(L" \t", valPos);
+        std::wstring val = (end == std::wstring::npos) ? cmdLine.substr(valPos) : cmdLine.substr(valPos, end - valPos);
+        result = wide_to_utf8(val);
+        searchFrom = (end == std::wstring::npos) ? cmdLine.size() : end;
+    }
+    return result;
+}
+
+std::string normalize_lang(const std::string& raw, const std::string& fallback) {
+    const std::string lv = lower_ascii(trim(raw));
+    if (lv == "en" || lv == "zh") return lv;
+    return fallback;
+}
+
 } // namespace
 
 RuntimeConfig parse_config_text(const std::string& iniText) {
@@ -180,6 +218,8 @@ RuntimeConfig parse_config_text(const std::string& iniText) {
             char drv = static_cast<char>(std::toupper(static_cast<unsigned char>(val[0])));
             // smzz scans 'C'..'Y' (0x17 letters at 0x00412A14..0x00412A37)
             if (drv >= 'C' && drv <= 'Y') cfg.virtualCdDrive = drv;
+        } else if (key == "lang") {
+            cfg.lang = normalize_lang(val, cfg.lang);
         } else if (key == "qa_dump_dir") {
             cfg.qaDumpDir = val;
         } else if (key == "qa_dump_every_n") {
@@ -228,6 +268,13 @@ RuntimeConfig load_runtime_config(const std::wstring& iniPath, const std::wstrin
     }
     if (const int hlFlag = parse_tribool_flag_from_cmdline(cmdLine, L"--headless"); hlFlag >= 0) {
         cfg.headless = (hlFlag != 0);
+    }
+
+    if (std::string langEnv = read_env_utf8(L"SMZZ_LANG"); !langEnv.empty()) {
+        cfg.lang = normalize_lang(langEnv, cfg.lang);
+    }
+    if (std::string langCli = parse_string_flag_from_cmdline(cmdLine, L"--lang"); !langCli.empty()) {
+        cfg.lang = normalize_lang(langCli, cfg.lang);
     }
     return cfg;
 }

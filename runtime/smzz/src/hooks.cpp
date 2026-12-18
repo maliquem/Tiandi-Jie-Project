@@ -3,6 +3,7 @@
 #include "config.h"
 #include "d3d11_presenter.h"
 #include "iat_hook.h"
+#include "l10n_hook.h"
 #include "pixel_math.h"
 #include "widescreen_patch.h"
 
@@ -57,6 +58,7 @@ std::once_flag g_configOnce;
 std::atomic<D3D11Presenter*> g_presenter{nullptr};
 std::atomic<bool> g_presenterActive{false};
 std::atomic<bool> g_widescreenApplied{false};
+std::atomic<bool> g_l10nApplied{false};
 HWND g_gameHwnd = nullptr;
 WNDPROC g_origWndProc = nullptr;
 std::atomic<int> g_baseEngineScaleX{2};
@@ -328,6 +330,31 @@ BOOL WINAPI Hook_GetVolumeInformationA(
                : FALSE;
 }
 
+bool raw_file_exists_no_hook(const char* path) {
+    if (!path || path[0] == '\0') return false;
+    const DWORD attrs = g_origGetFileAttributesA ? g_origGetFileAttributesA(path) : GetFileAttributesA(path);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+bool apply_nocd_and_l10n_path(LPCSTR lpFileName, bool isWriteOperation, std::string& outPath) {
+    if (!lpFileName) return false;
+    std::string rewritten;
+    const bool didCdRewrite = rewrite_cd_path(lpFileName, g_exeDirA, rewritten);
+    const char* effective = didCdRewrite ? rewritten.c_str() : lpFileName;
+
+    std::string localized;
+    if (resolve_localized_overlay_path(
+            effective, g_exeDirA, g_cfg.lang, isWriteOperation, localized, raw_file_exists_no_hook)) {
+        outPath = std::move(localized);
+        return true;
+    }
+    if (didCdRewrite) {
+        outPath = std::move(rewritten);
+        return true;
+    }
+    return false;
+}
+
 HANDLE WINAPI Hook_CreateFileA(
     LPCSTR lpFileName,
     DWORD dwDesiredAccess,
@@ -337,8 +364,11 @@ HANDLE WINAPI Hook_CreateFileA(
     DWORD dwFlagsAndAttributes,
     HANDLE hTemplateFile) {
     ensure_config_loaded();
+    const bool isWriteOp =
+        ((dwDesiredAccess & (GENERIC_WRITE | FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE)) != 0u) ||
+        (dwCreationDisposition != OPEN_EXISTING);
     std::string rewritten;
-    if (rewrite_cd_path(lpFileName, g_exeDirA, rewritten)) {
+    if (apply_nocd_and_l10n_path(lpFileName, isWriteOp, rewritten)) {
         lpFileName = rewritten.c_str();
     }
     return g_origCreateFileA
@@ -351,7 +381,7 @@ HANDLE WINAPI Hook_CreateFileA(
 DWORD WINAPI Hook_GetFileAttributesA(LPCSTR lpFileName) {
     ensure_config_loaded();
     std::string rewritten;
-    if (rewrite_cd_path(lpFileName, g_exeDirA, rewritten)) {
+    if (apply_nocd_and_l10n_path(lpFileName, false, rewritten)) {
         lpFileName = rewritten.c_str();
     }
     return g_origGetFileAttributesA ? g_origGetFileAttributesA(lpFileName) : INVALID_FILE_ATTRIBUTES;
@@ -359,8 +389,9 @@ DWORD WINAPI Hook_GetFileAttributesA(LPCSTR lpFileName) {
 
 HFILE WINAPI Hook_OpenFile(LPCSTR lpFileName, LPOFSTRUCT lpReOpenBuff, UINT uStyle) {
     ensure_config_loaded();
+    const bool isWriteOp = (uStyle & (OF_WRITE | OF_READWRITE | OF_CREATE | OF_DELETE)) != 0u;
     std::string rewritten;
-    if (rewrite_cd_path(lpFileName, g_exeDirA, rewritten)) {
+    if (apply_nocd_and_l10n_path(lpFileName, isWriteOp, rewritten)) {
         lpFileName = rewritten.c_str();
     }
     return g_origOpenFile ? g_origOpenFile(lpFileName, lpReOpenBuff, uStyle) : HFILE_ERROR;
@@ -486,7 +517,7 @@ HWND WINAPI Hook_CreateWindowExA(
             classParam = classNameW.c_str();
         }
     }
-    const std::wstring titleW = lpWindowName ? big5_to_utf16(lpWindowName) : std::wstring{};
+    std::wstring titleW = lpWindowName ? big5_to_utf16(lpWindowName) : std::wstring{};
 
     // Only hijack windowed GDI builds (Sm_win1/Sm_win2 pass WS_VISIBLE|WS_CAPTION).
     // Leave Swordman.exe's WS_POPUP DirectDraw exclusive fullscreen window untouched.
@@ -511,6 +542,19 @@ HWND WINAPI Hook_CreateWindowExA(
                     uninstall_smzz_win2_draw_hooks(g_mainExe);
                 }
             }
+        }
+
+        // Apply Sm_win2.exe VWF font hook and transactional RAM .EXE string injection when lang=en.
+        if (!g_l10nApplied.exchange(true, std::memory_order_acq_rel)) {
+            const bool enableEn = (g_cfg.lang == "en");
+            std::string l10nErr;
+            apply_smzz_win2_vwf_patches(g_mainExe, enableEn, &l10nErr);
+            if (enableEn && !g_exeDirA.empty()) {
+                apply_smzz_win2_exe_strings_from_file(g_mainExe, g_exeDirA + "\\en\\smzz_exe_strings.json", &l10nErr);
+            }
+        }
+        if (g_cfg.lang == "en" && !localized_window_title_utf16().empty()) {
+            titleW = localized_window_title_utf16();
         }
 
         RECT r{};
