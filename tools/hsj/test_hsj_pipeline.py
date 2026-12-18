@@ -12,7 +12,9 @@ import unittest
 import zlib
 from pathlib import Path
 
-from tools.hsj.cli import cmd_repack, cmd_validate, cmd_verify_roundtrip
+from unittest import mock
+
+from tools.hsj.cli import cmd_merge_export, cmd_repack, cmd_validate, cmd_verify_roundtrip, main as cli_main
 from tools.hsj.dat_codec import discover_vfs_dat_files, is_vfs_dat_bytes, pack_dat_bytes, parse_dat_bytes
 from tools.hsj.enc_codec import (
     ENC_SCHEMAS,
@@ -274,6 +276,66 @@ class HsjUnitTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_wise_manifest(bytes(bad_script))
 
+    def test_merge_export_atomic_and_duplicate_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            corpus_p = td_p / "corpus.jsonl"
+            export_p = td_p / "en.json"
+            out_p = td_p / "translations_en.jsonl"
+            corpus_rows = [
+                {"id": "lis::a::n001", "file": "a", "key": "n001", "source": "殷千煬", "target": ""},
+                {"id": "lis::a::n002", "file": "a", "key": "n002", "source": "高皇君", "target": ""},
+            ]
+            corpus_p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in corpus_rows) + "\n", encoding="utf-8")
+
+            # Clean merge writes atomically and leaves no .tmp file
+            export_p.write_text(
+                json.dumps({"s1": {"lis::a::n001": "Yin Qianyang"}, "s2": {"lis::a::n002": "Gao Huangjun"}}),
+                encoding="utf-8",
+            )
+            res = cmd_merge_export(export_p, corpus_p, out_p)
+            self.assertEqual(res["scenes"], 2)
+            self.assertEqual(res["rows"], 2)
+            self.assertFalse(out_p.with_suffix(".jsonl.tmp").exists())
+            merged = [json.loads(l) for l in out_p.read_text(encoding="utf-8").splitlines() if l.strip()]
+            self.assertEqual([m["target"] for m in merged], ["Yin Qianyang", "Gao Huangjun"])
+
+            # Duplicate line_id across scenes must raise and leave previous output intact
+            dup_p = td_p / "dup.json"
+            dup_p.write_text(
+                json.dumps({"s1": {"lis::a::n001": "A"}, "s2": {"lis::a::n001": "B"}}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                cmd_merge_export(dup_p, corpus_p, out_p)
+            after_err = [json.loads(l) for l in out_p.read_text(encoding="utf-8").splitlines() if l.strip()]
+            self.assertEqual([m["target"] for m in after_err], ["Yin Qianyang", "Gao Huangjun"])
+
+            # Unknown line_id must raise
+            unk_p = td_p / "unk.json"
+            unk_p.write_text(json.dumps({"s1": {"lis::a::n999": "Ghost"}}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                cmd_merge_export(unk_p, corpus_p, out_p)
+
+            # Intra-scene duplicate JSON key must raise
+            intra_p = td_p / "intra_dup.json"
+            intra_p.write_text('{"s1": {"lis::a::n001": "A", "lis::a::n001": "B"}}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                cmd_merge_export(intra_p, corpus_p, out_p)
+
+            # Non-string, empty, or whitespace-only translation must raise
+            for bad_name, bad_val in (("null_val.json", "null"), ("empty_val.json", '""'), ("ws_val.json", '"   "')):
+                bad_p = td_p / bad_name
+                bad_p.write_text(f'{{"s1": {{"lis::a::n001": {bad_val}}}}}', encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    cmd_merge_export(bad_p, corpus_p, out_p)
+
+            # Failed atomic replace must clean up .tmp file
+            with mock.patch.object(Path, "replace", side_effect=PermissionError("locked")):
+                with self.assertRaises(PermissionError):
+                    cmd_merge_export(export_p, corpus_p, out_p)
+            self.assertFalse(out_p.with_suffix(".jsonl.tmp").exists())
+
 
 @unittest.skipUnless(GAME_DIR.exists(), "work/hsj/game not extracted")
 class HsjGameDataIntegrationTests(unittest.TestCase):
@@ -346,6 +408,18 @@ class HsjGameDataIntegrationTests(unittest.TestCase):
             self.assertEqual(set(payload["fonts"].keys()), {"sfont20", "font20", "Font24"})
             self.assertEqual(payload["tag_widths_px"]["/s"], 0)
             self.assertEqual(payload["tag_widths_px"]["/n"], 0)
+            # CLI export-font mirrors font_widths.json into .gametrans/ when present
+            (td_p / ".gametrans").mkdir()
+            rc = cli_main(["export-font", "--game-dir", str(GAME_DIR), "--out-dir", str(td_p)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                (td_p / "font_widths.json").read_bytes(),
+                (td_p / ".gametrans" / "font_widths.json").read_bytes(),
+            )
+            self.assertEqual(
+                (td_p / "font_atlas.png").read_bytes(),
+                (td_p / ".gametrans" / "font_atlas.png").read_bytes(),
+            )
 
     def test_repack_non_destructive_and_enc_dat_sync(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -386,11 +460,17 @@ class HsjGameDataIntegrationTests(unittest.TestCase):
             summary = cmd_repack(GAME_DIR, tr_path, out_dir, auto_wrap=True, widths_path=WIDTHS_PATH)
             self.assertEqual(summary["written_msg"], 1)
             self.assertEqual(summary["written_enc_pairs"], 1)
-            self.assertEqual(summary["written_dat"], 1)
+            self.assertEqual(summary["written_dat"], 2)
+            self.assertEqual(summary["mirrored_dat_msg"], 1)
 
-            # Verify .MSG updated cleanly
-            new_msg = parse_msg_bytes((out_dir / "Multimedia/Map/Dat/Mp0101.msg").read_bytes())
+            # Verify .MSG updated cleanly (both loose file and mirrored Dat.dat entry)
+            loose_msg_bytes = (out_dir / "Multimedia/Map/Dat/Mp0101.msg").read_bytes()
+            new_msg = parse_msg_bytes(loose_msg_bytes)
             self.assertEqual(new_msg.groups[10].entries[2].text, "Second Senior Brother... are you /sstill/n angry?")
+            new_map_dat = parse_dat_bytes((out_dir / "Multimedia/Map/Dat/Dat.dat").read_bytes())
+            mirrored_entry = new_map_dat.get_file("MP0101.MSG")
+            self.assertIsNotNone(mirrored_entry)
+            self.assertEqual(mirrored_entry.payload, loose_msg_bytes)
 
             # Verify .ENC AND .DAT written in 100% XOR lockstep!
             new_enc = (out_dir / "Multimedia/public/Ail2.ENC").read_bytes()
@@ -438,6 +518,46 @@ class HsjGameDataIntegrationTests(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 cmd_repack(GAME_DIR, over_path, td_p / "staging_over", widths_path=WIDTHS_PATH)
+
+    def test_repack_mirrors_loose_msg_into_dat_vfs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            tr_path = td_p / "msg_only.json"
+            out_dir = td_p / "staging"
+            tr_rows = [
+                {
+                    "id": "msg::Multimedia/Map/Dat/Mp0102.msg::g000_l00",
+                    "file": "Multimedia/Map/Dat/Mp0102.msg",
+                    "key": "g000_l00",
+                    "max_width_px": 500,
+                    "target": "Qingyun Hall -- Inner Courtyard",
+                },
+                {
+                    "id": "msg::Multimedia/Map/Dat/MP0204a.MSG::g000_l00",
+                    "file": "Multimedia/Map/Dat/MP0204a.MSG",
+                    "key": "g000_l00",
+                    "max_width_px": 500,
+                    "target": "Aboard the Yellow River Boat",
+                },
+            ]
+            tr_path.write_text(json.dumps(tr_rows, ensure_ascii=False, indent=2), encoding="utf-8")
+            summary = cmd_repack(GAME_DIR, tr_path, out_dir, auto_wrap=True, widths_path=WIDTHS_PATH)
+            self.assertEqual(summary["written_msg"], 2)
+            self.assertEqual(summary["written_dat"], 1)
+            self.assertEqual(summary["mirrored_dat_msg"], 2)
+
+            loose_1 = (out_dir / "Multimedia/Map/Dat/Mp0102.msg").read_bytes()
+            loose_2 = (out_dir / "Multimedia/Map/Dat/MP0204a.MSG").read_bytes()
+            dat_arch = parse_dat_bytes((out_dir / "Multimedia/Map/Dat/Dat.dat").read_bytes())
+
+            entry_1 = dat_arch.get_file("MP0102.MSG")
+            entry_2 = dat_arch.get_file("MP0204A.MSG")
+            self.assertIsNotNone(entry_1)
+            self.assertIsNotNone(entry_2)
+            self.assertEqual(entry_1.payload, loose_1)
+            self.assertEqual(entry_2.payload, loose_2)
+            self.assertEqual(parse_msg_bytes(entry_1.payload).groups[0].entries[0].text, "Qingyun Hall -- Inner Courtyard")
+            self.assertEqual(parse_msg_bytes(entry_2.payload).groups[0].entries[0].text, "Aboard the Yellow River Boat")
 
     def test_corpus_hygiene_and_zero_validation_issues(self) -> None:
         self.assertTrue(CORPUS_PATH.exists(), "corpus.jsonl missing")

@@ -5,8 +5,9 @@ Usage:
   python -m tools.hsj.cli verify-roundtrip --game-dir work/hsj/game
   python -m tools.hsj.cli export-font      --game-dir work/hsj/game --out-dir traducao/hsj
   python -m tools.hsj.cli extract          --game-dir work/hsj/game --out-dir traducao/hsj/extracted
-  python -m tools.hsj.cli validate         --corpus traducao/hsj/extracted/corpus.jsonl [--widths traducao/hsj/font_widths.json]
-  python -m tools.hsj.cli repack           --game-dir work/hsj/game --translations <json_or_jsonl> --out-dir <staging_dir>
+  python -m tools.hsj.cli merge-export     [--export traducao/hsj/exports/hsj_en.json] [--corpus traducao/hsj/extracted/corpus.jsonl] [--out traducao/hsj/extracted/translations_en.jsonl]
+  python -m tools.hsj.cli validate         [--corpus traducao/hsj/extracted/translations_en.jsonl] [--widths traducao/hsj/font_widths.json]
+  python -m tools.hsj.cli repack           [--game-dir work/hsj/game] [--translations traducao/hsj/extracted/translations_en.jsonl] [--out-dir work/hsj/game/en]
   python -m tools.hsj.cli inspect-exe      --game-dir work/hsj/game
 """
 
@@ -58,6 +59,12 @@ DEFAULT_ISOS_DIR = (
 )
 DEFAULT_GAME_DIR = REPO_ROOT / "work" / "hsj" / "game"
 DEFAULT_MANIFEST = REPO_ROOT / "work" / "hsj" / "extract_manifest.json"
+DEFAULT_TRADUCAO_DIR = REPO_ROOT / "traducao" / "hsj"
+DEFAULT_CORPUS = DEFAULT_TRADUCAO_DIR / "extracted" / "corpus.jsonl"
+DEFAULT_EXPORT = DEFAULT_TRADUCAO_DIR / "exports" / "hsj_en.json"
+DEFAULT_TRANSLATIONS = DEFAULT_TRADUCAO_DIR / "extracted" / "translations_en.jsonl"
+DEFAULT_WIDTHS = DEFAULT_TRADUCAO_DIR / "font_widths.json"
+DEFAULT_REPACK_OUT = DEFAULT_GAME_DIR / "en"
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -550,6 +557,70 @@ def _resolve_row_target(row: Dict) -> Tuple[str, str]:
     return str(rel).replace("\\", "/"), str(key)
 
 
+def _json_loads_strict_keys(raw: str, label: str):
+    def _reject_dups(pairs: List[Tuple[str, object]]) -> Dict[str, object]:
+        obj: Dict[str, object] = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ValueError(f"Duplicate JSON key {k!r} in {label}")
+            obj[k] = v
+        return obj
+
+    return json.loads(raw, object_pairs_hook=_reject_dups)
+
+
+def _atomic_write_bytes(dst_path: Path, data: bytes) -> None:
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dst_path.with_suffix(dst_path.suffix + ".tmp")
+    try:
+        tmp_path.write_bytes(data)
+        tmp_path.replace(dst_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def cmd_merge_export(export_path: Path, corpus_path: Path, out_path: Path) -> Dict:
+    """Join a gametrans export ({scene_id: {line_id: text}}) onto corpus rows atomically, rejecting duplicates."""
+    by_id: Dict[str, Dict] = {}
+    for r in _load_rows(corpus_path):
+        rid = r["id"]
+        if rid in by_id:
+            raise ValueError(f"Duplicate corpus id {rid!r} in {corpus_path}")
+        by_id[rid] = r
+    export = _json_loads_strict_keys(export_path.read_text(encoding="utf-8"), str(export_path))
+    if not isinstance(export, dict):
+        raise ValueError(f"Expected JSON object {{scene_id: {{line_id: text}}}} in {export_path}")
+    merged: List[Dict] = []
+    seen_ids: Dict[str, str] = {}
+    duplicates: List[str] = []
+    unknown: List[str] = []
+    for scene_id, lines in export.items():
+        if not isinstance(lines, dict):
+            raise ValueError(f"Expected dict of lines for scene {scene_id!r}")
+        for line_id, text in lines.items():
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError(
+                    f"Expected non-empty string translation for {line_id!r} in {scene_id!r}, got {text!r}"
+                )
+            if line_id in seen_ids:
+                duplicates.append(f"{line_id} ({seen_ids[line_id]} vs {scene_id})")
+                continue
+            seen_ids[line_id] = str(scene_id)
+            row = by_id.get(line_id)
+            if row is None:
+                unknown.append(line_id)
+                continue
+            merged.append({**row, "target": text})
+    if duplicates:
+        raise ValueError(f"{len(duplicates)} duplicate line_ids across exported scenes, e.g. {duplicates[:3]}")
+    if unknown:
+        raise ValueError(f"{len(unknown)} exported line_ids missing from corpus, e.g. {unknown[:3]}")
+    payload = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in merged).encode("utf-8")
+    _atomic_write_bytes(out_path, payload)
+    return {"scenes": len(export), "rows": len(merged), "out": str(out_path)}
+
+
 def cmd_validate(corpus_path: Path, widths_path: Optional[Path] = None, field: str = "target") -> List[Dict]:
     """Validate translated (or source) corpus entries against physical pixel/line/byte budgets."""
     widths = _load_widths(widths_path)
@@ -608,8 +679,10 @@ def cmd_repack(
     written_lis = 0
     written_enc_pairs = 0
     written_dat = 0
+    mirrored_dat_msg = 0
     exe_runtime_overrides: List[Dict] = []
     dat_virtual_overrides: Dict[str, Dict[str, List[Tuple[str, Dict]]]] = {}
+    dat_mirror_blobs: Dict[str, Dict[str, bytes]] = {}
     dat_canon_outer: Dict[str, str] = {}
     dat_canon_inner: Dict[str, Dict[str, str]] = {}
 
@@ -681,9 +754,16 @@ def cmd_repack(
                     detail = "; ".join(f"[{iss.kind}] {iss.message}" for iss in budget_issues)
                     raise ValueError(f"Budget overflow in {entry_id}: {detail}")
                 overrides[key] = txt
+            packed_msg = pack_msg_bytes(arch, overrides=overrides)
             dst_path.parent.mkdir(parents=True, exist_ok=True)
-            dst_path.write_bytes(pack_msg_bytes(arch, overrides=overrides))
+            dst_path.write_bytes(packed_msg)
             written_msg += 1
+            # Mirror loose v1.06E Multimedia/Map/Dat/*.msg into sibling Dat.dat VFS if present
+            sibling_dat = src_path.parent / "Dat.dat"
+            if sibling_dat.is_file():
+                dat_rel = sibling_dat.relative_to(game_root).as_posix()
+                c_dat = dat_canon_outer.setdefault(dat_rel.lower(), dat_rel)
+                dat_mirror_blobs.setdefault(c_dat, {})[src_path.name.lower()] = packed_msg
         elif upper.endswith((".LIS", ".LST")):
             lis = parse_lis_bytes(src_path.read_bytes())
             overrides = {}
@@ -748,7 +828,10 @@ def cmd_repack(
         else:
             raise ValueError(f"Unsupported repack target file: {rel}")
 
-    for dat_rel, inner_map in sorted(dat_virtual_overrides.items()):
+    all_dat_rels = sorted(set(dat_virtual_overrides) | set(dat_mirror_blobs))
+    for dat_rel in all_dat_rels:
+        inner_map = dat_virtual_overrides.get(dat_rel, {})
+        mirror_map = dat_mirror_blobs.get(dat_rel, {})
         src_dat = (game_root / dat_rel).resolve()
         dst_dat = (out_root / dat_rel).resolve()
         if not src_dat.is_relative_to(game_root) or not dst_dat.is_relative_to(out_root):
@@ -757,10 +840,19 @@ def cmd_repack(
             raise ValueError(f"Refusing to overwrite original game asset: {dst_dat}")
         arch_dat = parse_dat_bytes(src_dat.read_bytes())
         blob_overrides: Dict[str, bytes] = {}
+        for member_low, packed_blob in mirror_map.items():
+            entry = arch_dat.get_file(member_low)
+            if entry is not None:
+                blob_overrides[entry.rel_path] = packed_blob
+                mirrored_dat_msg += 1
         for inner_rel, file_rows in inner_map.items():
             entry = arch_dat.get_file(inner_rel)
             if entry is None:
                 raise ValueError(f"Embedded entry {inner_rel!r} not found in {dat_rel}")
+            if entry.rel_path in blob_overrides:
+                raise ValueError(
+                    f"Conflicting loose .MSG mirror and explicit embedded override for {dat_rel}::{entry.rel_path}"
+                )
             low_in = inner_rel.lower()
             if low_in.endswith(".msg"):
                 msg_arch = parse_msg_bytes(entry.payload)
@@ -812,9 +904,10 @@ def cmd_repack(
                 blob_overrides[entry.rel_path] = pack_lis_bytes(lis_arch, overrides=ov)
             else:
                 raise ValueError(f"Unsupported embedded DAT entry type: {dat_rel}::{inner_rel}")
-        dst_dat.parent.mkdir(parents=True, exist_ok=True)
-        dst_dat.write_bytes(pack_dat_bytes(arch_dat, overrides=blob_overrides))
-        written_dat += 1
+        if blob_overrides:
+            dst_dat.parent.mkdir(parents=True, exist_ok=True)
+            dst_dat.write_bytes(pack_dat_bytes(arch_dat, overrides=blob_overrides))
+            written_dat += 1
 
     if exe_runtime_overrides:
         rt_path = out_root / "hsj_exe_strings.json"
@@ -829,6 +922,7 @@ def cmd_repack(
         "written_lis": written_lis,
         "written_enc_pairs": written_enc_pairs,
         "written_dat": written_dat,
+        "mirrored_dat_msg": mirrored_dat_msg,
         "exe_runtime_overrides": len(exe_runtime_overrides),
     }
 
@@ -855,16 +949,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ext.add_argument("--game-dir", type=Path, default=DEFAULT_GAME_DIR)
     p_ext.add_argument("--out-dir", type=Path, required=True)
 
+    p_me = sub.add_parser("merge-export", help="Merge gametrans export JSON onto corpus.jsonl atomically")
+    p_me.add_argument("--export", type=Path, default=DEFAULT_EXPORT)
+    p_me.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
+    p_me.add_argument("--out", type=Path, default=DEFAULT_TRANSLATIONS)
+
     p_val = sub.add_parser("validate", help="Validate corpus line widths, line counts, and byte budgets")
-    p_val.add_argument("--corpus", type=Path, required=True)
-    p_val.add_argument("--widths", type=Path, default=None)
+    p_val.add_argument("--corpus", type=Path, default=DEFAULT_TRANSLATIONS)
+    p_val.add_argument("--widths", type=Path, default=DEFAULT_WIDTHS)
     p_val.add_argument("--field", default="target", choices=["source", "target"])
 
     p_rep = sub.add_parser("repack", help="Repack localized .MSG/.LIS/.ENC+.DAT/VFS .DAT into staging dir")
     p_rep.add_argument("--game-dir", type=Path, default=DEFAULT_GAME_DIR)
-    p_rep.add_argument("--translations", type=Path, required=True)
-    p_rep.add_argument("--out-dir", type=Path, required=True)
-    p_rep.add_argument("--widths", type=Path, default=None)
+    p_rep.add_argument("--translations", type=Path, default=DEFAULT_TRANSLATIONS)
+    p_rep.add_argument("--out-dir", type=Path, default=DEFAULT_REPACK_OUT)
+    p_rep.add_argument("--widths", type=Path, default=DEFAULT_WIDTHS)
     p_rep.add_argument("--no-wrap", action="store_true")
 
     p_exe = sub.add_parser("inspect-exe", help="Statically audit Exe/Rpg.exe (StarForce v3.03.017) and preserve backup")
@@ -891,12 +990,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1 if failures else 0
 
     if args.cmd == "export-font":
+        atlas_path = args.out_dir / "font_atlas.png"
+        widths_path = args.out_dir / "font_widths.json"
         payload = export_font_assets(
             args.game_dir,
-            args.out_dir / "font_atlas.png",
-            args.out_dir / "font_widths.json",
+            atlas_path,
+            widths_path,
             primary_font=args.primary_font,
         )
+        gt_dir = args.out_dir / ".gametrans"
+        synced_gt: List[str] = []
+        if gt_dir.is_dir():
+            for src_file in (widths_path, atlas_path):
+                dst_file = gt_dir / src_file.name
+                _atomic_write_bytes(dst_file, src_file.read_bytes())
+                synced_gt.append(str(dst_file))
         print(
             json.dumps(
                 {
@@ -905,8 +1013,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     "fonts_audited": list(payload["fonts"].keys()),
                     "empty_printable_ascii": payload["empty_printable_ascii"],
                     "overflow_halfwidth_count": len(payload["overflow_halfwidth_chars"]),
-                    "atlas": str(args.out_dir / "font_atlas.png"),
-                    "widths": str(args.out_dir / "font_widths.json"),
+                    "atlas": str(atlas_path),
+                    "widths": str(widths_path),
+                    "gametrans_synced": synced_gt,
                 },
                 indent=2,
             )
@@ -916,6 +1025,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.cmd == "extract":
         manifest = cmd_extract(args.game_dir, args.out_dir)
         print(json.dumps(manifest["totals"], ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "merge-export":
+        print(json.dumps(cmd_merge_export(args.export, args.corpus, args.out), indent=2))
         return 0
 
     if args.cmd == "validate":
