@@ -17,6 +17,7 @@
 | 九儀天尊劍 | Nine-Rites Sovereign Sword | Espada Soberana dos Nove Ritos | relic | série | sim | Yellow Emperor's supreme divine sword (九儀天尊劍 / 九儀天尊之劍). Item_dat 10B slot: 'NineRites' (9B). |
 | 九天神雷 | Nine-Heavens Thunder | Trovão dos Nove Céus | magic | série | sim | High lightning spell (九天神雷). Mag_dat 10B slot: '9-Sky Bolt' (10B). |
 | 九曜之廳 | Nine-Star Hall | Salão das Nove Estrelas | location | série | sim | Four Symbols Sect grand hall atop Pantian Ridge (九曜之廳). |
+| 九柱儀軌 | Nine-Pillar Rite | Rito dos Nove Pilares | lore | jogo | sim | Ancient Loulan Celestial Orrery nine-pillar ceremony (九柱儀軌). |
 | 九花玉露 | Nine-Flower Jade Dew | Orvalho Jade Nove Flores | consumable | série | sim | High-tier healing elixir (Item r222). 10B slot: '9-Herb Dew' (60 px VWF). |
 | 九轉護元丹 | Nine-Turn Yuan Pill | Pílula Yuan Nove Voltas | consumable | série | sim | Full true-qi restoration pill (Item r228). 10B slot: '9-TurnPill' (56 px VWF). |
 | 乞丐 | Beggar | Mendigo | role | jogo | - | Plate n113. |
@@ -25,12 +26,14 @@
 | 亙古魂幡 | Eternal Soul Banner | Estandarte da Alma Eterna | relic | série | sim | Stage 06 artifact (亙古魂幡). |
 | 今況記入 | Save | Salvar | ui | série | sim | Camp/Pause menu save (今況記入, 0x0045E324, <=72 px). 'Save' (24 px). |
 | 伊絲朵 | Isolde | Isolde | character | jogo | sim | Namelist n036. |
+| 依倫哲羅 | Yilunzheluo | Yilunzheluo | character | jogo | sim | Lord of Pansha Fortress (依倫哲羅). |
 | 俠士 | Knight-Errant | Cavaleiro Errante | role | jogo | - | Plate n057. |
 | 傅介子 | Fu Jiezi | Fu Jiezi | character | jogo | sim | Han envoy (historical); Namelist n073. |
 | 僧人 | Monk | Monge | role | jogo | - | Plate n092. |
 | 公孫慎 | Gongsun Shen | Gongsun Shen | character | jogo | sim | Namelist n024. |
 | 冥皇 | Nether Emperor | Imperador do Submundo | lore | série | sim | Underworld sovereign (冥皇, 9 occurrences). |
 | 冥皇鄲陰 | Dan Yin | Dan Yin | character | jogo | - | Plate n087 'Dan Yin' (<=144 px); prose 'Nether Emperor Dan Yin'. |
+| 冥華紫晶 | Nether Amethyst | Ametista Sombria | relic | jogo | sim | Seven-Hue Garland material (冥華紫晶); matches W1 Ail2.ENC r230. |
 | 冰獄寒嵐 | Ice Prison Gale | Vendaval Gélido | magic | série | sim | High ice spell (冰獄寒嵐). Mag_dat 10B slot: 'Ice Gale' (8B). |
 | 冰璃 | Bing Li | Bing Li | character | série | sim | Heroine; Rahu's Sword Envoy (劍使), frozen for a millennium in the Jiaxia Cave. Namelist n003/n081. |
 | 凶羅 | Xiong Luo | Xiong Luo | character | série | sim | Demonic general (凶羅). Man_base.dat 10B slot: 'Xiong Luo' (9B). |
@@ -72,6 +75,7 @@
 | 天玄門 | Tianxuan Sect | Seita Tianxuan | faction | série | sim | One of the Three Great Righteous Sects (54 occurrences); Yin Jianping's former sect. |
 | 天瑤派 | Tianyao Sect | Seita Tianyao | faction | série | sim | Feng Lingsheng's sect (seat: Guanri Peak). |
 | 天華神劍 | Skyward Sword | Espada Celestial | magic | série | sim | Signature sword art (天華神劍). Mag_dat 10B slot: 'SkywrdSwd' or 'Sky Sword' (9B). |
+| 太乙占盤 | Taiyi Oracle Board | Tabua Oracular Taiyi | relic | jogo | sim | Divination relic (太乙占盤); matches W1 Ail2.ENC r424. |
 | 太初華晶 | Primordial Splendor Crystal | Cristal Esplendor Primordial | relic | série | sim | One of the Four Primordial Marvels (Item r212). 10B slot: 'PrimalGem' (59 px VWF). |
 | 太原城 | Taiyuan | Taiyuan | location | série | sim | Major northern walled city (太原城). |
 | 太虛金仙 | Taixu Sage | Sábio Taixu | character | série | sim | Canonical spelling variant of 太需金仙 (太虛金仙). 10B slot: 'Taixu Sage'. |
@@ -88,6 +92,7 @@
 | 封寒月 | Feng Hanyue | Feng Hanyue | character | série | sim | Heroine. Man_base.dat 10B slot: 'Hanyue' (6B). |
 | 封玲笙 | Lingsheng | Lingsheng | character | jogo | sim | Namelist n002 variant spelling of 封鈴笙 (Feng Lingsheng). Speaker plate 'Lingsheng' (<=144 px); prose 'Feng Lingsheng'. |
 | 封鈴笙 | Feng Lingsheng | Feng Lingsheng | character | série | sim | Trilogy-spanning Tianxuan/Four Symbols sorceress; Feng Hanyue's mother, key heroine of ychjl. Full canonical name across smzz/ychjl/hsj. |
+| 封魂之儀 | Soul-Sealing Rite | Rito de Selamento da Alma | lore | jogo | sim | Ritual sealing a soul into a vessel (封魂之儀). |
 | 小二 | Waiter | Garcom | role | jogo | - | Plate n068 (inn servant). |
 | 小女孩 | Little Girl | Menina | role | jogo | - | Plate n049. |
 | 小沙彌 | Novice | Novico | role | jogo | - | Plate n093/n107. |
@@ -159,8 +164,11 @@
 | 江湖 | Jianghu | Jianghu | lore | série | sim | The martial world (江湖, 7 occurrences). Keep 'Jianghu' or 'martial world' by register. |
 | 沙漠盜賊 | Desert Bandit | Bandido do Deserto | role | jogo | - | Plate n103. |
 | 河州 | Hezhou | Hezhou | location | série | sim | Xiahou Yi's home town. |
+| 涼州 | Liangzhou | Liangzhou | location | jogo | sim | Hexi Corridor city (Liangzhou). |
 | 混元寶塔 | Hunyuan Pagoda | Pagode Hunyuan | relic | série | sim | Artifact used to breach the Underworld (混元寶塔). |
 | 漢軍士兵 | Han Soldier | Soldado Han | role | jogo | - | Plate n096. |
+| 火凜冰實 | Fireborn Ice Fruit | Fruto de Gelo Igneo | relic | jogo | sim | Seven-Hue Garland material (火凜冰實); matches W1 Ail2.ENC r227. |
+| 火銅矛 | Fire Bronze Pike | Pique de Bronze Igneo | relic | jogo | sim | Fire-copper spear (火銅矛); matches W1 Ail2.ENC r067. |
 | 烏光玄鐵 | Lustrous Dark Iron | Ferro Negro Brilhante | material | série | sim | One of the Six Marvelous Metals (Item r191). 10B slot: 'Dark Iron' (53 px VWF). |
 | 無天黑炎 | Skyfall Darkness | Chama Negra Sem Céu | magic | série | sim | Signature dark spell (無天黑炎). Mag_dat 10B slot: 'BlackFlame' (10B). |
 | 無方飛劍 | Soaring Sword | Espada Errante | magic | série | sim | Signature sword art (無方飛劍). Mag_dat 10B slot: 'Soar Sword' (10B). |
@@ -170,6 +178,7 @@
 | 玄魔刻印 | Xuanmo Sigil | Selo Xuanmo | lore | série | sim | Dark Demon Crest/Mark (玄魔刻印 / 玄魔, 8 occurrences; Stage 09 title). |
 | 王恢 | Wang Hui | Wang Hui | character | jogo | sim | Han envoy (historical); Namelist n074. |
 | 王成甫 | Wang Chengfu | Wang Chengfu | character | jogo | sim | Namelist n041. |
+| 珍瓏鏡玉 | Jade Haven Mirror | Espelho Jade Refugio | relic | jogo | sim | Mirror jade relic (珍瓏鏡玉); matches W1 Ail2.ENC r450. |
 | 甘州 | Ganzhou | Ganzhou | location | jogo | sim | Hexi Corridor city. |
 | 白菀 | Baiwan | Baiwan | character | série | sim | Shenque handmaid; Namelist n014. |
 | 白髮少女 | Whitehair Girl | Menina de Cabelos Brancos | role | jogo | - | Plate n076 (prose: 'the white-haired girl'). |
@@ -188,6 +197,7 @@
 | 神拳門 | Divine Fist Sect | Seita Punho Divino | faction | série | sim | Jianghu martial sect (神拳門). |
 | 神武觀 | Shenwu | Shenwu | faction | série | sim | Shenwu Temple (Daoist sect); plate 'Shenwu Man'. |
 | 神武觀門人 | Shenwu Man | Homem Shenwu | role | jogo | - | Plate n060. |
+| 神烏金翎 | Golden Crow Plume | Pluma do Corvo Dourado | relic | jogo | sim | Seven-Hue Garland material (神烏金翎); matches W1 Ail2.ENC r228. |
 | 神秘客 | Stranger | Estranho | role | jogo | - | Plate n077. |
 | 神護之陣 | Aegis Ring | Anel Égide | magic | série | sim | Supreme area healing spell (Mag r004). 10B slot: 'Aegis Ring' (56 px VWF). |
 | 神還大法 | Grand Heal | Cura Maior | magic | série | sim | High single-target healing spell (Mag r003). 10B slot: 'Grand Heal' (59 px VWF). |
@@ -204,16 +214,21 @@
 | 紫金王鼎 | Royal Violet-Gold Cauldron | Caldeirão Real Ouro-Púrpura | relic | série | sim | Stage 02 artifact (紫金王鼎, 9 occurrences). Short: 'Violet-Gold Cauldron'. |
 | 紫雲派 | Ziyun Sect | Seita Ziyun | faction | série | sim | Purple Cloud Sect (14 occurrences), one of the righteous Jianghu sects. |
 | 紫雲派門人 | Ziyun Man | Homem Ziyun | role | jogo | - | Plate n058 (Ziyun Sect member). |
+| 紫霜雲芝 | Violet Frost Fungus | Fungo Geada Violeta | consumable | jogo | sim | Rare medicinal fungus (紫霜雲芝); matches W1 Ail2.ENC r309. |
 | 給予 | Give | Dar | ui | série | sim | Item action (給予, 0x00468924, <=36 px). 'Give' (24 px). |
+| 繼魂轉生之法 | Rite of Soul Rebirth | Rito de Renascimento da Alma | lore | jogo | sim | Shenque Palace Saintess succession rite (繼魂轉生之法). |
 | 羅鍭神 | Rahu | Rahu | character | série | sim | God of the Nether Realm, creator of the Twin Envoys (game writes 羅鍭; standard form 羅睺). Namelist n100. |
+| 羅鍭雙使 | Twin Envoys of Rahu | Emissarios Gemeos de Rahu | lore | jogo | sim | Huo Yong and Bing Li (羅鍭雙使). |
 | 老人 | Old Man | Velho | role | jogo | - | Plate n053 only; ignore inside 老人家/靈山老人. |
 | 老婦人 | Old Woman | Velha | role | jogo | - | Plate n054. |
 | 肅州 | Suzhou | Suzhou | location | jogo | sim | Hexi Corridor city (not the Jiangnan Suzhou). |
 | 臥龍門 | Wolong Sect | Seita Wolong | faction | série | sim | Crouching Dragon Gate/Sect (臥龍門, 10 occurrences). |
 | 莫高窟 | Mogao Caves | Grutas de Mogao | location | jogo | sim | Buddhist caves near Dunhuang. |
+| 華穹殿 | Huaqiong Hall | Salao Huaqiong | location | jogo | sim | Grand hall of Loulan palace (華穹殿). |
 | 葛梅爾 | Gemmel | Gemmel | character | série | sim | Gulund's late mentor; Namelist n019. |
 | 葛雲衣 | Ge Yunyi | Ge Yunyi | character | série | sim | Trilogy-spanning Shenque Palace Saintess (齋女 / 神闕宮). Full canonical name across smzz/ychjl/hsj. |
 | 藥鋪老闆 | Apothecary | Boticario | role | jogo | - | Plate n069. |
+| 蘭州 | Lanzhou | Lanzhou | location | jogo | sim | Hexi Corridor city on the Yellow River (Lanzhou). |
 | 蚩尤 | Chiyou | Chiyou | character | série | sim | Ancient Demon God / God of War sealed in the Underworld (175 corpus occurrences). |
 | 血煉鬼 | Blood Fiend | Demônio de Sangue | lore | série | sim | Blood-tempered demonic warrior (血煉鬼). Man_base 10B slot: 'BloodFiend'. |
 | 血鎖鍊 | Blood-Chain | Corrente de Sangue | relic | série | sim | Cursed chain binding Xianyu Chao (血鎖鍊). Full canonical name across trilogy. |
@@ -225,6 +240,8 @@
 | 西夏士兵 | Xia Soldier | Soldado Xia | role | jogo | - | Plate n064. |
 | 西夏軍隊長 | Xia Captain | Capitao Xia | role | jogo | - | Plate n072. |
 | 觀日峰 | Guanri Peak | Pico Guanri | location | jogo | sim | Tianyao Sect seat. |
+| 計都 | Ketu | Ketu | lore | jogo | sim | Rahu's counterpart star-deity (計都); matches W1 Key of Ketu / Ketu Desolation. |
+| 諸幻神鏡 | Veilpiercing Mirror | Espelho Rompe-Veus | relic | jogo | sim | Illusion-dispelling mirror relic (諸幻神鏡); matches W1 Ail2.ENC r421. |
 | 諸物煉化 | Alchemy | Alquimia | ui | série | sim | Camp menu item forging/transmutation (諸物煉化, 0x0045E348, <=72 px). 'Alchemy' (42 px) or 'Forge'. |
 | 譚志遠 | Tan Zhiyuan | Tan Zhiyuan | character | jogo | sim | Namelist n026. |
 | 譚鐵匠 | Smith Tan | Ferreiro Tan | character | jogo | sim | Blacksmith Tan; Namelist n025. |
@@ -232,15 +249,21 @@
 | 賣出 | Sell | Vender | ui | série | sim | Item action (賣出, 0x00468904, <=36 px). 'Sell' (24 px). |
 | 赤煉淵 | Abyss of Crimson Refinement | Abismo da Refinação Carmesim | location | série | sim | Underworld chasm holding the Nine-Rites Sovereign Sword (赤煉淵). |
 | 赤煉火銅 | Crimson Fire Copper | Cobre de Fogo Carmesim | material | série | sim | One of the Six Marvelous Metals (Item r190). 10B slot: 'FireCopper' (59 px VWF). |
+| 赫圖茲家族 | House of Hertz | Casa Hertz | faction | jogo | sim | Gulund's Bavarian ducal house (赫圖茲家族). |
 | 赫蘭鐵罕 | Helan Tiehan | Helan Tiehan | character | série | sim | Namelist n011. |
 | 輝日之劍 | Sunblade | Lâmina Solar | relic | série | sim | Radiant gold divine sword feared by demons (Item r012). 10B slot: 'Sunblade' (47 px VWF). |
+| 輝月魂石 | Moonsoul Stone | Pedra Alma Lunar | relic | jogo | sim | Seven-Hue Garland material (輝月魂石); matches W1 Ail2.ENC r229. |
 | 轉生 | reborn | renascido | lore | jogo | - | Reincarnation; 'reborn'/'rebirth'/'reincarnation' by syntax. |
 | 返氣丸 | Qi-Returning Pill | Pílula Retorno de Qi | consumable | série | sim | Base qi-restoring pill (Item r225). 10B slot: 'Qi Pill' (37 px VWF). |
 | 迦夏之窟 | Jiaxia Cave | Caverna Jiaxia | location | série | sim | Where Bing Li lay frozen. |
 | 邪龍解臾 | Xieyu | Xieyu | character | série | sim | Fell Dragon Xieyu (prose); plate 'Wyrm Xieyu'. Same dragon as 黑龍解臾 (Black Dragon Xieyu). Namelist n044/n090. |
 | 鄲陰 | Dan Yin | Dan Yin | character | série | sim | Demonic necromancer antagonist (鄲陰). Man_base.dat 10B slot: 'Dan Yin' (7B). |
+| 酒泉 | Jiuquan | Jiuquan | location | jogo | sim | Historic Wine Spring / Jiuquan in Suzhou (Hexi Corridor). |
 | 醉漢 | Drunkard | Bebado | role | jogo | - | Plate n108. |
 | 金創藥 | Herb Salve | Pomada de Ervas | consumable | série | sim | Standard wound salve (Item r220). 10B slot: 'Herb Salve' (56 px VWF). |
+| 銀川公主 | Princess Yinchuan | Princesa Yinchuan | character | jogo | sim | Western Xia princess (銀川公主). |
+| 鎮辟玄香 | Warding Incense | Incenso Protetor | consumable | jogo | sim | Repels demonkin (鎮辟玄香); matches W1 Ail2.ENC r369. |
+| 鎮龍之玉 | Dragon-Binding Jade | Jade Grilhao de Dragao | relic | jogo | sim | Relic sealing Xieyu (鎮龍之玉); matches W1 Ail2.ENC r409. |
 | 鐵匠尚英 | Blacksmith Shang Ying | Ferreiro Shang Ying | character | série | sim | Master smith (鐵匠尚英). Man_base.dat 10B slot: 'Shang Ying' (10B). |
 | 鐵衛軍 | Iron Guard | Guarda de Ferro | faction | série | sim | Western Xia elite army. |
 | 鐵衛軍士兵 | Iron Guard | Guarda de Ferro | role | jogo | - | Plate n065. |
@@ -249,6 +272,8 @@
 | 阿爾泰巴 | Altaiba | Altaiba | character | jogo | sim | Namelist n018. |
 | 陰歙 | Yinxi | Yinxi | character | série | sim | Rahu's first envoy (prototype of Huo Yong); Namelist n112. |
 | 陽寰 | Yanghuan | Yanghuan | character | série | sim | Rahu's first envoy (prototype of Bing Li); Namelist n111. |
+| 陽關 | Yangguan | Yangguan | location | jogo | sim | Yangguan Pass on the Silk Road west of Dunhuang. |
+| 隆基努斯之槍 | Spear of Longinus | Lanca de Longinus | relic | jogo | sim | Sacred lance sought by Gulund (隆基努斯之槍). |
 | 雅布斯 | Yabus | Yabus | character | jogo | sim | Namelist n038. |
 | 雙使 | Twin Envoys | Emissarios Gemeos | lore | série | sim | Rahu's twin envoys (羅鍭雙使): Huo Yong and Bing Li. |
 | 雙環映月 | Moonlit Twin Rings | Anéis Gêmeos do Luar | magic | série | sim | Han Qianxiu Flying Swallow twin-ring art (Mag r060). 10B slot: 'TwinRing' (51 px VWF). |
@@ -272,6 +297,7 @@
 | 高皇君 | Gao Huangjun | Gao Huangjun | character | série | sim | Trilogy-spanning Tianxuan Sect heir / sister figure across smzz/ychjl/hsj. Full canonical name. |
 | 高老丈 | Old Gao | Velho Gao | character | série | sim | Xiahou Yi's ailing teacher in Hezhou; Namelist n009. Address: 'Old Gao' / 'Master Gao'. |
 | 鬼魄屍王 | Corpse King Guipo | Rei Cadáver Guipo | character | série | sim | Undead boss (鬼魄屍王). Man_base.dat 10B slot: 'CorpseKing' (10B). |
+| 鬼魅玄香 | Ghostlure Incense | Incenso Atrai-Espectros | consumable | jogo | sim | Lures demonkin (鬼魅玄香); matches W1 Ail2.ENC r370. |
 | 鮮于超 | Xianyu Chao | Xianyu Chao | character | série | sim | Playable greatsword warrior. Man_base.dat 10B slot: 'XianyuChao' (10B). |
 | 黑龍解臾 | Black Dragon Xieyu | Dragão Negro Xieyu | character | série | sim | Ancient black dragon boss (黑龍解臾). Man_base.dat 10B slot: 'Xieyu' (5B). |
 | 齊祀 | Qi Si | Qi Si | character | série | sim | Imperial Preceptor antagonist (國師齊祀). Man_base.dat 10B slot: 'Qi Si' (5B). |
