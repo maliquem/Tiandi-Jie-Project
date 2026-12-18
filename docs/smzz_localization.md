@@ -1,7 +1,7 @@
 # Mapa Binario de Texto, Fonte e Localizacao — `smzz` (`天地劫：神魔至尊傳`, 1999)
 Auditoria binaria em disassembly de `Sm_win2.exe`, limites fisicos de tela/struct, pipeline loss-less `tools/smzz/` e fundacao Passo 1 (`gametrans`) para localizacao `ZH -> EN`.
-Estado atual: **Fase 3B.1 concluida** (Fase 3A commitada em `75180ee`; modulo C++ `runtime/smzz/src/l10n_hook.{h,cpp}` integrado ao `ddraw.dll` com VWF real em `CFont`/`CMessageBox`/`CMisBri`, overlay nao-destrutivo `work/smzz/game/en/` controlado por `lang=en|zh` e injecao transacional em RAM das `47` strings de `Sm_win2.exe`; `font_widths.json` sincronizado 1:1 com VWF e `FontMetrics` do `gametrans`; **Onda 1 concluida e aprovada no `gametrans`: `45/178` cenas / `1.431/5.294` linhas** — `100%` das `47` strings `.EXE`, `100%` dos `40` `.DAT`, `5` `Misc/*.MSG` e abertura `Stage00..01` + `Rpg00..01` — com `124` termos travados em `series.redb`, empacotado em `work/smzz/game/en/` com `0` erros no `cmd_validate` e `16/16` C++ + `10/10` Python testes verdes).
-Proximo passo: **Fase 3B.2** — Onda 2 de traducao `ZH -> EN` das **`133` cenas `.MSG` restantes** (`3.863` linhas: `Stage02..35` e `Rpg02..26`, `Passo 1 -> Passo 2 -> Passo 3` via subagentes paralelos), repack completo em `work/smzz/game/en/` e QA visual headless.
+Estado atual: **Fase 3B.2 concluida** (Fase 3B.1 commitada em `a84aea2`; modulo C++ `runtime/smzz/src/{l10n_hook,hooks}.cpp` integrado ao `ddraw.dll` com VWF real em `4` sitios `.text` — `CFont`/`CMessageBox`/`CMisBri`/`CTitle`, overlay nao-destrutivo `work/smzz/game/en/` controlado por `lang=en|zh`, injecao transacional em RAM das `47` strings de `Sm_win2.exe` com guarda de opcode contra xrefs nao-string e `Hook_InvalidateRect` + timestamp `BinkBufferBlit` para `--headless`; `font_widths.json` sincronizado 1:1 com VWF e `FontMetrics` do `gametrans`; **100% do texto traduzido e aprovado no `gametrans`: `178/178` cenas / `5.294/5.294` linhas, `0` hard errors no Rust lint e `0` vazamentos CJK**, com `147` termos travados em `series.redb` / `149` em `smzz`; empacotado `100%` em `work/smzz/game/en/` com `80/80 .MSG`, `40/40 .DAT`, `47/47` `.EXE`, `0` erros no `cmd_validate`, `16/16` C++ + `11/11` Python testes verdes e smoke headless EN/VWF validado em `work/smzz/_diag/qa_l10n_smoke/`).
+Proximo passo: **Fase 4** — pipeline de texturas `.SAF` (traducao `ZH -> EN` de texturas com texto via `gametrans` + `agy-vision`, e upscale HD `4x` **APENAS** em arte 2D ilustrada `Face/`/CGs, nunca em sprites/tiles) + QA deterministico completo (`agy-vision`).
 Detalhes de runtime/widescreen: `docs/smzz_widescreen.md`; plano mestre: `docs/PLANO.md`.
 
 ## 1. Superficie de texto auditada (`work/smzz/game/` + `Sm_win2.exe`)
@@ -52,10 +52,11 @@ Detalhes de runtime/widescreen: `docs/smzz_widescreen.md`; plano mestre: `docs/P
 
 ## 5. Fonte `Misc/Tfont.dat`, VWF real (`CFont`) e orcamentos de caixa (`CMessageBox`)
 - `Misc/Tfont.dat` (`330.984 B` = `13.791` glifos x `24 B`, `12x12` 1bpp Big-Endian); blitters `0x004021FD` e `0x0040229B` ja rasterizam todas as `12` colunas horizontais (`[esi+0x00]=12`) tambem para ASCII `<= 0x80` (nenhum corte dos `23` glifos serifados largos `M/W/m/w/%/@`).
-- **VWF real implementado em RAM (`runtime/smzz/src/l10n_hook.cpp`, 3 sitios `.text` disjuntos dos 41 sitios widescreen):**
+- **VWF real implementado em RAM (`runtime/smzz/src/l10n_hook.cpp`, 4 sitios `.text` disjuntos dos 41 sitios widescreen):**
   - `CFont::DrawText` (`RVA 0x016477`, `9 B`): substitui avanco fixo `sar eax, 1` (`6 px`) por `movzx eax, byte ptr [eax + g_activeVwfWidths]` (`3..11 px`, espaco `4 px`; em `lang=zh` retorna `6 px`).
   - `CMessageBox::TickTypewriter` (`RVA 0x034C89`, `23 B`): usa `g_activeVwfWidths[al]` no teste de margem direita (`curX + w <= rect.right`).
   - `CMisBri::Draw` (`RVA 0x02FB23`, `23 B`): centralizacao do titulo da fase via `measure_cmisbri_title_px` (clamped `<= 144 px`).
+  - `CTitle::DrawMenuLoop` (`RVA 0x04DC7F`, `5 B`): centralizacao horizontal VWF dos 4 itens do menu inicial (`Start`/`Load`/`Continue`/`Quit`) dentro do quadro visual de `62 px` (`<= 1.5` game-px de simetria, zero overflow).
 - **Sincronizacao 1:1:** `kSmzzVwfAsciiWidths[95]` em `l10n_hook.h` e `"widths"`/`"glyph_widths"` em `traducao/smzz/font_widths.json` e `traducao/smzz/.gametrans/font_widths.json` (com `FontMetrics` nativo do `gametrans`) validados `95/95` em `smzz_runtime_tests.exe`.
 - **Overlay nao-destrutivo `en/`:** `Hook_CreateFileA`, `Hook_GetFileAttributesA` e `Hook_OpenFile` resolvem leituras de assets contra `<exeDir>\en\<relPath>` quando `lang=en` (`smzz_runtime.ini` `[l10n] lang=en`, `--lang=en|zh`, `SMZZ_LANG`), mantendo `work/smzz/game/` ZH intacto e passando escritas/saves (`SAVE*`, `*.SAV`, `GAMEDATA.GCF`, `*.INI`, `*.LOG`) direto para `<exeDir>`.
 - Caixa `CMessageBox` (`Misc/MSG_BOX.SAF` quadro 0 = **`315x61 px`** medido via decoder RLE `0x004015CF`; `CMessageBox::SetTextRect` `0x00434200` com `charGap=0`, `lineGap=1`, `step=13 px`):
@@ -64,17 +65,17 @@ Detalhes de runtime/widescreen: `docs/smzz_widescreen.md`; plano mestre: `docs/P
   - **Escolha (`mode 1/2`, `0x00434490`/`0x00434700`):** 1 linha sem auto-wrap; teto seguro `<= 168 px`.
   - Todo dialogo EN e pre-quebrado por palavra com `\n` (`0x00 0x01`) via `tools/smzz/wordwrap.py` sob larguras VWF reais.
 
-## 6. Comandos `tools/smzz/` e progresso `gametrans` (Onda 1 concluida)
+## 6. Comandos `tools/smzz/` e progresso `gametrans` (`100%` concluido)
 - Verificar round-trip 100% byte-identico: `python -m tools.smzz.cli verify-roundtrip --game-dir work/smzz/game` (`80 .MSG + 40 .DAT -> 0 mismatches`; ignora overlay `en/`).
 - Exportar atlas e metricas VWF: `python -m tools.smzz.cli export-font --game-dir work/smzz/game --out-dir traducao/smzz`.
 - Extrair corpus completo + cenas `gametrans`: `python -m tools.smzz.cli extract --game-dir work/smzz/game --out-dir traducao/smzz/extracted`.
-- Validar limites fisicos (VWF): `python -m tools.smzz.cli validate --corpus <arq.jsonl> --widths traducao/smzz/font_widths.json --field target`.
-- Empacotar overlay `en/` (nao destrutivo): `python -m tools.smzz.cli repack --game-dir work/smzz/game --translations <arq.jsonl> --out-dir work/smzz/game/en --widths traducao/smzz/font_widths.json`.
-- Testes automatizados: `python -m unittest discover -s tools/smzz -p "test_*.py" -v` (`10/10 OK`) e `build/smzz-win32/Release/smzz_runtime_tests.exe` (`16/16 OK`, 0 warnings `/W4`).
-- **Progresso `gametrans` (`traducao/smzz/` vinculado a `traducao/serie/series.redb`, `124` termos travados):**
-  - **Aprovadas (`revisado`, Onda 1): `45/178` cenas (`1.431/5.294` linhas, `0` erros Rust lint, `0` erros `cmd_validate`):**
-    - `Sm_win2.exe` UI: `2` cenas (`47/47` strings) -> `work/smzz/game/en/smzz_exe_strings.json`.
+- Validar limites fisicos (VWF): `python -m tools.smzz.cli validate --corpus work/smzz/smzz_en_corpus.jsonl --widths traducao/smzz/font_widths.json --field target` (`0` erros).
+- Empacotar overlay `en/` (nao destrutivo): `python -m tools.smzz.cli repack --game-dir work/smzz/game --translations work/smzz/smzz_en_corpus.jsonl --out-dir work/smzz/game/en --widths traducao/smzz/font_widths.json` (`80 .MSG`, `40 .DAT`, `47` overrides `.EXE`).
+- Testes automatizados: `python -m unittest discover -s tools/smzz -p "test_*.py" -v` (`11/11 OK`) e `build/smzz-win32/Release/smzz_runtime_tests.exe` (`16/16 OK`, 0 warnings `/W4`).
+- **Progresso `gametrans` (`traducao/smzz/` vinculado a `traducao/serie/series.redb`, `147` termos travados na serie / `149` no jogo):**
+  - **Aprovadas (`revisado`, Ondas 1 + 2): `178/178` cenas (`5.294/5.294` linhas — `100%`, `0` hard errors Rust lint, `0` erros `cmd_validate`, `0` vazamentos CJK):**
+    - `Sm_win2.exe` UI: `2` cenas (`47/47` strings; labels de menu 4-char calibrados <= `48 px` VWF: `Start`, `Items`, `Souls`) -> `work/smzz/game/en/smzz_exe_strings.json`.
     - Bancos `.DAT`: `28` cenas (`1.067/1.067` campos em `40/40` arquivos: `Item_dat.dat`, `Mag_dat.DAT`, `Man_base.dat`, `STA_SCR.DAT`, `36` `SDES_*.DAT`).
     - Sistema `Misc/*.MSG`: `5` cenas (`30/30` linhas em `5/5` arquivos).
-    - Abertura: `10` cenas (`287/287` linhas em `Stage00`, `Stage01`, `Rpg00`, `Rpg01`).
-  - **Fila restante para Fase 3B.2 (Onda 2): `133` cenas `.MSG` (`3.863` linhas)** — `Stage02..35` (`89` cenas) e `Rpg02..26` (`44` cenas).
+    - Campanha completa: `143` cenas (`4.150/4.150` linhas em `Stage00..35` e `Rpg00..26`, `75/75` arquivos `.MSG`).
+  - **Smoke headless EN/VWF (`work/smzz/_diag/qa_l10n_smoke/`):** `Sm_win2.exe --headless --lang=en --qa-dump` validado com titulo UTF-16 `Tiandi Jie: Shenmo Zhizun Zhuan`, menu inicial (`Start`, `Load`, `Continue`, `Quit`) centralizado via hook VWF `0x04DC7F` (`<= 1.5` game-px de simetria), zero overflow/corte/mojibake e remocao de 4 xrefs `.text` falso-positivos de tabelas de animacao/loop (`0x0044E253`, `0x00403D53`, `0x0041F411`, `0x00441324`).

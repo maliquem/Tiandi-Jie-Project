@@ -1,9 +1,9 @@
 # Roteiro Completo de Execução e Handoff — Tiandi Jie Project
 
 > **Atualizado em:** `2026-12-18`
-> **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`, commit base Fase 3A `75180ee`)
+> **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`, commit base Fase 3B.1 `a84aea2`)
 > **Jogo Ativo:** `1/3 — smzz` (*Tiandi Jie: Shenmo Zhizun Zhuan* / `天地劫：神魔至尊傳`, 1999)
-> **Fase Atual:** **Fase 3B.1 concluída** (VWF + Hook RAM `.EXE` + Overlay `en/` + Onda 1 `45/178` cenas aprovadas) → **Próxima ação imediata: Fase 3B.2 (Onda 2 de tradução `ZH -> EN` das `133` cenas `.MSG` restantes `Stage02..35` e `Rpg02..26` via subagentes paralelos + repack final `en/`)**
+> **Fase Atual:** **Fase 3B.2 concluída** (`178/178` cenas / `5.294/5.294` linhas `100%` aprovadas no `gametrans`, repack `100%` em `work/smzz/game/en/`, smoke headless EN/VWF validado) → **Próxima ação imediata: Fase 4 (pipeline `.SAF`: tradução de texturas com texto + upscale HD `4×` exclusivo de arte 2D ilustrada `Face/`/CGs)**
 
 ## 1. Escopo Fechado e Regras Inegociáveis
 
@@ -62,15 +62,15 @@
   - `runtime/smzz/src/l10n_hook.{h,cpp}` integrado ao `ddraw.dll` (build Win32 x86 Release 0 erros / 0 warnings `/W4`, instalado em `work/smzz/game/`): (a) overlay não-destrutivo `work/smzz/game/en/` controlado por `lang=en|zh` em `smzz_runtime.ini` / `--lang=en|zh` / `SMZZ_LANG` (mantendo originais ZH e saves `SAVE*`/`*.SAV`/`GAMEDATA.GCF` intactos), (b) injeção transacional em RAM das `47` strings de `Sm_win2.exe` a partir de `work/smzz/game/en/smzz_exe_strings.json` + título UTF-16, e (c) VWF real em `CFont::DrawText` (`0x016477`), `CMessageBox::TickTypewriter` (`0x034C89`) e `CMisBri::Draw` (`0x02FB23`), com blitters nativos já desenhando os `12 px` completos dos 23 glifos serifados largos e paridade `95/95` com `font_widths.json`.
   - Suítes **`smzz_runtime_tests.exe` `16/16` verdes** (verificando os 3 sítios VWF + 47 sítios `.EXE` contra `Sm_win2.exe` em disco e paridade `95/95` com `font_widths.json`) e **`test_smzz_text_pipeline.py` `10/10` verdes**.
   - **Onda 1 `ZH -> EN` concluída e aprovada (`Passo 1 -> Passo 2 -> Rust Lint -> Passo 3`) no `gametrans` (`45/178` cenas, `1.431/5.294` linhas, `0` erros):** `100%` das `47` strings de `Sm_win2.exe` (`2` cenas), `100%` dos `40` arquivos `.DAT` (`28` cenas: `Item_dat`, `Mag_dat`, `Man_base`, `STA_SCR`, `36` `SDES_*`), `5` `Misc/*.MSG` e abertura (`Stage00..01` + `Rpg00..01`, `10` cenas). Glossário da trilogia expandido para **`124` termos travados** em `traducao/serie/{series.redb,glossario_serie.md}`.
-  - Pacote localizado Onda 1 empacotado em `work/smzz/game/en/` (`40 .DAT`, `10 .MSG`, `smzz_exe_strings.json`) com **`0` erros** no `cmd_validate` sob larguras VWF reais.
+  - Pacote localizado Onda 1 empacotado em `work/smzz/game/en/` (`40 .DAT`, `10 .MSG`, `smzz_exe_strings.json`) com **`0` erros** no `cmd_validate` sob larguras VWF reais. Commit local `a84aea2`.
+- **Fase 3B.2 — Onda 2 `ZH -> EN` (`100%` Texto), Repack Completo `en/` e Smoke Headless VWF ([docs/smzz_localization.md](./smzz_localization.md)):**
+  - **100% das `178/178` cenas (`5.294/5.294` linhas, `0` hard errors no Rust lint, `0` vazamentos CJK)** concluídas e aprovadas no `gametrans` (`Passo 1 -> Passo 2 -> Rust Lint -> Passo 3`), incluindo todas as `133` cenas `.MSG` restantes (`Stage02..35` e `Rpg02..26`). Glossário da trilogia expandido para **`147` termos travados em `series.redb`** (`149` no projeto `smzz`, com correção de `周崇`/`朱浩` para `崆峒派`/`紫雲派` e travas de grafia `smzz` `周浩`/`朱崇` no Aho-Corasick de `Stage13`).
+  - **Empacotamento `100%` em `work/smzz/game/en/`:** `80/80 .MSG`, `40/40 .DAT` e `47/47` overrides `.EXE` (`smzz_exe_strings.json`), **`0` erros no `cmd_validate`** sob larguras VWF reais e `0` divergências no `verify-roundtrip` (`80 .MSG + 40 .DAT`).
+  - **Runtime & Smoke Headless EN/VWF:** `hooks.cpp` atualizado com `Hook_InvalidateRect` + timestamp `BinkBufferBlit` (evitando travamento de `WM_PAINT` em `--headless` e após pular FMV de abertura), `l10n_hook.cpp`/`exe_strings.py` endurecidos contra xrefs `.text` não-carga (removidos 4 falso-positivos `0x0044E253`/`0x00403D53`/`0x0041F411`/`0x00441324`) e 4º sítio VWF `CTitle::DrawMenuLoop` (`RVA 0x04DC7F`) centralizando os 4 itens do menu inicial no quadro visual de `62 px`; build Win32 Release 0 erros / 0 warnings `/W4`, **`16/16` C++** e **`11/11` Python** testes verdes; smoke `--headless --lang=en --qa-dump` em `work/smzz/_diag/qa_l10n_smoke/` validado visualmente (`Start`/`Load`/`Continue`/`Quit` centralizados em `<= 1.5` game-px, VWF nítido, zero overflow).
 
 ## 3. Próximas Fases de `smzz` (Passo a Passo)
 
-### Fase 3B.2 — Onda 2 `ZH -> EN` (`133` cenas `.MSG` restantes) e Empacotamento Final (`smzz`) (PRÓXIMA AÇÃO IMEDIATA)
-1. **Tradução `gametrans` (`traducao/smzz/`, `133` cenas restantes / `3.863` linhas):** executar `Passo 1 -> Passo 2 -> Passo 3` via subagentes paralelos (`Stage02..35` `89` cenas + `Rpg02..26` `44` cenas), mantendo consistência com os `124` termos travados da trilogia e limites VWF (`<= 184 px`).
-2. **Empacotamento Completo `en/`:** regerar `work/smzz/game/en/` com `100%` (`80/80 .MSG`, `40/40 .DAT`, `47/47` strings `.EXE`) e `0` erros no `cmd_validate` + `gametrans lint`.
-
-### Fase 4 — Texturas com Texto e Upscale HD `4×` Exclusivo de Arte 2D (`smzz`)
+### Fase 4 — Texturas com Texto e Upscale HD `4×` Exclusivo de Arte 2D (`smzz`) (PRÓXIMA AÇÃO IMEDIATA)
 1. **Pipeline `.SAF` (`SAF\x05`, `1.456` arquivos):**
    - **Upscale `4×` APENAS em arte 2D ilustrada**: retratos pintados `Face/FACE*.SAF`, splash/CGs 2D.
    - **Tradução `ZH -> EN` de texturas com texto**: placas de capítulo, botões e letreiros gráficos.
@@ -85,4 +85,4 @@
 
 1. Confirme que o **Antigravity** está aberto no Windows.
 2. Ative o conector **Agy Gemini Orchestrator** no chat e envie:
-   > `@Agy Gemini Orchestrator continuar Tiandi Jie Project seguindo docs/ROTEIRO_EXECUCAO.md (iniciar Fase 3B de smzz)`
+   > `@Agy Gemini Orchestrator continuar Tiandi Jie Project seguindo docs/ROTEIRO_EXECUCAO.md (iniciar Fase 4 de smzz)`

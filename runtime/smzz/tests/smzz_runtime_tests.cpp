@@ -1036,7 +1036,7 @@ void test_fixed43_vs_widescreen_ui_layout_non_clipping() {
 void test_l10n_vwf_and_exe_strings_disk_verification() {
     size_t vwfCount = 0;
     const smzz::VwfPatchSite* vwfSites = smzz::smzz_win2_vwf_sites(&vwfCount);
-    EXPECT(vwfSites != nullptr && vwfCount == 3u, "VWF table contains 3 verified Sm_win2.exe sites");
+    EXPECT(vwfSites != nullptr && vwfCount == 4u, "VWF table contains 4 verified Sm_win2.exe sites");
 
     size_t strCount = 0;
     const smzz::ExeStringSite* strSites = smzz::smzz_win2_exe_string_sites(&strCount);
@@ -1072,7 +1072,7 @@ void test_l10n_vwf_and_exe_strings_disk_verification() {
 
     std::string reason;
     EXPECT(smzz::verify_smzz_win2_vwf_sites(exeBytes.data(), exeBytes.size(), true, &reason),
-           reason.empty() ? "All 3 VWF sites match Sm_win2.exe byte-for-byte" : reason.c_str());
+           reason.empty() ? "All 4 VWF sites match Sm_win2.exe byte-for-byte" : reason.c_str());
 
     // Mutate CFont::DrawText VWF site and verify transactional rejection
     std::vector<uint8_t> mutVwf = exeBytes;
@@ -1091,7 +1091,7 @@ void test_l10n_vwf_and_exe_strings_disk_verification() {
     EXPECT(!smzz::verify_smzz_win2_exe_string_sites(mutPtr.data(), mutPtr.size(), true, &reason),
            "Mutated .data string pointer slot rejected");
 
-    std::printf("[PASS] test_l10n_vwf_and_exe_strings_disk_verification (3 VWF + 47 EXE string sites verified)\n");
+    std::printf("[PASS] test_l10n_vwf_and_exe_strings_disk_verification (4 VWF + 47 EXE string sites verified)\n");
 }
 
 void test_vwf_table_parity_with_font_widths_json() {

@@ -21,6 +21,7 @@ bool g_vwfTableInitialized = false;
 // Immortal heap allocations so redirected string pointers remain valid for process lifetime without atexit races.
 std::vector<std::unique_ptr<std::string>>* g_immortalExeStrings = nullptr;
 std::wstring g_localizedWindowTitleW;
+uintptr_t g_cfontDrawTextAddr = 0u;
 
 void ensure_vwf_table_initialized() {
     if (g_vwfTableInitialized) return;
@@ -32,6 +33,34 @@ uint32_t __fastcall measure_cmisbri_title_px(const char* text) {
     const uint32_t width = measure_smzz_string_px(text);
     // CMisBri computes (144 - ecx) >> 1 unsigned; clamp at 144 to prevent underflow.
     return std::min<uint32_t>(width, 144u);
+}
+
+void __fastcall title_menu_draw_text_hook(
+    void* fontThis,
+    void* /*unusedEdx*/,
+    int32_t boxW,
+    int32_t boxH,
+    void* dst,
+    int32_t origX,
+    int32_t y,
+    int32_t arg0,
+    const char* text,
+    int32_t flags) {
+    // The Title menu SAF sprite canvas is wider (~116 px), while the visible menu box spans [0..62 px]
+    // (origX=7 + 4*12 px CJK + 7 px right margin). Center inside the 62 px visual frame.
+    constexpr int32_t kTitleMenuVisualWidthPx = 62;
+    int32_t x = origX;
+    if (text && boxW > 0) {
+        const int32_t textW = static_cast<int32_t>(measure_smzz_string_px(text));
+        const int32_t frameW = std::min<int32_t>(boxW, kTitleMenuVisualWidthPx);
+        if (textW > 0) {
+            x = std::max<int32_t>(3, (frameW - textW) / 2);
+        }
+    }
+    using DrawTextFn = void(__thiscall*)(void*, int32_t, int32_t, void*, int32_t, int32_t, int32_t, const char*, int32_t);
+    if (g_cfontDrawTextAddr) {
+        reinterpret_cast<DrawTextFn>(g_cfontDrawTextAddr)(fontThis, boxW, boxH, dst, x, y, arg0, text, flags);
+    }
 }
 
 // Verified VWF patch sites in Sm_win2.exe (.text, ImageBase=0x00400000).
@@ -71,6 +100,13 @@ const VwfPatchSite kSmzzWin2VwfSites[] = {
         },
         "CMisBri::Draw stage title VWF width",
     },
+    {
+        // CTitle::DrawMenuLoop (0x0044DC7F): replaces hardcoded x=7 CFont::DrawText call with VWF centering hook.
+        0x04DC7Fu,
+        5u,
+        {0xE8u, 0xACu, 0x87u, 0xFCu, 0xFFu},
+        "CTitle::DrawMenuLoop VWF horizontal centering",
+    },
 };
 
 // Complete verified catalog of all 47 user-facing Big5 strings in Sm_win2.exe (mirrors tools/smzz/exe_strings.py).
@@ -79,20 +115,20 @@ const ExeStringSite kSmzzWin2ExeStringSites[] = {
     {"exe_title_new", 0x0046A4F4u, 0, {}, 1, {0x0046A49Cu}},
     {"exe_title_load", 0x0045E318u, 0, {}, 3, {0x0045E304u, 0x00469D28u, 0x0046A4A0u}},
     {"exe_title_replay", 0x0046A4E8u, 0, {}, 1, {0x0046A4A4u}},
-    {"exe_title_exit", 0x0046A4DCu, 1, {0x0044E253u}, 1, {0x0046A4A8u}},
+    {"exe_title_exit", 0x0046A4DCu, 0, {}, 1, {0x0046A4A8u}},
     {"exe_camp_bag", 0x0045E354u, 0, {}, 1, {0x0045E2F0u}},
     {"exe_camp_forge", 0x0045E348u, 0, {}, 1, {0x0045E2F4u}},
     {"exe_camp_status", 0x0045E33Cu, 0, {}, 1, {0x0045E2F8u}},
     {"exe_camp_souls", 0x0045E330u, 0, {}, 1, {0x0045E2FCu}},
     {"exe_camp_save", 0x0045E324u, 0, {}, 2, {0x0045E300u, 0x00469D2Cu}},
-    {"exe_camp_depart", 0x0045E30Cu, 1, {0x00403D53u}, 1, {0x0045E308u}},
+    {"exe_camp_depart", 0x0045E30Cu, 0, {}, 1, {0x0045E308u}},
     {"exe_prompt_depart", 0x0045E460u, 1, {0x00404A43u}, 0, {}},
     {"exe_prompt_title", 0x0045E478u, 1, {0x00404A23u}, 0, {}},
     {"exe_prompt_forge", 0x00468484u, 1, {0x00414669u}, 0, {}},
-    {"exe_prompt_sell", 0x00468A20u, 2, {0x0041F411u, 0x0041F8A4u}, 0, {}},
+    {"exe_prompt_sell", 0x00468A20u, 1, {0x0041F8A4u}, 0, {}},
     {"exe_prompt_drop", 0x00468A34u, 1, {0x0041F84Du}, 0, {}},
     {"exe_prompt_buy", 0x00468A48u, 1, {0x0041FC29u}, 0, {}},
-    {"exe_prompt_souls", 0x00469EC8u, 2, {0x00441131u, 0x00441324u}, 0, {}},
+    {"exe_prompt_souls", 0x00469EC8u, 1, {0x00441131u}, 0, {}},
     {"exe_ui_pack", 0x00468458u, 3, {0x00413B0Cu, 0x004140F4u, 0x0041D17Du}, 0, {}},
     {"exe_ui_select_item", 0x00468460u, 1, {0x0041381Eu}, 0, {}},
     {"exe_ui_preview", 0x0046846Cu, 1, {0x00413E02u}, 0, {}},
@@ -462,23 +498,21 @@ bool verify_smzz_win2_exe_string_sites(
             const uint32_t xrefVa = site.textXrefs[i];
             if (xrefVa < kSmzzExpectedImageBase) return false;
             size_t xrefOff = 0;
-            if (!map_rva_to_offset(nt, imageSize, xrefVa - kSmzzExpectedImageBase, 10u, isDiskLayout, xrefOff)) {
+            if (!map_rva_to_offset(nt, imageSize, xrefVa - kSmzzExpectedImageBase, 6u, isDiskLayout, xrefOff)) {
                 if (outReason) *outReason = std::string(".text xref out of bounds for ") + site.entryId;
                 return false;
             }
-            bool found = false;
-            for (size_t k = 0; k + 4u <= 10u; ++k) {
-                if (std::memcmp(imageBase + xrefOff + k, vaLe, 4u) == 0) {
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
+            // Reject non-string operands (e.g. cmp eax, imm32 or backward table end-ptr `mov reg, imm32; sub reg, ...`).
+            const uint8_t op = imageBase[xrefOff];
+            const bool isSafeLoad =
+                (op == 0x68u || (op == 0xBFu && imageBase[xrefOff + 5u] != 0x2Bu)) &&
+                std::memcmp(imageBase + xrefOff + 1u, vaLe, 4u) == 0;
+            if (!isSafeLoad) {
                 if (outReason) {
                     char buf[192];
                     std::snprintf(
                         buf, sizeof(buf),
-                        "%s: .text xref 0x%08X missing imm32 0x%08X",
+                        "%s: .text xref 0x%08X is not a safe string load of 0x%08X",
                         site.entryId, xrefVa, site.va);
                     *outReason = buf;
                 }
@@ -519,8 +553,9 @@ bool apply_smzz_win2_vwf_patches(HMODULE mainExe, bool enableVwf, std::string* o
 
     const uint32_t tableAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(active_vwf_width_table()));
     const uintptr_t measureAddr = reinterpret_cast<uintptr_t>(&measure_cmisbri_title_px);
+    g_cfontDrawTextAddr = reinterpret_cast<uintptr_t>(base + 0x016430u);
 
-    // Prepare exact machine-code payloads for all 3 sites.
+    // Prepare exact machine-code payloads for all 4 sites.
     uint8_t patch0[9] = {0x03u, 0xFAu, 0x0Fu, 0xB6u, 0x80u, 0, 0, 0, 0};
     std::memcpy(patch0 + 5, &tableAddr, 4u);
 
@@ -544,7 +579,13 @@ bool apply_smzz_win2_vwf_patches(HMODULE mainExe, bool enableVwf, std::string* o
     };
     std::memcpy(patch2 + 13, &relCall, 4u);
 
-    const uint8_t* payloads[3] = {patch0, patch1, patch2};
+    const uintptr_t site3Addr = reinterpret_cast<uintptr_t>(base + kSmzzWin2VwfSites[3].rva);
+    const int32_t relTitleCall = static_cast<int32_t>(
+        reinterpret_cast<uintptr_t>(&title_menu_draw_text_hook) - (site3Addr + 5u));
+    uint8_t patch3[5] = {0xE8u, 0, 0, 0, 0};
+    std::memcpy(patch3 + 1, &relTitleCall, 4u);
+
+    const uint8_t* payloads[4] = {patch0, patch1, patch2, patch3};
 
     // Transactional Phase 2: patch with rollback on failure.
     size_t applied = 0;
@@ -755,29 +796,26 @@ bool apply_smzz_win2_exe_strings(
         for (uint32_t xrefVa : ov.textXrefs) {
             if (xrefVa < kSmzzExpectedImageBase) return false;
             const uint32_t xrefRva = xrefVa - kSmzzExpectedImageBase;
-            if (static_cast<size_t>(xrefRva) + 10u > imageSize) {
+            if (static_cast<size_t>(xrefRva) + 6u > imageSize) {
                 if (outReason) *outReason = ".text xref out of bounds: " + ov.entryId;
                 return false;
             }
-            size_t foundOff = static_cast<size_t>(-1);
-            for (size_t k = 0; k + 4u <= 10u; ++k) {
-                if (std::memcmp(base + xrefRva + k, vaLe, 4u) == 0) {
-                    foundOff = k;
-                    break;
-                }
-            }
-            if (foundOff == static_cast<size_t>(-1)) {
+            const uint8_t op = base[xrefRva];
+            const bool isSafeLoad =
+                (op == 0x68u || (op == 0xBFu && base[xrefRva + 5u] != 0x2Bu)) &&
+                std::memcmp(base + xrefRva + 1u, vaLe, 4u) == 0;
+            if (!isSafeLoad) {
                 if (outReason) {
                     char buf[192];
                     std::snprintf(
                         buf, sizeof(buf),
-                        "%s: .text xref 0x%08X missing imm32 0x%08X",
+                        "%s: .text xref 0x%08X is not a safe string load of 0x%08X",
                         ov.entryId.c_str(), xrefVa, expectedVa);
                     *outReason = buf;
                 }
                 return false;
             }
-            writes.push_back({base + xrefRva + foundOff, expectedVa, idx, true});
+            writes.push_back({base + xrefRva + 1u, expectedVa, idx, true});
         }
     }
 

@@ -40,22 +40,22 @@ USER_FACING_EXE_STRINGS: Tuple[ExeStringEntry, ...] = (
     ExeStringEntry("exe_title_new", 0x0046A4F4, "title_menu", "新章初始", (), (0x0046A49C,), 72, "Title menu: New Game"),
     ExeStringEntry("exe_title_load", 0x0045E318, "title_menu", "前歷再續", (), (0x0045E304, 0x00469D28, 0x0046A4A0), 72, "Shared Title/Camp/Pause: Load Game"),
     ExeStringEntry("exe_title_replay", 0x0046A4E8, "title_menu", "戰陣重現", (), (0x0046A4A4,), 72, "Title menu: Battle Replay / Continue"),
-    ExeStringEntry("exe_title_exit", 0x0046A4DC, "title_menu", "回返太虛", (0x0044E253,), (0x0046A4A8,), 72, "Title menu: Quit to Desktop"),
+    ExeStringEntry("exe_title_exit", 0x0046A4DC, "title_menu", "回返太虛", (), (0x0046A4A8,), 72, "Title menu: Quit to Desktop"),
     # Camp menu (7 slots @ 0x0045E2F0..0x0045E308)
     ExeStringEntry("exe_camp_bag", 0x0045E354, "camp_menu", "囊內乾坤", (), (0x0045E2F0,), 72, "Camp menu: Inventory / Pack"),
     ExeStringEntry("exe_camp_forge", 0x0045E348, "camp_menu", "諸物煉化", (), (0x0045E2F4,), 72, "Camp menu: Alchemy / Forging"),
     ExeStringEntry("exe_camp_status", 0x0045E33C, "camp_menu", "體態觀覽", (), (0x0045E2F8,), 72, "Camp menu: Party Status"),
     ExeStringEntry("exe_camp_souls", 0x0045E330, "camp_menu", "五魂化蘊", (), (0x0045E2FC,), 72, "Camp menu: Five Souls Allocation"),
     ExeStringEntry("exe_camp_save", 0x0045E324, "camp_menu", "今況記入", (), (0x0045E300, 0x00469D2C), 72, "Shared Camp/Pause: Save Game"),
-    ExeStringEntry("exe_camp_depart", 0x0045E30C, "camp_menu", "空明流轉", (0x00403D53,), (0x0045E308,), 72, "Camp menu: Depart / Advance"),
+    ExeStringEntry("exe_camp_depart", 0x0045E30C, "camp_menu", "空明流轉", (), (0x0045E308,), 72, "Camp menu: Depart / Advance"),
     # Confirmation prompts
     ExeStringEntry("exe_prompt_depart", 0x0045E460, "dialog_prompt", "確定要準備出發了嗎？", (0x00404A43,), (), 184, "Camp departure confirm"),
     ExeStringEntry("exe_prompt_title", 0x0045E478, "dialog_prompt", "是否返回到標頭畫面？", (0x00404A23,), (), 184, "Return to title screen confirm"),
     ExeStringEntry("exe_prompt_forge", 0x00468484, "dialog_prompt", "是否要煉化成此物品？", (0x00414669,), (), 184, "Alchemy forge confirm"),
-    ExeStringEntry("exe_prompt_sell", 0x00468A20, "dialog_prompt", "是否要賣出此物品？", (0x0041F411, 0x0041F8A4), (), 184, "Shop sell confirm"),
+    ExeStringEntry("exe_prompt_sell", 0x00468A20, "dialog_prompt", "是否要賣出此物品？", (0x0041F8A4,), (), 184, "Shop sell confirm"),
     ExeStringEntry("exe_prompt_drop", 0x00468A34, "dialog_prompt", "是否要丟棄此物品？", (0x0041F84D,), (), 184, "Drop item confirm"),
     ExeStringEntry("exe_prompt_buy", 0x00468A48, "dialog_prompt", "是否要買入此物品？", (0x0041FC29,), (), 184, "Shop buy confirm"),
-    ExeStringEntry("exe_prompt_souls", 0x00469EC8, "dialog_prompt", "要結束魂力調整嗎？", (0x00441131, 0x00441324), (), 184, "Finish Five Souls allocation confirm"),
+    ExeStringEntry("exe_prompt_souls", 0x00469EC8, "dialog_prompt", "要結束魂力調整嗎？", (0x00441131,), (), 184, "Finish Five Souls allocation confirm"),
     # Alchemy / Inventory UI labels
     ExeStringEntry("exe_ui_pack", 0x00468458, "forge_ui", "行囊", (0x00413B0C, 0x004140F4, 0x0041D17D), (), 48, "Bag / Pack header"),
     ExeStringEntry("exe_ui_select_item", 0x00468460, "forge_ui", "選擇物品", (0x0041381E,), (), 72, "Forge: Select Item"),
@@ -174,16 +174,17 @@ def verify_and_extract_exe_strings(exe_path: Path) -> List[Dict]:
                 raise ValueError(
                     f"{entry.entry_id}: .data slot 0x{slot_va:08X} holds 0x{slot_val:08X}, expected 0x{entry.va:08X}"
                 )
-        # Verify every .text xref instruction embeds entry.va as little-endian imm32
+        # Verify every .text xref instruction is a real string load (push imm32 or strcpy mov edi, imm32)
         va_le = struct.pack("<I", entry.va)
         for insn_va in entry.text_xrefs:
             insn_off = insn_va - IMAGE_BASE
-            if not (0 <= insn_off < len(data)):
+            if not (0 <= insn_off <= len(data) - 6):
                 raise ValueError(f"{entry.entry_id}: .text xref 0x{insn_va:08X} out of file bounds")
             window = data[insn_off : insn_off + 10]
-            if va_le not in window:
+            op = window[0]
+            if op not in (0x68, 0xBF) or window[1:5] != va_le or (op == 0xBF and window[5] == 0x2B):
                 raise ValueError(
-                    f"{entry.entry_id}: .text xref 0x{insn_va:08X} does not contain imm32 0x{entry.va:08X}"
+                    f"{entry.entry_id}: .text xref 0x{insn_va:08X} is not a safe string load of 0x{entry.va:08X}"
                 )
 
         rec = asdict(entry)

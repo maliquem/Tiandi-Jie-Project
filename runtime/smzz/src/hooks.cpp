@@ -71,7 +71,14 @@ std::vector<uint8_t> g_rgbaScratch;
 
 std::mutex g_binkMutex;
 std::vector<VirtualBinkBuffer*> g_virtualBinkBuffers;
-std::atomic<int> g_activeVirtualBinkCount{0};
+std::atomic<uint64_t> g_lastBinkBlitTickMs{0};
+
+bool is_bink_actively_blitting() {
+    const uint64_t lastMs = g_lastBinkBlitTickMs.load(std::memory_order_acquire);
+    if (lastMs == 0u) return false;
+    const uint64_t nowMs = GetTickCount64();
+    return nowMs >= lastMs && (nowMs - lastMs) < 150u;
+}
 
 bool is_virtual_bink_buffer(void* ptr) {
     if (!ptr) return false;
@@ -109,6 +116,7 @@ using FnShowWindow = BOOL(WINAPI*)(HWND, int);
 using FnSetFocus = HWND(WINAPI*)(HWND);
 using FnMessageBoxA = int(WINAPI*)(HWND, LPCSTR, LPCSTR, UINT);
 using FnGetClientRect = BOOL(WINAPI*)(HWND, LPRECT);
+using FnInvalidateRect = BOOL(WINAPI*)(HWND, const RECT*, BOOL);
 using FnStretchDIBits = int(WINAPI*)(HDC, int, int, int, int, int, int, int, int, const void*, const BITMAPINFO*, UINT, DWORD);
 
 // Original Bink / Audio API pointers (exact x86 __stdcall stack cleanup matching @N imports)
@@ -120,6 +128,8 @@ using FnBinkBufferBlit = void(WINAPI*)(void*, const void*, uint32_t);
 using FnBinkBufferSetOffset = int32_t(WINAPI*)(void*, int32_t, int32_t);
 using FnBinkBufferCheckWinPos = int32_t(WINAPI*)(void*, int32_t*, int32_t*);
 using FnBinkSetSoundSystem = int32_t(WINAPI*)(void*, uint32_t);
+using FnBinkOpen = void*(WINAPI*)(const char*, uint32_t);
+using FnBinkClose = void(WINAPI*)(void*);
 using FnAilStartStream = void(WINAPI*)(void*);
 using FnAilStartSample = void(WINAPI*)(void*);
 
@@ -139,6 +149,7 @@ FnShowWindow g_origShowWindow = nullptr;
 FnSetFocus g_origSetFocus = nullptr;
 FnMessageBoxA g_origMessageBoxA = nullptr;
 FnGetClientRect g_origGetClientRect = nullptr;
+FnInvalidateRect g_origInvalidateRect = nullptr;
 FnStretchDIBits g_origStretchDIBits = nullptr;
 
 FnBinkBufferOpen g_origBinkBufferOpen = nullptr;
@@ -149,6 +160,8 @@ FnBinkBufferBlit g_origBinkBufferBlit = nullptr;
 FnBinkBufferSetOffset g_origBinkBufferSetOffset = nullptr;
 FnBinkBufferCheckWinPos g_origBinkBufferCheckWinPos = nullptr;
 FnBinkSetSoundSystem g_origBinkSetSoundSystem = nullptr;
+FnBinkOpen g_origBinkOpen = nullptr;
+FnBinkClose g_origBinkClose = nullptr;
 FnAilStartStream g_origAilStartStream = nullptr;
 FnAilStartSample g_origAilStartSample = nullptr;
 
@@ -625,6 +638,22 @@ BOOL WINAPI Hook_GetClientRect(HWND hWnd, LPRECT lpRect) {
     return g_origGetClientRect ? g_origGetClientRect(hWnd, lpRect) : FALSE;
 }
 
+BOOL WINAPI Hook_InvalidateRect(HWND hWnd, const RECT* lpRect, BOOL bErase) {
+    const BOOL ok = g_origInvalidateRect ? g_origInvalidateRect(hWnd, lpRect, bErase) : InvalidateRect(hWnd, lpRect, bErase);
+    // Win32 never synthesizes WM_PAINT for hidden (!WS_VISIBLE) headless HWNDs, starving Sm_win2's
+    // InvalidateRect (0x4035DD) -> WM_PAINT -> BeginPaint -> StretchDIBits pipeline. Dispatch WM_PAINT directly.
+    if (g_cfg.headless && hWnd && hWnd == g_gameHwnd && g_presenterActive.load(std::memory_order_acquire) &&
+        !is_bink_actively_blitting()) {
+        thread_local bool s_inHeadlessPaint = false;
+        if (!s_inHeadlessPaint) {
+            s_inHeadlessPaint = true;
+            SendMessageW(hWnd, WM_PAINT, 0, 0);
+            s_inHeadlessPaint = false;
+        }
+    }
+    return ok;
+}
+
 int WINAPI Hook_StretchDIBits(
     HDC hdc,
     int xDest,
@@ -645,7 +674,8 @@ int WINAPI Hook_StretchDIBits(
         lpbmi->bmiHeader.biWidth > 0 && lpbmi->bmiHeader.biHeight != 0 &&
         lpbmi->bmiHeader.biHeight != INT_MIN) {
         // Prevent WM_PAINT -> CApp::OnPaint from overwriting active Bink FMV frames with stale canvas pixels.
-        if (g_activeVirtualBinkCount.load(std::memory_order_acquire) > 0) {
+        // Uses recent BinkBufferBlit timestamp (Sm_win2 can leave Bink/BinkBuffer open after skipping an intro FMV).
+        if (is_bink_actively_blitting()) {
             return SrcHeight;
         }
         const int w = lpbmi->bmiHeader.biWidth;
@@ -706,7 +736,6 @@ void* WINAPI Hook_BinkBufferOpen(HWND wnd, uint32_t width, uint32_t height, uint
         {
             std::lock_guard<std::mutex> lk(g_binkMutex);
             g_virtualBinkBuffers.push_back(vb);
-            g_activeVirtualBinkCount.fetch_add(1, std::memory_order_release);
         }
         return vb;
     }
@@ -722,7 +751,6 @@ void WINAPI Hook_BinkBufferClose(void* buf) {
             if (it != g_virtualBinkBuffers.end()) {
                 toDelete = *it;
                 g_virtualBinkBuffers.erase(it);
-                g_activeVirtualBinkCount.fetch_sub(1, std::memory_order_acq_rel);
             }
         }
         if (toDelete) {
@@ -788,6 +816,7 @@ void WINAPI Hook_BinkBufferBlit(void* buf, const void* rects, uint32_t numRects)
             g_activeEngineClientW.store(submitW * scaleX, std::memory_order_release);
             g_activeEngineClientH.store(submitH * scaleY, std::memory_order_release);
             // Lock-order safe: g_binkMutex is released before acquiring D3D11Presenter::m_frameMutex.
+            g_lastBinkBlitTickMs.store(GetTickCount64(), std::memory_order_release);
             get_presenter().submit_frame(submitRgba.data(), submitW, submitH);
         }
         return;
@@ -823,6 +852,19 @@ int32_t WINAPI Hook_BinkSetSoundSystem(void* openFn, uint32_t param) {
         return 1;
     }
     return g_origBinkSetSoundSystem ? g_origBinkSetSoundSystem(openFn, param) : 0;
+}
+
+void* WINAPI Hook_BinkOpen(const char* name, uint32_t flags) {
+    return g_origBinkOpen ? g_origBinkOpen(name, flags) : nullptr;
+}
+
+void WINAPI Hook_BinkClose(void* handle) {
+    if (handle) {
+        g_lastBinkBlitTickMs.store(0u, std::memory_order_release);
+    }
+    if (g_origBinkClose) {
+        g_origBinkClose(handle);
+    }
 }
 
 void WINAPI Hook_AilStartStream(void* stream) {
@@ -915,6 +957,8 @@ void install_runtime_hooks(HMODULE selfDll) {
                      reinterpret_cast<void**>(&g_origMessageBoxA));
     patch_module_iat(mainExe, "USER32.dll", "GetClientRect", reinterpret_cast<void*>(Hook_GetClientRect),
                      reinterpret_cast<void**>(&g_origGetClientRect));
+    patch_module_iat(mainExe, "USER32.dll", "InvalidateRect", reinterpret_cast<void*>(Hook_InvalidateRect),
+                     reinterpret_cast<void**>(&g_origInvalidateRect));
 
     patch_module_iat(mainExe, "GDI32.dll", "StretchDIBits", reinterpret_cast<void*>(Hook_StretchDIBits),
                      reinterpret_cast<void**>(&g_origStretchDIBits));
@@ -936,6 +980,10 @@ void install_runtime_hooks(HMODULE selfDll) {
                      reinterpret_cast<void**>(&g_origBinkBufferCheckWinPos));
     patch_module_iat(mainExe, "binkw32.dll", "_BinkSetSoundSystem@8", reinterpret_cast<void*>(Hook_BinkSetSoundSystem),
                      reinterpret_cast<void**>(&g_origBinkSetSoundSystem));
+    patch_module_iat(mainExe, "binkw32.dll", "_BinkOpen@8", reinterpret_cast<void*>(Hook_BinkOpen),
+                     reinterpret_cast<void**>(&g_origBinkOpen));
+    patch_module_iat(mainExe, "binkw32.dll", "_BinkClose@4", reinterpret_cast<void*>(Hook_BinkClose),
+                     reinterpret_cast<void**>(&g_origBinkClose));
 
     // Silent audio playback hooks (active only when --headless / headless=1 is requested).
     patch_module_iat(mainExe, "mss32.dll", "_AIL_start_stream@4", reinterpret_cast<void*>(Hook_AilStartStream),
