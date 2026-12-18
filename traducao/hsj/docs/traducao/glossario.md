@@ -22,6 +22,7 @@
 | 五魂化蘊 | Five Souls | Cinco Almas | system | série | sim | Core progression system (五魂化蘊 — allocating soul points into Xun/Lie/Shen/Mo/Hun). Camp menu EXE UI: 'Five Souls' (60 px). |
 | 亙古魂幡 | Eternal Soul Banner | Estandarte da Alma Eterna | relic | série | sim | Stage 06 artifact (亙古魂幡). |
 | 今況記入 | Save | Salvar | ui | série | sim | Camp/Pause menu save (今況記入, 0x0045E324, <=72 px). 'Save' (24 px). |
+| 八卦咒盤 | Eight-Trigram Spell Disk | Disco de Feitico dos Oito Trigramas | relic | jogo | - | Eight-Trigram divination/seal disk puzzle relic in hsj (八卦咒盤). |
 | 公孫瑾 | Gongsun Jin | Gongsun Jin | character | jogo | sim | Supporting NPC in hsj (公孫瑾). |
 | 冥皇 | Nether Emperor | Imperador do Submundo | lore | série | sim | Underworld sovereign (冥皇, 9 occurrences). |
 | 冰獄寒嵐 | Ice Prison Gale | Vendaval Gélido | magic | série | sim | High ice spell (冰獄寒嵐). Mag_dat 10B slot: 'Ice Gale' (8B). |
@@ -47,6 +48,7 @@
 | 咒法 | sorcery | feitiçaria | lore | série | sim | Spells/incantations (咒法, 27 occurrences). Use 'sorcery', 'incantation', or 'spell' by register. |
 | 嘯鷹莊 | Xiaoying Manor | Solar Xiaoying | faction | série | sim | Screaming Hawk Manor/Gang (嘯鷹莊 / 嘯鷹幫). |
 | 囊內乾坤 | Inventory | Inventário | ui | série | sim | Camp menu bag (囊內乾坤, 0x0045E354, <=72 px). 'Inventory' (54 px) or 'Items'. |
+| 四色瓏玉 | Four-Hue Jade Disk | Disco de Jade Quatro Cores | relic | jogo | - | Key item in hsj (四色瓏玉; matches Ail2.ENC r0413_name). |
 | 四象門 | Four Symbols Sect | Seita dos Quatro Símbolos | faction | série | sim | Major sorcery/martial sect (117 occurrences); Feng Hanyue's former sect. |
 | 回返太虛 | Quit | Sair | ui | série | sim | Title menu exit (回返太虛, 0x0046A4DC, <=72 px). 'Quit' (24 px). |
 | 地界幽都 | Underworld Youdu | Submundo de Youdu | location | série | sim | Nether capital of the Underworld (地界幽都 / 幽都). Short form: 'Youdu'. |
@@ -59,6 +61,7 @@
 | 天玄門 | Tianxuan Sect | Seita Tianxuan | faction | série | sim | One of the Three Great Righteous Sects (54 occurrences); Yin Jianping's former sect. |
 | 天瑤派 | Tianyao Sect | Seita Tianyao | faction | série | sim | Feng Lingsheng's sect (seat: Guanri Peak). |
 | 天華神劍 | Skyward Sword | Espada Celestial | magic | série | sim | Signature sword art (天華神劍). Mag_dat 10B slot: 'SkywrdSwd' or 'Sky Sword' (9B). |
+| 天行儀 | Astral Wayfinder | Bussola Astral | relic | jogo | - | Key celestial mechanism item in hsj (天行儀; matches Ail2.ENC r0419_name). |
 | 太初華晶 | Primordial Splendor Crystal | Cristal Esplendor Primordial | relic | série | sim | One of the Four Primordial Marvels (Item r212). 10B slot: 'PrimalGem' (59 px VWF). |
 | 太原城 | Taiyuan | Taiyuan | location | série | sim | Major northern walled city (太原城). |
 | 太淵隱逸 | Taiyuan Yinyi | Taiyuan Yinyi | character | jogo | sim | Daoist hermit healer of Taixuan Valley (太淵隱逸). |
@@ -70,6 +73,7 @@
 | 妖魔 | demonkin | demônios | lore | série | sim | Demons/fiends (妖魔, 116 occurrences). Render contextually as 'demons', 'fiends', or 'demonkin'. |
 | 定魂珠 | Soul-Anchoring Orb | Orbe Âncora da Alma | relic | série | sim | Sacred relic used against spiritual possession (定魂珠). |
 | 寰神九山 | Nine Mountains of Huanshen | Nove Montanhas de Huanshen | location | série | sim | Mythic nine sacred mountains tied to Huan Shen Jie (寰神九山). |
+| 寰神九鼎 | Nine Cauldrons of Huanshen | Nove Caldeiroes de Huanshen | relic | jogo | - | Nine sacred cauldrons tied to the Nine Mountains of Huanshen and Huan Shen Jie (寰神九鼎). |
 | 寰神結 | Huan Shen Jie | Huan Shen Jie | lore | jogo | sim | Title & Heavenly Seal Array binding the Nine-Rites Sovereign Sword (寰神結). |
 | 封寒月 | Feng Hanyue | Feng Hanyue | character | série | sim | Heroine. Man_base.dat 10B slot: 'Hanyue' (6B). |
 | 封鈴笙 | Feng Lingsheng | Feng Lingsheng | character | série | sim | Trilogy-spanning Tianxuan/Four Symbols sorceress; Feng Hanyue's mother, key heroine of ychjl. Full canonical name across smzz/ychjl/hsj. |
@@ -97,6 +101,8 @@
 | 懸空寺 | Hanging Temple | Templo Suspenso | location | jogo | sim | Cliffside temple (懸空寺). |
 | 戰陣重現 | Continue | Continuar | ui | série | sim | Title menu battle replay/resume (戰陣重現, 0x0046A4E8, <=72 px). 'Replay' / 'Continue' (48 px). |
 | 扶桑 | Fusang | Fusang | location | série | sim | Mythic divine tree / eastern realm (扶桑). |
+| 扶桑精 | Fusang Spirit | Espirito de Fusang | character | jogo | - | Ancient tree spirit in hsj (扶桑精; matches NAMELIST.LIS n096 & Ail2/Api). |
+| 撼天 | Hantian | Hantian | character | jogo | - | Variant kanji spelling in .MSG dialogue of Underworld demon lord 憾天 (撼天). |
 | 新章初始 | New Game | Novo Jogo | ui | série | sim | Title menu (新章初始, 0x0046A4F4, <=72 px). 'New Game' (48 px). |
 | 斷龍斬 | Dragon-Cleaver | Fende-Dragão | magic | série | sim | Xianyu Chao ultimate greatsword cleave (Mag r054). 10B slot: 'WyrmRend' (59 px VWF). |
 | 方老三 | Fang Laosan | Fang Laosan | character | jogo | sim | Supporting NPC in hsj (方老三). |
@@ -115,6 +121,7 @@
 | 李元昊 | Li Yuanhao | Li Yuanhao | character | série | sim | Western Xia prince (historical); Namelist n035. |
 | 楊雲佐 | Yang Yunzuo | Yang Yunzuo | character | série | sim | Namelist n017. |
 | 樓蘭 | Loulan | Loulan | location | série | sim | Ruined oasis kingdom; 樓蘭城 = 'Loulan' / 'the city of Loulan'. |
+| 橋山 | Mount Qiao | Monte Qiao | location | jogo | - | Standalone mountain name for 橋山黃陵 (Mount Qiao Mausoleum). |
 | 橋山黃陵 | Mount Qiao Mausoleum | Mausoleu do Monte Qiao | location | jogo | sim | Yellow Emperor's Mausoleum at Mount Qiao (橋山黃陵). |
 | 武英仲 | Wu Yingzhong | Wu Yingzhong | character | série | sim | True name of the legendary Sword Saint (劍聖). Full canonical name across smzz/ychjl/hsj. |
 | 殷劍平 | Yin Jianping | Yin Jianping | character | série | sim | Protagonist. Man_base.dat 10B slot: 'Jianping' (8B). |
@@ -150,6 +157,7 @@
 | 神兵 | divine weapon | arma divina | lore | série | sim | Sacred/legendary arms (神兵, 36 occurrences). |
 | 神冥玄刀 | Netherblade | Lâmina do Submundo | relic | série | sim | Underworld-forged colossal demon blade (Item r064). 10B slot: 'NetherSwd' (54 px VWF). |
 | 神拳門 | Divine Fist Sect | Seita Punho Divino | faction | série | sim | Jianghu martial sect (神拳門). |
+| 神木之枝 | Sacred Tree Branch | Ramo da Arvore Sagrada | relic | jogo | - | Key item in hsj (神木之枝; matches Ail2.ENC r0415_name). |
 | 神武觀 | Shenwu | Shenwu | faction | série | sim | Shenwu Temple (Daoist sect); plate 'Shenwu Man'. |
 | 神護之陣 | Aegis Ring | Anel Égide | magic | série | sim | Supreme area healing spell (Mag r004). 10B slot: 'Aegis Ring' (56 px VWF). |
 | 神農架 | Shennongjia | Shennongjia | location | jogo | sim | Ancient forested highlands (神農架). |
@@ -166,6 +174,7 @@
 | 紫蘊 | Ziyun | Ziyun | character | série | sim | One of the Four Handmaids of Shenque Palace (神闕宮四婢); not the Ziyun Sect. Namelist n012. |
 | 紫金王鼎 | Royal Violet-Gold Cauldron | Caldeirão Real Ouro-Púrpura | relic | série | sim | Stage 02 artifact (紫金王鼎, 9 occurrences). Short: 'Violet-Gold Cauldron'. |
 | 紫雲派 | Ziyun Sect | Seita Ziyun | faction | série | sim | Purple Cloud Sect (14 occurrences), one of the righteous Jianghu sects. |
+| 絕凜玄水 | Absolute Frost Dew | Orvalho Gelido Absoluto | relic | jogo | - | Key item in hsj (絕凜玄水; matches Ail2.ENC r0416_name). |
 | 給予 | Give | Dar | ui | série | sim | Item action (給予, 0x00468924, <=36 px). 'Give' (24 px). |
 | 羅睺 | Rahu | Rahu | character | jogo | sim | Standard spelling of Rahu (羅睺; series.redb has 羅鍭神). |
 | 羅鍭神 | Rahu | Rahu | character | série | sim | God of the Nether Realm, creator of the Twin Envoys (game writes 羅鍭; standard form 羅睺). Namelist n100. |
@@ -196,20 +205,22 @@
 | 邪龍解臾 | Xieyu | Xieyu | character | série | sim | Fell Dragon Xieyu (prose); plate 'Wyrm Xieyu'. Same dragon as 黑龍解臾 (Black Dragon Xieyu). Namelist n044/n090. |
 | 鄲陰 | Dan Yin | Dan Yin | character | série | sim | Demonic necromancer antagonist (鄲陰). Man_base.dat 10B slot: 'Dan Yin' (7B). |
 | 金創藥 | Herb Salve | Pomada de Ervas | consumable | série | sim | Standard wound salve (Item r220). 10B slot: 'Herb Salve' (56 px VWF). |
+| 鎮魂令 | Soul-Quell Token | Insígnia Acalma-Almas | relic | jogo | - | Key item in hsj (鎮魂令; matches Ail2.ENC r0401_name). |
 | 鏡幻台 | Mirror-Illusion Terrace | Terraco Ilusao Espelhada | location | jogo | sim | Teleportation terrace to Underworld Youdu (鏡幻台). |
 | 鐵匠尚英 | Blacksmith Shang Ying | Ferreiro Shang Ying | character | série | sim | Master smith (鐵匠尚英). Man_base.dat 10B slot: 'Shang Ying' (10B). |
 | 鐵衛軍 | Iron Guard | Guarda de Ferro | faction | série | sim | Western Xia elite army. |
 | 長平鎮 | Changping Town | Vila Changping | location | jogo | sim | Town below Tianxuan Sect (長平鎮). |
-| 開封 | Kaifeng | Kaifeng | location | série | sim | Imperial Capital (開封 / 京城). |
+| 開封 | Kaifeng | Kaifeng | location | série | sim | Imperial Capital (開封); aliases unseal/unsealed/break the seal/free allowed in hsj when 開封 is used as the verb 'unseal the sword' (劍已開封). |
 | 陰之劍塚 | Yin Sword Mound | Tumba da Espada Yin | location | jogo | sim | One of the twin Sword Mounds (陰之劍塚). |
 | 陰歙 | Yinxi | Yinxi | character | série | sim | Rahu's first envoy (prototype of Huo Yong); Namelist n112. |
 | 陽之劍塚 | Yang Sword Mound | Tumba da Espada Yang | location | jogo | sim | One of the twin Sword Mounds (陽之劍塚). |
 | 陽寰 | Yanghuan | Yanghuan | character | série | sim | Rahu's first envoy (prototype of Bing Li); Namelist n111. |
 | 雙使 | Twin Envoys | Emissarios Gemeos | lore | série | sim | Rahu's twin envoys (羅鍭雙使): Huo Yong and Bing Li. |
 | 雙環映月 | Moonlit Twin Rings | Anéis Gêmeos do Luar | magic | série | sim | Han Qianxiu Flying Swallow twin-ring art (Mag r060). 10B slot: 'TwinRing' (51 px VWF). |
-| 雙雙 | Shuangshuang | Shuangshuang | character | jogo | sim | Long Ye's playful alias in early hsj chapters (雙雙). |
+| 雙雙 | Shuangshuang | Shuangshuang | character | jogo | - | Long Ye's playful alias in early hsj chapters (雙雙); alias 'both' allowed when used as Chinese adverb 父母雙雙 (both parents). |
 | 離火神訣 | Li Fire | Fogo Li | magic | série | sim | Base Li-trigram fire spell (Mag r006). 10B slot: 'Li Fire' (36 px VWF). |
 | 離魂幽原 | Lihun Nether Plain | Planicie Sombria de Lihun | location | jogo | sim | Underworld plain where the Xiehuang Overlord Sword rests (離魂幽原). |
+| 離魂荒原 | Lihun Nether Plain | Planicie Sombria de Lihun | location | jogo | - | Alternate phrasing for 離魂幽原 (Lihun Nether Plain). |
 | 雷光天鎧 | Indra Thunder Mail | Cota Trovão de Indra | relic | série | sim | Thunder God Indra silver mail (Item r146). 10B slot: 'IndraMail' (52 px VWF). |
 | 雷禁 | Lei Jin | Lei Jin | character | jogo | sim | Supporting NPC in hsj (雷禁). |
 | 霍雍 | Huo Yong | Huo Yong | character | série | sim | Rahu's Ritual Envoy (祭使) 1,000 years ago; Xiahou Yi's past life. Namelist n007. |

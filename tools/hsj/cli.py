@@ -5,7 +5,7 @@ Usage:
   python -m tools.hsj.cli verify-roundtrip --game-dir work/hsj/game
   python -m tools.hsj.cli export-font      --game-dir work/hsj/game --out-dir traducao/hsj
   python -m tools.hsj.cli extract          --game-dir work/hsj/game --out-dir traducao/hsj/extracted
-  python -m tools.hsj.cli merge-export     [--export traducao/hsj/exports/hsj_en.json] [--corpus traducao/hsj/extracted/corpus.jsonl] [--out traducao/hsj/extracted/translations_en.jsonl]
+  python -m tools.hsj.cli merge-export     [--export work/hsj/exports/hsj_en.json] [--corpus traducao/hsj/extracted/corpus.jsonl] [--out traducao/hsj/extracted/translations_en.jsonl]
   python -m tools.hsj.cli validate         [--corpus traducao/hsj/extracted/translations_en.jsonl] [--widths traducao/hsj/font_widths.json]
   python -m tools.hsj.cli repack           [--game-dir work/hsj/game] [--translations traducao/hsj/extracted/translations_en.jsonl] [--out-dir work/hsj/game/en]
   python -m tools.hsj.cli inspect-exe      --game-dir work/hsj/game
@@ -61,7 +61,7 @@ DEFAULT_GAME_DIR = REPO_ROOT / "work" / "hsj" / "game"
 DEFAULT_MANIFEST = REPO_ROOT / "work" / "hsj" / "extract_manifest.json"
 DEFAULT_TRADUCAO_DIR = REPO_ROOT / "traducao" / "hsj"
 DEFAULT_CORPUS = DEFAULT_TRADUCAO_DIR / "extracted" / "corpus.jsonl"
-DEFAULT_EXPORT = DEFAULT_TRADUCAO_DIR / "exports" / "hsj_en.json"
+DEFAULT_EXPORT = REPO_ROOT / "work" / "hsj" / "exports" / "hsj_en.json"
 DEFAULT_TRANSLATIONS = DEFAULT_TRADUCAO_DIR / "extracted" / "translations_en.jsonl"
 DEFAULT_WIDTHS = DEFAULT_TRADUCAO_DIR / "font_widths.json"
 DEFAULT_REPACK_OUT = DEFAULT_GAME_DIR / "en"
@@ -685,6 +685,16 @@ def cmd_repack(
     dat_mirror_blobs: Dict[str, Dict[str, bytes]] = {}
     dat_canon_outer: Dict[str, str] = {}
     dat_canon_inner: Dict[str, Dict[str, str]] = {}
+    sibling_dat_cache: Dict[Path, Optional[Path]] = {}
+    pending_writes: List[Tuple[Path, bytes]] = []
+
+    def _find_sibling_dat(parent_dir: Path) -> Optional[Path]:
+        if parent_dir not in sibling_dat_cache:
+            sibling_dat_cache[parent_dir] = next(
+                (c for c in parent_dir.iterdir() if c.is_file() and c.name.lower() == "dat.dat"),
+                None,
+            )
+        return sibling_dat_cache[parent_dir]
 
     for rel, file_rows in sorted(by_file.items()):
         if rel.lower() == "exe/rpg.exe":
@@ -755,12 +765,11 @@ def cmd_repack(
                     raise ValueError(f"Budget overflow in {entry_id}: {detail}")
                 overrides[key] = txt
             packed_msg = pack_msg_bytes(arch, overrides=overrides)
-            dst_path.parent.mkdir(parents=True, exist_ok=True)
-            dst_path.write_bytes(packed_msg)
+            pending_writes.append((dst_path, packed_msg))
             written_msg += 1
-            # Mirror loose v1.06E Multimedia/Map/Dat/*.msg into sibling Dat.dat VFS if present
-            sibling_dat = src_path.parent / "Dat.dat"
-            if sibling_dat.is_file():
+            # Mirror loose v1.06E Multimedia/Map/Dat/*.msg into sibling Dat.dat VFS if present (case-insensitive)
+            sibling_dat = _find_sibling_dat(src_path.parent)
+            if sibling_dat is not None:
                 dat_rel = sibling_dat.relative_to(game_root).as_posix()
                 c_dat = dat_canon_outer.setdefault(dat_rel.lower(), dat_rel)
                 dat_mirror_blobs.setdefault(c_dat, {})[src_path.name.lower()] = packed_msg
@@ -785,8 +794,7 @@ def cmd_repack(
                     detail = "; ".join(f"[{iss.kind}] {iss.message}" for iss in budget_issues)
                     raise ValueError(f"Budget overflow in {entry_id}: {detail}")
                 overrides[key] = txt
-            dst_path.parent.mkdir(parents=True, exist_ok=True)
-            dst_path.write_bytes(pack_lis_bytes(lis, overrides=overrides))
+            pending_writes.append((dst_path, pack_lis_bytes(lis, overrides=overrides)))
             written_lis += 1
         elif upper.endswith(".ENC"):
             schema = identify_enc_schema(rel)
@@ -818,12 +826,11 @@ def cmd_repack(
                     raise ValueError(f"Budget overflow in {entry_id}: {detail}")
                 replacements[key] = txt
             new_enc, new_dat = repack_enc_and_dat_bytes(src_path.read_bytes(), schema, replacements)
-            dst_path.parent.mkdir(parents=True, exist_ok=True)
-            dst_path.write_bytes(new_enc)
+            pending_writes.append((dst_path, new_enc))
             # Keep sibling plaintext .DAT 100% synchronized with .ENC (XOR i % 255)
             src_dat_pair = find_paired_dat_path(src_path)
             dat_name = src_dat_pair.name if src_dat_pair is not None else schema.dat_filename
-            (dst_path.parent / dat_name).write_bytes(new_dat)
+            pending_writes.append((dst_path.parent / dat_name, new_dat))
             written_enc_pairs += 1
         else:
             raise ValueError(f"Unsupported repack target file: {rel}")
@@ -905,17 +912,18 @@ def cmd_repack(
             else:
                 raise ValueError(f"Unsupported embedded DAT entry type: {dat_rel}::{inner_rel}")
         if blob_overrides:
-            dst_dat.parent.mkdir(parents=True, exist_ok=True)
-            dst_dat.write_bytes(pack_dat_bytes(arch_dat, overrides=blob_overrides))
+            pending_writes.append((dst_dat, pack_dat_bytes(arch_dat, overrides=blob_overrides)))
             written_dat += 1
 
     if exe_runtime_overrides:
         rt_path = out_root / "hsj_exe_strings.json"
-        rt_path.parent.mkdir(parents=True, exist_ok=True)
-        rt_path.write_text(
-            json.dumps({"exe": "Rpg.exe", "overrides": exe_runtime_overrides}, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        rt_payload = (
+            json.dumps({"exe": "Rpg.exe", "overrides": exe_runtime_overrides}, ensure_ascii=False, indent=2) + "\n"
+        ).encode("utf-8")
+        pending_writes.append((rt_path, rt_payload))
+
+    for dst_file, payload in pending_writes:
+        _atomic_write_bytes(dst_file, payload)
 
     return {
         "written_msg": written_msg,

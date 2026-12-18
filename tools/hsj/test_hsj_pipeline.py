@@ -559,6 +559,64 @@ class HsjGameDataIntegrationTests(unittest.TestCase):
             self.assertEqual(parse_msg_bytes(entry_1.payload).groups[0].entries[0].text, "Qingyun Hall -- Inner Courtyard")
             self.assertEqual(parse_msg_bytes(entry_2.payload).groups[0].entries[0].text, "Aboard the Yellow River Boat")
 
+            # Conflicting loose .MSG + explicit embedded Dat.dat::*.MSG must fail BEFORE writing anything
+            conflict_tr = td_p / "conflict.json"
+            conflict_out = td_p / "staging_conflict"
+            conflict_tr.write_text(
+                json.dumps(
+                    [
+                        {
+                            "id": "msg::Multimedia/Map/Dat/Mp0102.msg::g000_l00",
+                            "file": "Multimedia/Map/Dat/Mp0102.msg",
+                            "key": "g000_l00",
+                            "max_width_px": 500,
+                            "target": "Loose Variant",
+                        },
+                        {
+                            "id": "dat_msg::Multimedia/Map/Dat/Dat.dat::MP0102.MSG::g000_l00",
+                            "file": "Multimedia/Map/Dat/Dat.dat::MP0102.MSG",
+                            "key": "g000_l00",
+                            "max_width_px": 500,
+                            "target": "Embedded Variant",
+                        },
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                cmd_repack(GAME_DIR, conflict_tr, conflict_out, auto_wrap=True, widths_path=WIDTHS_PATH)
+            self.assertFalse((conflict_out / "Multimedia/Map/Dat/Mp0102.msg").exists())
+            self.assertFalse((conflict_out / "Multimedia/Map/Dat/Dat.dat").exists())
+
+            # Loose .MSG with no matching entry in sibling Dat.dat skips mirroring cleanly without writing Dat.dat
+            syn_game = td_p / "syn_game"
+            syn_dat_dir = syn_game / "Multimedia" / "Map" / "Dat"
+            syn_dat_dir.mkdir(parents=True)
+            (syn_dat_dir / "Mp9999.msg").write_bytes((GAME_DIR / "Multimedia/Map/Dat/Mp0102.msg").read_bytes())
+            (syn_dat_dir / "Dat.dat").write_bytes((GAME_DIR / "Multimedia/Map/Dat/Dat.dat").read_bytes())
+            syn_tr = td_p / "syn_tr.json"
+            syn_out = td_p / "syn_out"
+            syn_tr.write_text(
+                json.dumps(
+                    [
+                        {
+                            "id": "msg::Multimedia/Map/Dat/Mp9999.msg::g000_l00",
+                            "file": "Multimedia/Map/Dat/Mp9999.msg",
+                            "key": "g000_l00",
+                            "max_width_px": 500,
+                            "target": "Unlisted Map",
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            syn_summary = cmd_repack(syn_game, syn_tr, syn_out, auto_wrap=True, widths_path=WIDTHS_PATH)
+            self.assertEqual(syn_summary["written_msg"], 1)
+            self.assertEqual(syn_summary["mirrored_dat_msg"], 0)
+            self.assertEqual(syn_summary["written_dat"], 0)
+            self.assertTrue((syn_out / "Multimedia/Map/Dat/Mp9999.msg").exists())
+            self.assertFalse((syn_out / "Multimedia/Map/Dat/Dat.dat").exists())
+
     def test_corpus_hygiene_and_zero_validation_issues(self) -> None:
         self.assertTrue(CORPUS_PATH.exists(), "corpus.jsonl missing")
         rows = [json.loads(l) for l in CORPUS_PATH.read_text(encoding="utf-8").splitlines() if l.strip()]

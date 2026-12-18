@@ -164,7 +164,7 @@
 | 金創藥 | Herb Salve | Pomada de Ervas | consumable | série | sim | Standard wound salve (Item r220). 10B slot: 'Herb Salve' (56 px VWF). |
 | 鐵匠尚英 | Blacksmith Shang Ying | Ferreiro Shang Ying | character | série | sim | Master smith (鐵匠尚英). Man_base.dat 10B slot: 'Shang Ying' (10B). |
 | 鐵衛軍 | Iron Guard | Guarda de Ferro | faction | série | sim | Western Xia elite army. |
-| 開封 | Kaifeng | Kaifeng | location | série | sim | Imperial Capital (開封 / 京城). |
+| 開封 | Kaifeng | Kaifeng | location | série | sim | Imperial Capital (開封); aliases unseal/unsealed/break the seal/free allowed in hsj when 開封 is used as the verb 'unseal the sword' (劍已開封). |
 | 陰歙 | Yinxi | Yinxi | character | série | sim | Rahu's first envoy (prototype of Huo Yong); Namelist n112. |
 | 陽寰 | Yanghuan | Yanghuan | character | série | sim | Rahu's first envoy (prototype of Bing Li); Namelist n111. |
 | 雙使 | Twin Envoys | Emissarios Gemeos | lore | série | sim | Rahu's twin envoys (羅鍭雙使): Huo Yong and Bing Li. |
