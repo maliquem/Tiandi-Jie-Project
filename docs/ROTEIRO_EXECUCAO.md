@@ -1,9 +1,9 @@
 # Roteiro Completo de Execução e Handoff — Tiandi Jie Project
 
 > **Atualizado em:** `2026-12-18`
-> **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`, commit base Fase 3B.1 `a84aea2`)
+> **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`, commit base Fase 3B.2 `1ebd019`)
 > **Jogo Ativo:** `1/3 — smzz` (*Tiandi Jie: Shenmo Zhizun Zhuan* / `天地劫：神魔至尊傳`, 1999)
-> **Fase Atual:** **Fase 3B.2 concluída** (`178/178` cenas / `5.294/5.294` linhas `100%` aprovadas no `gametrans`, repack `100%` em `work/smzz/game/en/`, smoke headless EN/VWF validado) → **Próxima ação imediata: Fase 4 (pipeline `.SAF`: tradução de texturas com texto + upscale HD `4×` exclusivo de arte 2D ilustrada `Face/`/CGs)**
+> **Fase Atual:** **Fase 4A concluída** (codec lossless `SAF\x05`, auditoria determinística de `1.456` `.SAF` + `25` `.MOV`, `51/51` texturas Bucket A traduzidas `ZH -> EN` em `work/smzz/game/en/` e validadas no `agy-vision` + smoke headless `Title.saf`) → **Próxima ação imediata: Fase 4B (upscale HD `4×` exclusivo das `92` artes 2D ilustradas do Bucket B composto no `D3D11Presenter` + legendas EN sobre os `11` `.MOV` com texto)**
 
 ## 1. Escopo Fechado e Regras Inegociáveis
 
@@ -66,16 +66,17 @@
 - **Fase 3B.2 — Onda 2 `ZH -> EN` (`100%` Texto), Repack Completo `en/` e Smoke Headless VWF ([docs/smzz_localization.md](./smzz_localization.md)):**
   - **100% das `178/178` cenas (`5.294/5.294` linhas, `0` hard errors no Rust lint, `0` vazamentos CJK)** concluídas e aprovadas no `gametrans` (`Passo 1 -> Passo 2 -> Rust Lint -> Passo 3`), incluindo todas as `133` cenas `.MSG` restantes (`Stage02..35` e `Rpg02..26`). Glossário da trilogia expandido para **`147` termos travados em `series.redb`** (`149` no projeto `smzz`, com correção de `周崇`/`朱浩` para `崆峒派`/`紫雲派` e travas de grafia `smzz` `周浩`/`朱崇` no Aho-Corasick de `Stage13`).
   - **Empacotamento `100%` em `work/smzz/game/en/`:** `80/80 .MSG`, `40/40 .DAT` e `47/47` overrides `.EXE` (`smzz_exe_strings.json`), **`0` erros no `cmd_validate`** sob larguras VWF reais e `0` divergências no `verify-roundtrip` (`80 .MSG + 40 .DAT`).
-  - **Runtime & Smoke Headless EN/VWF:** `hooks.cpp` atualizado com `Hook_InvalidateRect` + timestamp `BinkBufferBlit` (evitando travamento de `WM_PAINT` em `--headless` e após pular FMV de abertura), `l10n_hook.cpp`/`exe_strings.py` endurecidos contra xrefs `.text` não-carga (removidos 4 falso-positivos `0x0044E253`/`0x00403D53`/`0x0041F411`/`0x00441324`) e 4º sítio VWF `CTitle::DrawMenuLoop` (`RVA 0x04DC7F`) centralizando os 4 itens do menu inicial no quadro visual de `62 px`; build Win32 Release 0 erros / 0 warnings `/W4`, **`16/16` C++** e **`11/11` Python** testes verdes; smoke `--headless --lang=en --qa-dump` em `work/smzz/_diag/qa_l10n_smoke/` validado visualmente (`Start`/`Load`/`Continue`/`Quit` centralizados em `<= 1.5` game-px, VWF nítido, zero overflow).
+  - **Runtime & Smoke Headless EN/VWF:** `hooks.cpp` atualizado com `Hook_InvalidateRect` + timestamp `BinkBufferBlit` (evitando travamento de `WM_PAINT` em `--headless` e após pular FMV de abertura), `l10n_hook.cpp`/`exe_strings.py` endurecidos contra xrefs `.text` não-carga (removidos 4 falso-positivos `0x0044E253`/`0x00403D53`/`0x0041F411`/`0x00441324`) e 4º sítio VWF `CTitle::DrawMenuLoop` (`RVA 0x04DC7F`) centralizando os 4 itens do menu inicial no quadro visual de `62 px`; build Win32 Release 0 erros / 0 warnings `/W4`, **`16/16` C++** e **`11/11` Python** testes verdes; smoke `--headless --lang=en --qa-dump` em `work/smzz/_diag/qa_l10n_smoke/` validado visualmente (`Start`/`Load`/`Continue`/`Quit` centralizados em `<= 1.5` game-px, VWF nítido, zero overflow). Commit local `1ebd019`.
+- **Fase 4A — Codec Loss-less `.SAF`, Auditoria OCR (`1.456` `.SAF` / `25` `.MOV`) e Tradução Gráfica Bucket A (`51/51`) ([docs/smzz_textures.md](./smzz_textures.md), `tools/smzz/`):**
+  - Disassembly verificado de `CSaf` (`0x0043C280..0x0043D400`) e `BlitTileRleRgb555` (`0x004015CF`) em `Sm_win2.exe`; implementado codec lossless `tools/smzz/saf_codec.py` + subcomandos `cli.py` (`inspect-saf`, `unpack-saf`, `pack-saf`, `verify-saf-roundtrip`, `localize-saf`) + testes `test_smzz_saf_codec.py` provando **`264/264` round-trips 100% lossless** em `RGB555` (`Misc/Camp/Shop/Face/Stage/Rpg`).
+  - Auditoria determinística de **1.456 `.SAF`** (`1.455` `SAF\x05` + `1` resíduo `SAP\x05` `Rpg/rpg24/太虛金仙版.SAF`) e **25 `.MOV`** (`21` `Movie/` + `4` `Magic/`, mapeando os `11` `.MOV` com texto/narração): **Bucket A = `51`** (`15` `Misc/` incl. `2` A+B `Title.saf`/`GAMEOVER.SAF` + `36` `Stage/*/TANM_00..35.SAF`), **Bucket B = `92`** (`50` `Face/` + `32` `Camp/Image/` + `7` `Shop/` + `1` `Misc/MAP_VIE.SAF` + `2` A+B, com call sites `CSaf::DrawFrame`/`RenderFullToBuf` mapeados para a Fase 4B), **Bucket C = `1.315`** (`0×` intocados).
+  - **100% do Bucket A (`51/51` `.SAF`)** traduzido `ZH -> EN` via `tools/smzz/localize_saf.py` (alinhado aos `147` termos de `series.redb`, incluindo reconstrução limpa dos 36 fundos `TANM`, `Title.saf`, `GAMEOVER.SAF`, `Cha_tur.saf`, 7 placas de pergaminho e 18 tiras numéricas `0..9`), empacotado em `work/smzz/game/en/`, validado no `agy-vision` (`av_check_l10n` com PaddleOCR v4 ONNX) e confirmado em smoke silencioso `Sm_win2.exe --headless --lang=en --qa-dump` (`Title.saf` + menu VWF sem glitches RLE).
 
 ## 3. Próximas Fases de `smzz` (Passo a Passo)
 
-### Fase 4 — Texturas com Texto e Upscale HD `4×` Exclusivo de Arte 2D (`smzz`) (PRÓXIMA AÇÃO IMEDIATA)
-1. **Pipeline `.SAF` (`SAF\x05`, `1.456` arquivos):**
-   - **Upscale `4×` APENAS em arte 2D ilustrada**: retratos pintados `Face/FACE*.SAF`, splash/CGs 2D.
-   - **Tradução `ZH -> EN` de texturas com texto**: placas de capítulo, botões e letreiros gráficos.
-   - **PROIBIDO upscale em pixel art/sprites/tiles**: `Sprite/`, `Magic/`, `Eanm_*` e `.FB2`/`.MPL` permanecem 100% nativos sharp-pixel.
-2. **Overlay/Texturas HD no Presenter D3D11:** compor retratos `Face/` e CGs `4×` diretamente no presenter D3D11 sem tocar nos sprites/tiles.
+### Fase 4B — Upscale HD `4×` Exclusivo de Arte 2D (Bucket B) no `D3D11Presenter` + Legendas FMV (`smzz`) (PRÓXIMA AÇÃO IMEDIATA)
+1. **Upscale `4×` APENAS nas `92` texturas ilustradas 2D do Bucket B (`docs/smzz_textures.md` §4):** retratos `Face/` (`50`), cenários pintados `Camp/Image/` (`32`), `Shop/` (`7`), `Misc/MAP_VIE.SAF` (`1`), `Title.saf` e `GAMEOVER.SAF` (`2`) — **PROIBIDO** tocar nos `1.315` `.SAF` do Bucket C (`Sprite/`, `Magic/`, `Eanm_*`, `FLOOR_*`, `Rpg/`) e nos `254` mapas `.FB2`/`.MPL`/`.DTL`.
+2. **Overlay HD nativo em `1080p`/`4K` no `D3D11Presenter`:** hookar `CSaf::CtorFromBuf`/`DrawFrame`/`RenderFullToBuf` (`0x0043C2D0`/`0x0043CEF0`/`0x0043CB50`) para compor quads `4×` nativos sem re-comprimir para `320×200`, mais overlay de legendas EN sobre os `11` `.MOV` com texto/narração (`docs/smzz_textures.md` §5).
 
 ### Fase 5 — QA Determinístico (`agy-vision`) e Sequência da Trilogia
 1. Rodar `--qa-dump` + `av_plan_l10n` + `av_check_l10n` + `insert_qa_vision` até **zero erros bloqueantes** em `smzz`.
@@ -85,4 +86,4 @@
 
 1. Confirme que o **Antigravity** está aberto no Windows.
 2. Ative o conector **Agy Gemini Orchestrator** no chat e envie:
-   > `@Agy Gemini Orchestrator continuar Tiandi Jie Project seguindo docs/ROTEIRO_EXECUCAO.md (iniciar Fase 4 de smzz)`
+   > `@Agy Gemini Orchestrator continuar Tiandi Jie Project seguindo docs/ROTEIRO_EXECUCAO.md (iniciar Fase 4B de smzz)`

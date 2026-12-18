@@ -6,6 +6,11 @@ Usage:
   python -m tools.smzz.cli export-font      --game-dir work/smzz/game --out-dir traducao/smzz
   python -m tools.smzz.cli validate         --corpus traducao/smzz/extracted/corpus.jsonl [--widths traducao/smzz/font_widths.json]
   python -m tools.smzz.cli repack           --game-dir work/smzz/game --translations <json_or_jsonl> --out-dir <staging_dir>
+  python -m tools.smzz.cli inspect-saf      --saf work/smzz/game/Misc/Title.saf
+  python -m tools.smzz.cli unpack-saf       --saf work/smzz/game/Misc/Title.saf --out-dir <dir> [--include-frames]
+  python -m tools.smzz.cli pack-saf         --in-dir <dir> --out-saf <path.saf>
+  python -m tools.smzz.cli verify-saf-roundtrip --game-dir work/smzz/game [--subdirs Misc,Camp,Shop,Face]
+  python -m tools.smzz.cli localize-saf     --game-dir work/smzz/game --out-dir work/smzz/game/en [--qa-dir <dir>]
 """
 
 from __future__ import annotations
@@ -26,6 +31,15 @@ from .dat_codec import (
 from .exe_strings import EXCLUDED_EXE_STRINGS, USER_FACING_EXE_STRINGS, verify_and_extract_exe_strings
 from .font_tool import export_font_assets
 from .msg_codec import pack_msg_bytes, parse_msg_bytes
+from .saf_codec import (
+    SafFormatError,
+    discover_saf_files,
+    pack_saf_from_dir,
+    parse_saf_bytes,
+    unpack_saf_to_dir,
+    verify_saf_roundtrip_bytes,
+)
+from .localize_saf import localize_all_bucket_a
 from .wordwrap import validate_entry_budget, wrap_english_msg, wrap_fixed_column_dat
 
 
@@ -580,6 +594,29 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rep.add_argument("--widths", type=Path, default=None)
     p_rep.add_argument("--no-wrap", action="store_true")
 
+    p_isaf = sub.add_parser("inspect-saf", help="Inspect SAF\\x05 header, frame count, and picture dimensions")
+    p_isaf.add_argument("--saf", type=Path, required=True)
+
+    p_usaf = sub.add_parser("unpack-saf", help="Unpack SAF\\x05 pictures to lossless RGBA8 PNGs + manifest.json")
+    p_usaf.add_argument("--saf", type=Path, required=True)
+    p_usaf.add_argument("--out-dir", type=Path, required=True)
+    p_usaf.add_argument("--include-frames", action="store_true")
+
+    p_psaf = sub.add_parser("pack-saf", help="Pack unpacked RGBA8 PNGs + manifest.json back into a SAF\\x05 binary")
+    p_psaf.add_argument("--in-dir", type=Path, required=True)
+    p_psaf.add_argument("--out-saf", type=Path, required=True)
+    p_psaf.add_argument("--no-dedup", action="store_true")
+
+    p_vsaf = sub.add_parser("verify-saf-roundtrip", help="Verify 100% lossless RGB555 pixel+offset round-trip on .SAF files")
+    p_vsaf.add_argument("--game-dir", type=Path, required=True)
+    p_vsaf.add_argument("--subdirs", type=str, default=None, help="Comma-separated subdir filter (e.g. Misc,Camp,Shop,Face)")
+    p_vsaf.add_argument("--limit", type=int, default=0, help="Optional max files to check (0 = all)")
+
+    p_lsaf = sub.add_parser("localize-saf", help="Build all 51 Bucket-A ZH->EN localized .SAF archives into out-dir")
+    p_lsaf.add_argument("--game-dir", type=Path, required=True)
+    p_lsaf.add_argument("--out-dir", type=Path, required=True)
+    p_lsaf.add_argument("--qa-dir", type=Path, default=None)
+
     args = parser.parse_args(argv)
 
     if args.cmd == "extract":
@@ -631,6 +668,75 @@ def main(argv: Optional[List[str]] = None) -> int:
             widths_path=args.widths,
         )
         print(json.dumps(summary, indent=2))
+        return 0
+
+    if args.cmd == "inspect-saf":
+        arch = parse_saf_bytes(args.saf.read_bytes())
+        print(json.dumps(arch.summary(), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "unpack-saf":
+        manifest = unpack_saf_to_dir(args.saf, args.out_dir, include_frames=args.include_frames)
+        print(
+            json.dumps(
+                {
+                    "source_file": manifest["source_file"],
+                    "frames": len(manifest["frames"]),
+                    "pictures": len(manifest["pictures"]),
+                    "sounds": len(manifest["sounds"]),
+                    "out_dir": str(args.out_dir),
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    if args.cmd == "pack-saf":
+        summary = pack_saf_from_dir(args.in_dir, args.out_saf, deduplicate_tiles=not args.no_dedup)
+        print(json.dumps(summary, indent=2))
+        return 0
+
+    if args.cmd == "verify-saf-roundtrip":
+        subdirs = [s.strip() for s in args.subdirs.split(",") if s.strip()] if args.subdirs else None
+        saf_files = discover_saf_files(args.game_dir, subdirs=subdirs)
+        if args.limit and args.limit > 0:
+            saf_files = saf_files[: args.limit]
+        checked = 0
+        skipped_non_saf5 = 0
+        failures: List[str] = []
+        for p in saf_files:
+            rel = p.relative_to(args.game_dir).as_posix()
+            raw = p.read_bytes()
+            if raw[:4] != b"SAF\x05":
+                skipped_non_saf5 += 1
+                continue
+            checked += 1
+            try:
+                ok, detail = verify_saf_roundtrip_bytes(raw)
+                if not ok:
+                    failures.append(f"{rel}: {detail}")
+            except SafFormatError as exc:
+                failures.append(f"{rel}: {exc}")
+        print(
+            f"Verified {checked} SAF\\x05 files (skipped {skipped_non_saf5} non-SAF\\x05) -> {len(failures)} failures"
+        )
+        for f in failures[:25]:
+            print(f"  FAIL: {f}", file=sys.stderr)
+        return 1 if failures else 0
+
+    if args.cmd == "localize-saf":
+        summary = localize_all_bucket_a(args.game_dir, args.out_dir, qa_dir=args.qa_dir)
+        print(
+            json.dumps(
+                {
+                    "total_saf_written": summary["total_saf_written"],
+                    "misc_count": summary["misc_count"],
+                    "tanm_count": summary["tanm_count"],
+                    "out_dir": summary["out_dir"],
+                },
+                indent=2,
+            )
+        )
         return 0
 
     return 2
