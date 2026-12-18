@@ -1,7 +1,7 @@
 # AGENTS.md — Tiandi Jie Project
 Regras do repositorio para modernizacao e traducao ZH -> EN dos 3 jogos Tiandi Jie (1999-2002).
-Estado atual: Fase 1 de `smzz` concluida (`work/smzz/{cd1,cd2,game}` + ficha tecnica medida `docs/smzz.md`).
-Proximo passo: Fase 2 de `smzz` (1999) — runtime moderno Win11 (No-CD + registro virtual + presenter 1080p/4K + CRT + 60 Hz sobre logica 25 Hz) (`docs/PLANO.md`, secao 4).
+Estado atual: Fase 2A de `smzz` concluida (`runtime/smzz/` -> `ddraw.dll` PE32 x86 + `smzz_runtime.ini` em `work/smzz/game/`, `docs/smzz_widescreen.md` medido).
+Proximo passo: Fase 2B de `smzz` (1999) — patch de viewport Widescreen Real `428x200` em `CCanvas`/`CDib16`/`CMapView` (`docs/smzz_widescreen.md`, secao 5).
 
 ## 1. Jogos e slugs (medido em `Jogos/`)
 | Slug | Jogo | Ano | Pasta de midia (`Jogos/`) | Midia local |

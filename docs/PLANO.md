@@ -1,7 +1,7 @@
 # Plano Mestre — Tiandi Jie Project
 Plano tecnico de modernizacao (Win11, No-CD, 1080p/4K, CRT, 60 FPS) e traducao ZH -> EN da trilogia Tiandi Jie.
-Estado atual: Fase 1 de `smzz` concluida (`CD1..2` extraidos em `work/smzz/{cd1,cd2}`, instalacao unificada em `work/smzz/game/` e ficha tecnica medida em `docs/smzz.md`). Jogo ativo: `smzz` (1999).
-Proximo passo: Fase 2 de `smzz` — runtime moderno Win11 (No-CD + registro virtual + scaling 1080p/4K + shaders CRT + presenter 60 Hz sobre simulação 25 Hz) (secao 4).
+Estado atual: Fase 2A de `smzz` pronta (`runtime/smzz/` build PE32 x86 `ddraw.dll` + `smzz_runtime.ini` instalados em `work/smzz/game/`, suite headless D3D11 100% OK, mapa x86 de widescreen em `docs/smzz_widescreen.md`). Jogo ativo: `smzz` (1999).
+Proximo passo: Fase 2B de `smzz` — patch de viewport Widescreen Real `428x200` em `CCanvas`/`CDib16`/`CMapView` (`docs/smzz_widescreen.md`, secao 5).
 
 ## 1. Decisoes fechadas (decisao dela, 2026-12-18)
 - Escopo e ordem: cronologica, um jogo por vez — 1) `smzz` (1999, Shenmo Zhizun Zhuan), 2) `ychjl` (2001, Youcheng Huanjian Lu), 3) `hsj` (2002, Huan Shen Jie).
@@ -30,7 +30,8 @@ Proximo passo: Fase 2 de `smzz` — runtime moderno Win11 (No-CD + registro virt
 | :--- | :--- | :--- |
 | 0. Bootstrap do projeto | Pronta | `.gitignore`, `README.md`, `AGENTS.md`, `docs/PLANO.md`, `traducao/serie/` (`series_init`) |
 | 1. Extracao e diagnostico | Pronta | `CD1..2` extraidos em `work/smzz/{cd1,cd2}`, merge No-CD em `work/smzz/game/` (`2,270` arqs) e ficha completa em `docs/smzz.md` |
-| 2. Runtime moderno Win11 | Proximo | DLL proxy/wrapper No-CD (`0x004129A0`) + registro virtual + presenter 1080p/4K (`1440x1080` / `2880x2160` 4:3 CRT) + shaders CRT + 60 Hz sobre logica 25 Hz |
+| 2A. Runtime moderno Win11 | Pronta | `runtime/smzz/` (`ddraw.dll` PE32 `0x014C` + `smzz_runtime.ini` em `work/smzz/game/`): No-CD + registro virtual + Big5->UTF-16 + presenter D3D11 1080p/4K 60 Hz (PAR `1:1.2`, sharp-pixel + CRT) + `--qa-dump` + mapa `docs/smzz_widescreen.md`; suite `smzz_runtime_tests.exe` 4/4 OK |
+| 2B. Widescreen real `428x200` | Proximo | Patch dinamico de viewport `428x200` (`CCanvas`/`CDib16`/`CMap`/`CMapView`) com centralizacao 4:3 em telas fixas/Bink (`docs/smzz_widescreen.md`) |
 | 3. Localizacao (`gametrans`) | Pendente | `project_init` + `insert_init`, extracao completa de textos e texturas com texto, Biblia/Glossario da serie, traducao ZH -> EN com Opus/Sonnet (fallback Neon/Hydrogen) na trava Passo 1->2->3 |
 | 4. Reinsercao e QA (`agy-vision`) | Pendente | Reempacotar textos/fontes/texturas, `insert_qa_vision` (`plan` -> `run_batch` -> `gallery`), validacao visual e smoke test; ao fechar `smzz`, repetir Fases 1-4 em `ychjl` e depois `hsj` |
 

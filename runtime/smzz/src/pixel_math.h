@@ -1,0 +1,65 @@
+#pragma once
+
+#include <windows.h>
+
+#include <cstdint>
+#include <string>
+
+namespace smzz {
+
+struct ViewportRect {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+};
+
+struct Point2i {
+    int x = 0;
+    int y = 0;
+};
+
+// Converts 16-bit RGB555 (0RRRRRGGGGGBBBBB) DIB pixels to top-down RGBA8.
+// When topDown is false (standard positive biHeight DIB), rows are flipped vertically.
+void rgb555_to_rgba8(
+    const uint8_t* src,
+    int srcStrideBytes,
+    int width,
+    int height,
+    bool topDown,
+    uint8_t* dstRgba8);
+
+// Computes a centered, non-stretched viewport inside (outW x outH) preserving
+// pixel aspect ratio (default 1 : 1.2 for 320x200 / 428x200 CRT geometry).
+ViewportRect compute_viewport(
+    int srcW,
+    int srcH,
+    int outW,
+    int outH,
+    float pixelAspectY = 1.2f);
+
+// Translates a window client coordinate inside `vp` into engine client coordinates, clamped to bounds.
+Point2i remap_mouse_to_engine(
+    int winX,
+    int winY,
+    const ViewportRect& vp,
+    int engineClientW,
+    int engineClientH);
+
+// Decodes Big5 (CP950) byte string to UTF-16.
+std::wstring big5_to_utf16(const char* big5);
+
+// Rewrites "<Drive>:\SWORDMAN\<rest>" into "<localBaseDir>\<rest>".
+// Returns true iff the path was rewritten.
+bool rewrite_cd_path(
+    const char* inPath,
+    const std::string& localBaseDir,
+    std::string& outPath);
+
+// Returns true iff (hKey, subKey) targets smzz's HKLM\SOFTWARE\漢堂資訊\天地劫\1.00.000 key.
+bool is_virtual_registry_path(HKEY hKey, const char* subKey);
+
+// Returns true iff a MessageBoxA CP950 string is one of smzz's CD2 insert/do-not-eject prompts.
+bool is_nocd_prompt_message(const char* text);
+
+} // namespace smzz

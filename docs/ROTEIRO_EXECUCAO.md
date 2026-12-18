@@ -1,0 +1,90 @@
+# Roteiro Completo de Execução e Handoff — Tiandi Jie Project
+
+> **Atualizado em:** `2026-12-18`
+> **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`, commit base `d40483c`)
+> **Jogo Ativo:** `1/3 — smzz` (*Tiandi Jie: Shenmo Zhizun Zhuan* / `天地劫：神魔至尊傳`, 1999)
+> **Fase Atual:** **Fase 2A concluída e aprovada** → **Próxima ação imediata: Fase 2B (Patch em memória Widescreen Real `428×200` + centralização 4:3/Bink)**
+
+## 1. Escopo Fechado e Regras Inegociáveis
+
+1. **Ordem Cronológica Estrita (um jogo completo por vez):**
+   - `1. smzz` — *Tiandi Jie: Shenmo Zhizun Zhuan* (`天地劫：神魔至尊傳`, 1999) — **EM EXECUÇÃO**
+   - `2. ychjl` — *Tiandi Jie Prequel: Youcheng Huanjian Lu* (`天地劫序傳：幽城幻劍錄`, 2001)
+   - `3. hsj` — *Tiandi Jie Gaiden: Huan Shen Jie* (`天地劫外傳：寰神結`, 2002)
+2. **Modernização Nativa para Windows 11:**
+   - **No-CD completo:** execução 100% local a partir de `work/<jogo>/game/` sem montar ISOs/MDFs nem exigir drive óptico.
+   - **Zero mudança de System Locale global:** conversão `Big5/CP950 -> UTF-16` confinada ao processo via hooks Win32.
+   - **60 FPS na apresentação sem acelerar lógica:** swapchain D3D11 a `60 Hz` desacoplada do loop lógico original (`25,0 Hz` / `40 ms` em `smzz`).
+   - **Shaders CRT configuráveis:** `off`, `aperture_grille` e `slot_mask` em `smzz_runtime.ini`, com amostragem *sharp-pixel* respeitando PAR `1:1.2`.
+3. **Widescreen Real (16:9 sem esticar a imagem):**
+   - Expandir o viewport horizontal real da câmera de mapa e batalha tática (em `smzz`: de `320×200` PAR `1:1.2` para **`428×200` PAR `1:1.2`**, preenchendo `1920×1080` e `3840×2160` sem distorção horizontal).
+   - Manter telas estáticas 4:3, menus de fundo fixo e vídeos Bink `320×200` centralizados em `4:3` (`1440×1080` / `2880×2160`) com pillarboxing limpo, nunca esticados.
+4. **Política Estrita de Texturas e Upscale:**
+   - **Traduzir texturas com texto (`ZH -> EN`)** via pipeline `gametrans` + inspeção `agy-vision`.
+   - **Aplicar upscale HD (`4×`) APENAS em arte 2D ilustrada** (retratos pintados `Face/FACE*.SAF`, CGs e telas ilustradas).
+   - **NUNCA aplicar upscale em pixel art, sprites de personagens/inimigos/magias (`Sprite/`, `Magic/`, `Eanm_*`) ou tiles de mapa (`.FB2`).**
+5. **Localização `ZH -> EN` de Alta Qualidade Editorial:**
+   - Banco compartilhado da trilogia em `traducao/serie/series.redb` (`slug=tiandi-jie`, `zh -> en`, trava Passo 1 -> Passo 2 -> Passo 3 do `gametrans`).
+   - Priorizar **Opus** e **Sonnet** enquanto houver cota disponível, com fallback transparente por checkpoint para **Neon** e **Hydrogen**.
+   - Gate determinístico obrigatório com `agy-vision` (`--qa-dump` -> `av_plan_l10n` -> `av_check_l10n` -> `insert_qa_vision`).
+6. **Regras Operacionais de Sessão e Git:**
+   - Nunca abrir janelas do jogo com foco ou áudio audível enquanto a usuária estiver usando o PC (validar sempre por testes *headless* e `--qa-dump`).
+   - Nunca encerrar processos por nome (`Stop-Process -Name`); encerrar apenas o PID exato criado pelo teste.
+   - Nunca adicionar `Co-Authored-By` em commits e nunca executar `git push` sem pedido explícito.
+   - Ao despachar ciclos no **Agy Gemini Orchestrator**, incluir `"NEVER call invoke_subagent"` no plano (o próprio orquestrador já executa o passe limpo de `/analise` e `/analise-fix`).
+
+## 2. Estado Consolidado de `smzz` (`天地劫：神魔至尊傳`)
+
+### Concluído
+- **Fase 0 — Governança e Repositório (`d40483c`):**
+  - Estrutura do repositório inicializada (`AGENTS.md`, `docs/PLANO.md`, `.gitignore` bloqueando `Jogos/`, `work/`, `build/` e `*.redb`).
+  - Descoberta dinâmica de repositórios ativa em `c:\src\Agy-gemini-orchestrator` (`127.0.0.1:4877` / `https://desktop-3avklar.tail872cbf.ts.net/mcp`).
+- **Fase 1 — Extração e Diagnóstico Binário ([docs/smzz.md](./smzz.md)):**
+  - `CD1` (`679` arquivos, `480.755.747 B`, Mode 2 XA Form 1 `+24 B`, PVD `SWORDMAN_1`) e `CD2` (`1.624` arquivos, `659.429.152 B`, Mode 1 `+16 B`, PVD `SWORDMAN_2`) extraídos em `work/smzz/cd1/` e `work/smzz/cd2/`.
+  - Árvore unificada No-CD montada em `work/smzz/game/` (`2.270` arquivos, `1.136.996.206 B`) sobrepondo `CD1` (`1999-07-30`) sobre `CD2/SWORDMAN` (`1999-07-21`) para preservar os 14 hotfixes mais novos (`Stage02/04/08/13/15/23/28/29/30/31/35` + `Rpg17`).
+  - Binários auditados (`PE32 0x014C`, MSVC 6.0, `ImageBase = 0x00400000`): `Swordman.exe` (Fullscreen), `Sm_win1.exe` (Windowed 1×), `Sm_win2.exe` (Windowed 2× — alvo primário do runtime).
+  - Framebuffer interno `CDib16` `320×200` `RGB555` (`pitch = 640 B`) via `GDI32!StretchDIBits`; vídeos Bink `BIKf` (`25` arquivos `.mov`) `320×200` @ `15 FPS`; timer lógico `WINMM!timeSetEvent` `40 ms` (`25,0 FPS` em `0x0044F6C5`); fonte `Misc/Tfont.dat` (`330.984 B`, `13.791` glifos `12×12` 1bpp BE com ASCII half-width `6×12` nativo nos slots `0..255`, `sar eax, 1` em `0x0041642F`).
+- **Fase 2A — Runtime Win11 x86 + Blueprint Widescreen ([docs/smzz_widescreen.md](./smzz_widescreen.md), `runtime/smzz/`):**
+  - Proxy `ddraw.dll` (`PE32 0x014C`, C++20, 0 erros e 0 warnings `/W4`) compilado e instalado em `work/smzz/game/{ddraw.dll, smzz_runtime.ini}`.
+  - Virtualização No-CD de `SWORDMAN_2` (letra `C..Y`, default `Y`, respeitando `cmp esi, 0x17` em `0x00412A00`), registro virtual `HKLM\SOFTWARE\漢堂資訊\天地劫\1.00.000`, shim `CP950 -> UTF-16` (`CreateWindowExA`, `SetWindowTextA`, `DefWindowProcA`), interceptação `StretchDIBits` `RGB555 -> BGRA8`, presenter Direct3D 11 1080p/4K 60 Hz com PAR `1:1.2`, presets CRT e `--qa-dump` / `QA_DUMP_DIR`.
+  - Suíte `smzz_runtime_tests.exe` com **`6/6` testes verdes** em GPU hardware (`work/smzz/_diag/qa_preview.png`) e auditoria `/analise` + `/analise-fix` aprovada.
+  - Descoberta-chave provada em `docs/smzz_widescreen.md`: `CCanvas::Init` (`0x00405230`), `CMap::DrawFlat` (`0x0042DF70`) e `CLayerManager::Draw` (`0x004212F4`) **já calculam colunas de tiles dinamicamente a partir de `CCanvas->visWidth` (`[ecx+0x10]`)** (`320 -> allocW 390`; `428 -> 15 colunas, allocW 510`).
+
+## 3. Próximas Fases de `smzz` (Passo a Passo)
+
+### Fase 2B — Widescreen Real `428×200` em Memória e Cenas 4:3 / Bink (PRÓXIMA AÇÃO IMEDIATA)
+1. **Commit limpo da Fase 2A** no Git local (`feat(smzz): add Win11 D3D11 proxy runtime and x86 widescreen blueprint`, sem `Co-Authored-By`).
+2. **Módulo de Patch em Memória (`runtime/smzz/src/widescreen_patch.{h,cpp}`) sobre `Sm_win2.exe` (verificando SHA-256 / bytes originais antes de `VirtualProtect`):**
+   - Expandir dimensões em `CApp` (`[0x0058F38C]` -> `+0x280 CCanvas*`, `+0x284 CDib16*`, `+0x288 CGameSystem*`) de `320 (0x140) -> 428 (0x1AC)`, `319 (0x13F) -> 427 (0x1AB)`, `349 (0x15D) -> 457 (0x1C9)`:
+     - `CApp::Init`: `0x00402FBF` (`push 140h` -> `push 1ACh`) e `CDib16` `428×200` (`pitch = 856 B`).
+     - `CApp::OnPaint`: `0x004033DE` (`push 140h` -> `push 1ACh`), `0x00403425` (`push 15Dh` -> `push 1C9h`), `0x00403466` (`mov [esp+18h], 13Fh` -> `1ABh`).
+     - `CCanvas::ApplyFade`: `0x0040542F` (`push 15Dh` -> `push 1C9h`).
+   - Ajustar clamp de scroll da câmera (`CMap` / `CMapView` `0x0042EC1E..0x0042F324`) para `visWidth = 428` e centralizar mapas `< 428 px` sem underflow.
+   - Ajustar hit-testing de mouse/UI e posicionamento de HUD/diálogos para `428×200`.
+3. **Preservação 4:3 Sem Stretch para Telas Fixas e FMVs Bink:**
+   - Detectar cenas `320×200` fixas (`CTitleSystem`, `CCampProcessor`, `CFightTheater` estático e `CBinkPlayer` `[0x0058F394]`/`[0x0058F398]`): centralizar com offset `+54 px` ou alternar viewport lógico do presenter D3D11 para `320×200` (`4:3` pillarboxed).
+   - Garantir apresentação D3D11 sem flicker dos vídeos Bink `.mov` (`320×200`).
+4. **Validação Headless:**
+   - Expandir `smzz_runtime_tests.exe` cobrindo `428×200` (`pitch = 856 B`), `320×200` 4:3 pillarboxed, verificação dos patches x86 e `--qa-dump`.
+
+### Fase 3 — Extração, Fonte/Layout Inglês e Tradução `ZH -> EN` (`smzz`)
+1. **Ferramentas Determinísticas (`tools/smzz/`):** parsers/repackers *byte-accurate* (round-trip 100% idêntico em `ZH`) para `80 .MSG`, `288 .DAT`, `148 .COD`, `GAMEDATA.GCF` (XOR `0xA5`) e strings de `Sm_win2.exe`.
+2. **Tipografia e Word-Wrap Inglês:** validar ASCII half-width `6×12` nativo de `Misc/Tfont.dat` (`slots 0..255`, `sar eax, 1` em `0x0041642F`) e implementar *word-wrap* por palavra.
+3. **Tradução `gametrans` (`traducao/serie/series.redb`, `slug=tiandi-jie`):** Passo 1 (glossário Wuxia/Xianxia) -> Passo 2 (Opus/Sonnet com fallback Neon/Hydrogen) -> Passo 3 (revisão editorial e limites de linha).
+
+### Fase 4 — Texturas com Texto e Upscale HD `4×` Exclusivo de Arte 2D (`smzz`)
+1. **Pipeline `.SAF` (`SAF\x05`, `1.456` arquivos):**
+   - **Upscale `4×` APENAS em arte 2D ilustrada**: retratos pintados `Face/FACE*.SAF`, splash/CGs 2D.
+   - **Tradução `ZH -> EN` de texturas com texto**: placas de capítulo, botões e letreiros gráficos.
+   - **PROIBIDO upscale em pixel art/sprites/tiles**: `Sprite/`, `Magic/`, `Eanm_*` e `.FB2`/`.MPL` permanecem 100% nativos sharp-pixel.
+2. **Overlay/Texturas HD no Presenter D3D11:** compor retratos `Face/` e CGs `4×` diretamente no presenter D3D11 sem tocar nos sprites/tiles.
+
+### Fase 5 — QA Determinístico (`agy-vision`) e Sequência da Trilogia
+1. Rodar `--qa-dump` + `av_plan_l10n` + `av_check_l10n` + `insert_qa_vision` até **zero erros bloqueantes** em `smzz`.
+2. Fechar release local Win11 de `smzz` e só então iniciar a **Fase 1 de `ychjl` (`天地劫序傳：幽城幻劍錄`, 2001)**, seguida por **`hsj` (`天地劫外傳：寰神結`, 2002)** reutilizando `traducao/serie/series.redb`.
+
+## 4. Prompt Rápido Para Abrir a Nova Conversa
+
+1. Confirme que o **Antigravity** está aberto no Windows.
+2. Ative o conector **Agy Gemini Orchestrator** no chat e envie:
+   > `@Agy Gemini Orchestrator continuar Tiandi Jie Project seguindo docs/ROTEIRO_EXECUCAO.md (iniciar Fase 2B de smzz)`
