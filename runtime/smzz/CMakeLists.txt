@@ -20,6 +20,8 @@ add_library(smzz_core STATIC
     src/d3d11_presenter.cpp
     src/iat_hook.h
     src/iat_hook.cpp
+    src/widescreen_patch.h
+    src/widescreen_patch.cpp
     src/hooks.h
     src/hooks.cpp
 )

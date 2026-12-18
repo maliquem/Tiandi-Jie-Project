@@ -1,9 +1,9 @@
 # Roteiro Completo de Execução e Handoff — Tiandi Jie Project
 
 > **Atualizado em:** `2026-12-18`
-> **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`, commit base `d40483c`)
+> **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`, commit base Fase 2A `6d1ced3`)
 > **Jogo Ativo:** `1/3 — smzz` (*Tiandi Jie: Shenmo Zhizun Zhuan* / `天地劫：神魔至尊傳`, 1999)
-> **Fase Atual:** **Fase 2A concluída e aprovada** → **Próxima ação imediata: Fase 2B (Patch em memória Widescreen Real `428×200` + centralização 4:3/Bink)**
+> **Fase Atual:** **Fase 2B concluída** → **Próxima ação imediata: Fase 3 (Extração de textos, fonte/word-wrap inglês e tradução `ZH -> EN` via `gametrans`)**
 
 ## 1. Escopo Fechado e Regras Inegociáveis
 
@@ -49,25 +49,16 @@
   - Virtualização No-CD de `SWORDMAN_2` (letra `C..Y`, default `Y`, respeitando `cmp esi, 0x17` em `0x00412A00`), registro virtual `HKLM\SOFTWARE\漢堂資訊\天地劫\1.00.000`, shim `CP950 -> UTF-16` (`CreateWindowExA`, `SetWindowTextA`, `DefWindowProcA`), interceptação `StretchDIBits` `RGB555 -> BGRA8`, presenter Direct3D 11 1080p/4K 60 Hz com PAR `1:1.2`, presets CRT e `--qa-dump` / `QA_DUMP_DIR`.
   - Suíte `smzz_runtime_tests.exe` com **`6/6` testes verdes** em GPU hardware (`work/smzz/_diag/qa_preview.png`) e auditoria `/analise` + `/analise-fix` aprovada.
   - Descoberta-chave provada em `docs/smzz_widescreen.md`: `CCanvas::Init` (`0x00405230`), `CMap::DrawFlat` (`0x0042DF70`) e `CLayerManager::Draw` (`0x004212F4`) **já calculam colunas de tiles dinamicamente a partir de `CCanvas->visWidth` (`[ecx+0x10]`)** (`320 -> allocW 390`; `428 -> 15 colunas, allocW 510`).
+- **Fase 2B — Widescreen Real `428×200` + Centralização 4:3 e Bink D3D11 ([docs/smzz_widescreen.md](./smzz_widescreen.md), `runtime/smzz/`):**
+  - Fase 2A commitada localmente (`6d1ced3`) antes da implementação da Fase 2B.
+  - `runtime/smzz/src/widescreen_patch.{h,cpp}` implementado com verificação transacional 100% dos **41 sítios `.text`** (8 core canvas/DIB/fade, 16 câmera/scroll, 17 HUD/diálogos/minimapa/screen-shake) + **5 hooks pre-draw `vtable[1]` `.rdata`** (`CLayerManager::Draw`, `CMessageBox::Draw`, `CMlevPro::Draw`, `CMisBri::Draw`, `CMapView::Draw`) antes de `VirtualProtect` + `FlushInstructionCache`, controlado por `widescreen=1` em `smzz_runtime.ini` e `--widescreen=0|1` / `--no-widescreen`.
+  - Detecção dinâmica de cena ativa via tabela global `0x0058B490` (respeitando visibilidade `hidden[+0x44] != 1` das camadas `CLayerManager`) alternando `428×200` (16:9 edge-to-edge) <-> `320×200` (4:3 pillarboxed) sem stretch, com clamp pre-draw sincronizado em `layer+0x0C`, `map+0x14` e `ScrollTo+0x40` para mapas `< 428 px` (`Map06-1` em `320` `camX=-10`, `map00-3`/`map04-1`/`map00-1` em `428`), reposicionamento dinâmico `320 <-> 428` de `CMessageBox`/`CMlevPro`/`CMisBri`/`CMapView` (zero corte em level-ups dentro de `CFightTheater` ou em `Map06-1`) e remapeamento dinâmico de mouse (`640×400` <-> `856×400`).
+  - Hooks IAT em `binkw32.dll` (`VirtualBinkBuffer` `BINKSURFACE565`, lock-safe sob `g_binkMutex` sem TOCTOU nem inversão de lock) roteando FMVs `320×200` diretamente ao `D3D11Presenter` em 4:3 sem flicker GDI, mais modo `--headless` silencioso/invisível.
+  - Build Win32 x86 Release 0 erros / 0 warnings `/W4`, instalado em `work/smzz/game/`, suíte `smzz_runtime_tests.exe` **`13/13` testes verdes** (incluindo verificação em disco dos 41 sítios `.text` + 5 slots `.rdata`, clamp pre-draw e não-corte `Fixed43_320`) e smoke headless validado em `Movie_00.mov` (`aspect = 1.3333` exato).
 
 ## 3. Próximas Fases de `smzz` (Passo a Passo)
 
-### Fase 2B — Widescreen Real `428×200` em Memória e Cenas 4:3 / Bink (PRÓXIMA AÇÃO IMEDIATA)
-1. **Commit limpo da Fase 2A** no Git local (`feat(smzz): add Win11 D3D11 proxy runtime and x86 widescreen blueprint`, sem `Co-Authored-By`).
-2. **Módulo de Patch em Memória (`runtime/smzz/src/widescreen_patch.{h,cpp}`) sobre `Sm_win2.exe` (verificando SHA-256 / bytes originais antes de `VirtualProtect`):**
-   - Expandir dimensões em `CApp` (`[0x0058F38C]` -> `+0x280 CCanvas*`, `+0x284 CDib16*`, `+0x288 CGameSystem*`) de `320 (0x140) -> 428 (0x1AC)`, `319 (0x13F) -> 427 (0x1AB)`, `349 (0x15D) -> 457 (0x1C9)`:
-     - `CApp::Init`: `0x00402FBF` (`push 140h` -> `push 1ACh`) e `CDib16` `428×200` (`pitch = 856 B`).
-     - `CApp::OnPaint`: `0x004033DE` (`push 140h` -> `push 1ACh`), `0x00403425` (`push 15Dh` -> `push 1C9h`), `0x00403466` (`mov [esp+18h], 13Fh` -> `1ABh`).
-     - `CCanvas::ApplyFade`: `0x0040542F` (`push 15Dh` -> `push 1C9h`).
-   - Ajustar clamp de scroll da câmera (`CMap` / `CMapView` `0x0042EC1E..0x0042F324`) para `visWidth = 428` e centralizar mapas `< 428 px` sem underflow.
-   - Ajustar hit-testing de mouse/UI e posicionamento de HUD/diálogos para `428×200`.
-3. **Preservação 4:3 Sem Stretch para Telas Fixas e FMVs Bink:**
-   - Detectar cenas `320×200` fixas (`CTitleSystem`, `CCampProcessor`, `CFightTheater` estático e `CBinkPlayer` `[0x0058F394]`/`[0x0058F398]`): centralizar com offset `+54 px` ou alternar viewport lógico do presenter D3D11 para `320×200` (`4:3` pillarboxed).
-   - Garantir apresentação D3D11 sem flicker dos vídeos Bink `.mov` (`320×200`).
-4. **Validação Headless:**
-   - Expandir `smzz_runtime_tests.exe` cobrindo `428×200` (`pitch = 856 B`), `320×200` 4:3 pillarboxed, verificação dos patches x86 e `--qa-dump`.
-
-### Fase 3 — Extração, Fonte/Layout Inglês e Tradução `ZH -> EN` (`smzz`)
+### Fase 3 — Extração, Fonte/Layout Inglês e Tradução `ZH -> EN` (`smzz`) (PRÓXIMA AÇÃO IMEDIATA)
 1. **Ferramentas Determinísticas (`tools/smzz/`):** parsers/repackers *byte-accurate* (round-trip 100% idêntico em `ZH`) para `80 .MSG`, `288 .DAT`, `148 .COD`, `GAMEDATA.GCF` (XOR `0xA5`) e strings de `Sm_win2.exe`.
 2. **Tipografia e Word-Wrap Inglês:** validar ASCII half-width `6×12` nativo de `Misc/Tfont.dat` (`slots 0..255`, `sar eax, 1` em `0x0041642F`) e implementar *word-wrap* por palavra.
 3. **Tradução `gametrans` (`traducao/serie/series.redb`, `slug=tiandi-jie`):** Passo 1 (glossário Wuxia/Xianxia) -> Passo 2 (Opus/Sonnet com fallback Neon/Hydrogen) -> Passo 3 (revisão editorial e limites de linha).
@@ -87,4 +78,4 @@
 
 1. Confirme que o **Antigravity** está aberto no Windows.
 2. Ative o conector **Agy Gemini Orchestrator** no chat e envie:
-   > `@Agy Gemini Orchestrator continuar Tiandi Jie Project seguindo docs/ROTEIRO_EXECUCAO.md (iniciar Fase 2B de smzz)`
+   > `@Agy Gemini Orchestrator continuar Tiandi Jie Project seguindo docs/ROTEIRO_EXECUCAO.md (iniciar Fase 3 de smzz)`

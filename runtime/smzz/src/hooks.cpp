@@ -4,6 +4,7 @@
 #include "d3d11_presenter.h"
 #include "iat_hook.h"
 #include "pixel_math.h"
+#include "widescreen_patch.h"
 
 #include <windowsx.h>
 
@@ -11,6 +12,7 @@
 #include <atomic>
 #include <cctype>
 #include <climits>
+#include <cstddef>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -24,7 +26,29 @@ HKEY virtual_reg_handle() {
     return reinterpret_cast<HKEY>(kVirtualRegHandleVal);
 }
 
+// Virtual BINKBUFFER layout matching offsets read by CBinkPlayer in Sm_win2.exe (0x004038D7..0x0040391F).
+struct VirtualBinkBuffer {
+    uint32_t width = 0;        // +0x00
+    uint32_t height = 0;       // +0x04
+    uint32_t windowWidth = 0;  // +0x08
+    uint32_t windowHeight = 0; // +0x0C
+    uint32_t surfaceType = 0;  // +0x10 (3 = BINKSURFACE565)
+    void* buffer = nullptr;    // +0x14
+    uint32_t bufferPitch = 0;  // +0x18
+    int32_t windowX = 0;       // +0x1C
+    int32_t windowY = 0;       // +0x20
+    bool submittedOnce = false;
+    std::vector<uint8_t> pixels;
+};
+
+static_assert(offsetof(VirtualBinkBuffer, width) == 0x00, "BINKBUFFER.Width offset mismatch");
+static_assert(offsetof(VirtualBinkBuffer, height) == 0x04, "BINKBUFFER.Height offset mismatch");
+static_assert(offsetof(VirtualBinkBuffer, surfaceType) == 0x10, "BINKBUFFER.SurfaceType offset mismatch");
+static_assert(offsetof(VirtualBinkBuffer, buffer) == 0x14, "BINKBUFFER.Buffer offset mismatch");
+static_assert(offsetof(VirtualBinkBuffer, bufferPitch) == 0x18, "BINKBUFFER.BufferPitch offset mismatch");
+
 RuntimeConfig g_cfg{};
+HMODULE g_mainExe = nullptr;
 std::string g_exeDirA;
 std::wstring g_iniPathW;
 std::once_flag g_configOnce;
@@ -32,13 +56,26 @@ std::once_flag g_configOnce;
 // Immortal heap-allocated presenter so CRT atexit never joins threads or releases D3D11 COM under Loader Lock.
 std::atomic<D3D11Presenter*> g_presenter{nullptr};
 std::atomic<bool> g_presenterActive{false};
+std::atomic<bool> g_widescreenApplied{false};
 HWND g_gameHwnd = nullptr;
 WNDPROC g_origWndProc = nullptr;
-int g_engineClientW = 640;
-int g_engineClientH = 400;
+std::atomic<int> g_baseEngineScaleX{2};
+std::atomic<int> g_baseEngineScaleY{2};
+std::atomic<int> g_activeEngineClientW{640};
+std::atomic<int> g_activeEngineClientH{400};
 bool g_isFullscreen = false;
 WINDOWPLACEMENT g_savedPlacement{sizeof(WINDOWPLACEMENT)};
 std::vector<uint8_t> g_rgbaScratch;
+
+std::mutex g_binkMutex;
+std::vector<VirtualBinkBuffer*> g_virtualBinkBuffers;
+std::atomic<int> g_activeVirtualBinkCount{0};
+
+bool is_virtual_bink_buffer(void* ptr) {
+    if (!ptr) return false;
+    std::lock_guard<std::mutex> lk(g_binkMutex);
+    return std::find(g_virtualBinkBuffers.begin(), g_virtualBinkBuffers.end(), ptr) != g_virtualBinkBuffers.end();
+}
 
 D3D11Presenter& get_presenter() {
     D3D11Presenter* p = g_presenter.load(std::memory_order_acquire);
@@ -53,7 +90,7 @@ D3D11Presenter& get_presenter() {
     return *p;
 }
 
-// Original API pointers
+// Original Win32 API pointers
 using FnGetDriveTypeA = UINT(WINAPI*)(LPCSTR);
 using FnGetVolumeInformationA = BOOL(WINAPI*)(LPCSTR, LPSTR, DWORD, LPDWORD, LPDWORD, LPDWORD, LPSTR, DWORD);
 using FnCreateFileA = HANDLE(WINAPI*)(LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
@@ -66,9 +103,23 @@ using FnRegisterClassA = ATOM(WINAPI*)(const WNDCLASSA*);
 using FnDefWindowProcA = LRESULT(WINAPI*)(HWND, UINT, WPARAM, LPARAM);
 using FnAdjustWindowRect = BOOL(WINAPI*)(LPRECT, DWORD, BOOL);
 using FnCreateWindowExA = HWND(WINAPI*)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+using FnShowWindow = BOOL(WINAPI*)(HWND, int);
+using FnSetFocus = HWND(WINAPI*)(HWND);
 using FnMessageBoxA = int(WINAPI*)(HWND, LPCSTR, LPCSTR, UINT);
 using FnGetClientRect = BOOL(WINAPI*)(HWND, LPRECT);
 using FnStretchDIBits = int(WINAPI*)(HDC, int, int, int, int, int, int, int, int, const void*, const BITMAPINFO*, UINT, DWORD);
+
+// Original Bink / Audio API pointers (exact x86 __stdcall stack cleanup matching @N imports)
+using FnBinkBufferOpen = void*(WINAPI*)(HWND, uint32_t, uint32_t, uint32_t);
+using FnBinkBufferClose = void(WINAPI*)(void*);
+using FnBinkBufferLock = int32_t(WINAPI*)(void*);
+using FnBinkBufferUnlock = int32_t(WINAPI*)(void*);
+using FnBinkBufferBlit = void(WINAPI*)(void*, const void*, uint32_t);
+using FnBinkBufferSetOffset = int32_t(WINAPI*)(void*, int32_t, int32_t);
+using FnBinkBufferCheckWinPos = int32_t(WINAPI*)(void*, int32_t*, int32_t*);
+using FnBinkSetSoundSystem = int32_t(WINAPI*)(void*, uint32_t);
+using FnAilStartStream = void(WINAPI*)(void*);
+using FnAilStartSample = void(WINAPI*)(void*);
 
 FnGetDriveTypeA g_origGetDriveTypeA = nullptr;
 FnGetVolumeInformationA g_origGetVolumeInformationA = nullptr;
@@ -82,9 +133,22 @@ FnRegisterClassA g_origRegisterClassA = nullptr;
 FnDefWindowProcA g_origDefWindowProcA = nullptr;
 FnAdjustWindowRect g_origAdjustWindowRect = nullptr;
 FnCreateWindowExA g_origCreateWindowExA = nullptr;
+FnShowWindow g_origShowWindow = nullptr;
+FnSetFocus g_origSetFocus = nullptr;
 FnMessageBoxA g_origMessageBoxA = nullptr;
 FnGetClientRect g_origGetClientRect = nullptr;
 FnStretchDIBits g_origStretchDIBits = nullptr;
+
+FnBinkBufferOpen g_origBinkBufferOpen = nullptr;
+FnBinkBufferClose g_origBinkBufferClose = nullptr;
+FnBinkBufferLock g_origBinkBufferLock = nullptr;
+FnBinkBufferUnlock g_origBinkBufferUnlock = nullptr;
+FnBinkBufferBlit g_origBinkBufferBlit = nullptr;
+FnBinkBufferSetOffset g_origBinkBufferSetOffset = nullptr;
+FnBinkBufferCheckWinPos g_origBinkBufferCheckWinPos = nullptr;
+FnBinkSetSoundSystem g_origBinkSetSoundSystem = nullptr;
+FnAilStartStream g_origAilStartStream = nullptr;
+FnAilStartSample g_origAilStartSample = nullptr;
 
 void ensure_config_loaded() {
     std::call_once(g_configOnce, [] {
@@ -99,18 +163,18 @@ bool matches_virtual_cd_root(LPCSTR rootPath) {
     return drv == g_cfg.virtualCdDrive;
 }
 
-void compute_window_rect(int clientW, int clientH, bool fullscreen, DWORD& outStyle, RECT& outRect) {
+void compute_window_rect(int clientW, int clientH, bool fullscreen, bool headless, DWORD& outStyle, RECT& outRect) {
     HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi{sizeof(MONITORINFO)};
     GetMonitorInfoW(mon, &mi);
 
-    if (fullscreen) {
+    if (fullscreen && !headless) {
         outStyle = WS_POPUP | WS_VISIBLE;
         outRect = mi.rcMonitor;
         return;
     }
 
-    outStyle = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+    outStyle = headless ? WS_OVERLAPPEDWINDOW : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
     const int workW = mi.rcWork.right - mi.rcWork.left;
     const int workH = mi.rcWork.bottom - mi.rcWork.top;
     int w = std::min(clientW, workW);
@@ -125,7 +189,7 @@ void compute_window_rect(int clientW, int clientH, bool fullscreen, DWORD& outSt
 }
 
 void toggle_borderless_fullscreen(HWND hwnd) {
-    if (!hwnd) return;
+    if (!hwnd || g_cfg.headless) return;
     if (!g_isFullscreen) {
         g_savedPlacement.length = sizeof(WINDOWPLACEMENT);
         GetWindowPlacement(hwnd, &g_savedPlacement);
@@ -193,7 +257,10 @@ LRESULT CALLBACK Hook_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 const int wx = GET_X_LPARAM(lParam);
                 const int wy = GET_Y_LPARAM(lParam);
                 const Point2i pt = remap_mouse_to_engine(
-                    wx, wy, get_presenter().active_viewport(), g_engineClientW, g_engineClientH);
+                    wx, wy,
+                    get_presenter().active_viewport(),
+                    g_activeEngineClientW.load(std::memory_order_acquire),
+                    g_activeEngineClientH.load(std::memory_order_acquire));
                 lParam = MAKELPARAM(pt.x, pt.y);
             }
             break;
@@ -384,9 +451,11 @@ BOOL WINAPI Hook_AdjustWindowRect(LPRECT lpRect, DWORD dwStyle, BOOL bMenu) {
     if (lpRect) {
         const int w = lpRect->right - lpRect->left;
         const int h = lpRect->bottom - lpRect->top;
-        if (w >= 320 && h >= 200) {
-            g_engineClientW = w;
-            g_engineClientH = h;
+        if (w >= kOriginalWidth && h >= kOriginalHeight) {
+            g_baseEngineScaleX.store(std::max(1, w / kOriginalWidth), std::memory_order_release);
+            g_baseEngineScaleY.store(std::max(1, h / kOriginalHeight), std::memory_order_release);
+            g_activeEngineClientW.store(w, std::memory_order_release);
+            g_activeEngineClientH.store(h, std::memory_order_release);
         }
     }
     return g_origAdjustWindowRect ? g_origAdjustWindowRect(lpRect, dwStyle, bMenu) : FALSE;
@@ -431,14 +500,33 @@ HWND WINAPI Hook_CreateWindowExA(
     DWORD finalExStyle = dwExStyle;
 
     if (isMainTopWindow) {
+        // Apply Sm_win2.exe widescreen patches outside DllMain and strictly before CApp::Init allocates CCanvas.
+        // Transactional across both .rdata vtable hooks and .text sites: rollback hooks if .text patching fails.
+        if (g_cfg.widescreen && !g_widescreenApplied.load(std::memory_order_acquire)) {
+            std::string patchErr;
+            if (install_smzz_win2_draw_hooks(g_mainExe, &patchErr)) {
+                if (apply_smzz_win2_widescreen_patches(g_mainExe, &patchErr)) {
+                    g_widescreenApplied.store(true, std::memory_order_release);
+                } else {
+                    uninstall_smzz_win2_draw_hooks(g_mainExe);
+                }
+            }
+        }
+
         RECT r{};
-        compute_window_rect(g_cfg.windowWidth, g_cfg.windowHeight, g_cfg.fullscreen, finalStyle, r);
+        compute_window_rect(g_cfg.windowWidth, g_cfg.windowHeight, g_cfg.fullscreen, g_cfg.headless, finalStyle, r);
         finalX = r.left;
         finalY = r.top;
         finalW = r.right - r.left;
         finalH = r.bottom - r.top;
         finalExStyle &= ~WS_EX_TOPMOST;
-        g_isFullscreen = g_cfg.fullscreen;
+        if (g_cfg.headless) {
+            finalStyle &= ~WS_VISIBLE;
+            finalExStyle |= WS_EX_NOACTIVATE;
+            g_isFullscreen = false;
+        } else {
+            g_isFullscreen = g_cfg.fullscreen;
+        }
     }
 
     HWND hwnd = CreateWindowExW(
@@ -456,8 +544,25 @@ HWND WINAPI Hook_CreateWindowExA(
     return hwnd;
 }
 
+BOOL WINAPI Hook_ShowWindow(HWND hWnd, int nCmdShow) {
+    ensure_config_loaded();
+    if (g_cfg.headless && hWnd && hWnd == g_gameHwnd) {
+        nCmdShow = SW_HIDE;
+    }
+    return g_origShowWindow ? g_origShowWindow(hWnd, nCmdShow) : ShowWindow(hWnd, nCmdShow);
+}
+
+HWND WINAPI Hook_SetFocus(HWND hWnd) {
+    ensure_config_loaded();
+    if (g_cfg.headless && hWnd && hWnd == g_gameHwnd) {
+        return nullptr;
+    }
+    return g_origSetFocus ? g_origSetFocus(hWnd) : SetFocus(hWnd);
+}
+
 int WINAPI Hook_MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uType) {
-    if (is_nocd_prompt_message(lpText)) {
+    ensure_config_loaded();
+    if (g_cfg.headless || is_nocd_prompt_message(lpText)) {
         return IDOK;
     }
     const std::wstring textW = lpText ? big5_to_utf16(lpText) : std::wstring{};
@@ -469,8 +574,8 @@ BOOL WINAPI Hook_GetClientRect(HWND hWnd, LPRECT lpRect) {
     if (hWnd && hWnd == g_gameHwnd && lpRect && g_presenterActive.load(std::memory_order_acquire)) {
         lpRect->left = 0;
         lpRect->top = 0;
-        lpRect->right = g_engineClientW;
-        lpRect->bottom = g_engineClientH;
+        lpRect->right = g_activeEngineClientW.load(std::memory_order_acquire);
+        lpRect->bottom = g_activeEngineClientH.load(std::memory_order_acquire);
         return TRUE;
     }
     return g_origGetClientRect ? g_origGetClientRect(hWnd, lpRect) : FALSE;
@@ -495,14 +600,41 @@ int WINAPI Hook_StretchDIBits(
         lpBits && lpbmi && lpbmi->bmiHeader.biBitCount == 16 &&
         lpbmi->bmiHeader.biWidth > 0 && lpbmi->bmiHeader.biHeight != 0 &&
         lpbmi->bmiHeader.biHeight != INT_MIN) {
+        // Prevent WM_PAINT -> CApp::OnPaint from overwriting active Bink FMV frames with stale canvas pixels.
+        if (g_activeVirtualBinkCount.load(std::memory_order_acquire) > 0) {
+            return SrcHeight;
+        }
         const int w = lpbmi->bmiHeader.biWidth;
         const bool topDown = (lpbmi->bmiHeader.biHeight < 0);
         const int h = topDown ? -lpbmi->bmiHeader.biHeight : lpbmi->bmiHeader.biHeight;
         const int stride = ((w * 2 + 3) & ~3);
 
-        g_rgbaScratch.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
-        rgb555_to_rgba8(static_cast<const uint8_t*>(lpBits), stride, w, h, topDown, g_rgbaScratch.data());
-        get_presenter().submit_frame(g_rgbaScratch.data(), w, h);
+        int submitW = w;
+        if (g_widescreenApplied.load(std::memory_order_acquire) &&
+            w == kWidescreenWidth && h == kWidescreenHeight) {
+            int activeMapPixelW = 0;
+            const ActiveSceneMode sceneMode = detect_active_scene_mode(g_mainExe, &activeMapPixelW);
+            if (sceneMode == ActiveSceneMode::Fixed43_320) {
+                // Fixed 4:3 scenes (Title, Camp, Battle, Shop, Save/Load, Game Over, Stage Title, <=320 px maps)
+                // render into the left 320x200 slice of the 428x200 CDib16; crop cleanly to 4:3 pillarbox.
+                submitW = kOriginalWidth;
+                if (activeMapPixelW > 0 && activeMapPixelW <= kOriginalWidth) {
+                    clamp_active_narrow_map_camera(g_mainExe, kOriginalWidth);
+                }
+            } else if (activeMapPixelW > kOriginalWidth) {
+                // Defensive fallback; primary clamping runs synchronously pre-draw in Hook_CLayerManager_Draw.
+                clamp_active_narrow_map_camera(g_mainExe, kWidescreenWidth);
+            }
+        }
+
+        const int scaleX = g_baseEngineScaleX.load(std::memory_order_relaxed);
+        const int scaleY = g_baseEngineScaleY.load(std::memory_order_relaxed);
+        g_activeEngineClientW.store(submitW * scaleX, std::memory_order_release);
+        g_activeEngineClientH.store(h * scaleY, std::memory_order_release);
+
+        g_rgbaScratch.resize(static_cast<size_t>(submitW) * static_cast<size_t>(h) * 4u);
+        rgb555_to_rgba8(static_cast<const uint8_t*>(lpBits), stride, submitW, h, topDown, g_rgbaScratch.data());
+        get_presenter().submit_frame(g_rgbaScratch.data(), submitW, h);
         return SrcHeight;
     }
 
@@ -511,6 +643,162 @@ int WINAPI Hook_StretchDIBits(
                      hdc, xDest, yDest, DestWidth, DestHeight,
                      xSrc, ySrc, SrcWidth, SrcHeight, lpBits, lpbmi, iUsage, rop)
                : 0;
+}
+
+void* WINAPI Hook_BinkBufferOpen(HWND wnd, uint32_t width, uint32_t height, uint32_t bufferFlags) {
+    if (g_presenterActive.load(std::memory_order_acquire) &&
+        width > 0 && height > 0 && width <= 4096 && height <= 4096) {
+        auto* vb = new VirtualBinkBuffer();
+        vb->width = width;
+        vb->height = height;
+        vb->windowWidth = width;
+        vb->windowHeight = height;
+        // 3 = BINKSURFACE565 (16-bit RGB565, directly verified in Sm_win2.exe @ 0x0040389D).
+        vb->surfaceType = static_cast<uint32_t>(BinkPixelFormat::Rgb565);
+        vb->bufferPitch = ((width * 2u + 3u) & ~3u);
+        vb->pixels.assign(static_cast<size_t>(vb->bufferPitch) * static_cast<size_t>(height), 0u);
+        vb->buffer = vb->pixels.data();
+        vb->submittedOnce = false;
+        {
+            std::lock_guard<std::mutex> lk(g_binkMutex);
+            g_virtualBinkBuffers.push_back(vb);
+            g_activeVirtualBinkCount.fetch_add(1, std::memory_order_release);
+        }
+        return vb;
+    }
+    return g_origBinkBufferOpen ? g_origBinkBufferOpen(wnd, width, height, bufferFlags) : nullptr;
+}
+
+void WINAPI Hook_BinkBufferClose(void* buf) {
+    if (buf) {
+        VirtualBinkBuffer* toDelete = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(g_binkMutex);
+            auto it = std::find(g_virtualBinkBuffers.begin(), g_virtualBinkBuffers.end(), buf);
+            if (it != g_virtualBinkBuffers.end()) {
+                toDelete = *it;
+                g_virtualBinkBuffers.erase(it);
+                g_activeVirtualBinkCount.fetch_sub(1, std::memory_order_acq_rel);
+            }
+        }
+        if (toDelete) {
+            delete toDelete;
+            return;
+        }
+    }
+    if (g_origBinkBufferClose) {
+        g_origBinkBufferClose(buf);
+    }
+}
+
+int32_t WINAPI Hook_BinkBufferLock(void* buf) {
+    if (is_virtual_bink_buffer(buf)) {
+        return 1;
+    }
+    return g_origBinkBufferLock ? g_origBinkBufferLock(buf) : 0;
+}
+
+int32_t WINAPI Hook_BinkBufferUnlock(void* buf) {
+    if (is_virtual_bink_buffer(buf)) {
+        return 1;
+    }
+    return g_origBinkBufferUnlock ? g_origBinkBufferUnlock(buf) : 0;
+}
+
+void WINAPI Hook_BinkBufferBlit(void* buf, const void* rects, uint32_t numRects) {
+    bool isVirtual = false;
+    bool shouldSubmit = false;
+    int submitW = 0;
+    int submitH = 0;
+    thread_local std::vector<uint8_t> submitRgba;
+
+    if (buf) {
+        std::lock_guard<std::mutex> lk(g_binkMutex);
+        auto it = std::find(g_virtualBinkBuffers.begin(), g_virtualBinkBuffers.end(), buf);
+        if (it != g_virtualBinkBuffers.end()) {
+            isVirtual = true;
+            VirtualBinkBuffer* vb = *it;
+            if (g_presenterActive.load(std::memory_order_acquire) && (numRects > 0 || !vb->submittedOnce)) {
+                const int w = static_cast<int>(vb->width);
+                const int h = static_cast<int>(vb->height);
+                submitRgba.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
+                if (bink_buffer_to_rgba8(
+                        vb->pixels.data(),
+                        static_cast<int>(vb->bufferPitch),
+                        w, h,
+                        static_cast<BinkPixelFormat>(vb->surfaceType),
+                        submitRgba.data())) {
+                    vb->submittedOnce = true;
+                    submitW = w;
+                    submitH = h;
+                    shouldSubmit = true;
+                }
+            }
+        }
+    }
+
+    if (isVirtual) {
+        if (shouldSubmit) {
+            const int scaleX = g_baseEngineScaleX.load(std::memory_order_relaxed);
+            const int scaleY = g_baseEngineScaleY.load(std::memory_order_relaxed);
+            g_activeEngineClientW.store(submitW * scaleX, std::memory_order_release);
+            g_activeEngineClientH.store(submitH * scaleY, std::memory_order_release);
+            // Lock-order safe: g_binkMutex is released before acquiring D3D11Presenter::m_frameMutex.
+            get_presenter().submit_frame(submitRgba.data(), submitW, submitH);
+        }
+        return;
+    }
+    if (g_origBinkBufferBlit) {
+        g_origBinkBufferBlit(buf, rects, numRects);
+    }
+}
+
+int32_t WINAPI Hook_BinkBufferSetOffset(void* buf, int32_t destX, int32_t destY) {
+    if (buf) {
+        std::lock_guard<std::mutex> lk(g_binkMutex);
+        auto it = std::find(g_virtualBinkBuffers.begin(), g_virtualBinkBuffers.end(), buf);
+        if (it != g_virtualBinkBuffers.end()) {
+            (*it)->windowX = destX;
+            (*it)->windowY = destY;
+            return 1;
+        }
+    }
+    return g_origBinkBufferSetOffset ? g_origBinkBufferSetOffset(buf, destX, destY) : 0;
+}
+
+int32_t WINAPI Hook_BinkBufferCheckWinPos(void* buf, int32_t* newX, int32_t* newY) {
+    if (is_virtual_bink_buffer(buf)) {
+        return 0;
+    }
+    return g_origBinkBufferCheckWinPos ? g_origBinkBufferCheckWinPos(buf, newX, newY) : 0;
+}
+
+int32_t WINAPI Hook_BinkSetSoundSystem(void* openFn, uint32_t param) {
+    ensure_config_loaded();
+    if (g_cfg.headless) {
+        return 1;
+    }
+    return g_origBinkSetSoundSystem ? g_origBinkSetSoundSystem(openFn, param) : 0;
+}
+
+void WINAPI Hook_AilStartStream(void* stream) {
+    ensure_config_loaded();
+    if (g_cfg.headless) {
+        return;
+    }
+    if (g_origAilStartStream) {
+        g_origAilStartStream(stream);
+    }
+}
+
+void WINAPI Hook_AilStartSample(void* sample) {
+    ensure_config_loaded();
+    if (g_cfg.headless) {
+        return;
+    }
+    if (g_origAilStartSample) {
+        g_origAilStartSample(sample);
+    }
 }
 
 void patch_cd_file_hooks_in_module(HMODULE mod) {
@@ -530,6 +818,7 @@ void install_runtime_hooks(HMODULE selfDll) {
     if (!verify_smzz_binary(mainExe)) {
         return;
     }
+    g_mainExe = mainExe;
 
     char exePathA[MAX_PATH] = {};
     const DWORD exeLen = GetModuleFileNameA(mainExe, exePathA, static_cast<DWORD>(std::size(exePathA)));
@@ -548,7 +837,7 @@ void install_runtime_hooks(HMODULE selfDll) {
         g_iniPathW.append(L"smzz_runtime.ini");
     }
 
-    // Main executable hooks (No-CD, Virtual Registry, Big5 UTF-16, D3D11 Presenter)
+    // Main executable hooks (No-CD, Virtual Registry, Big5 UTF-16, D3D11 Presenter, Headless Guard)
     patch_module_iat(mainExe, "KERNEL32.dll", "GetDriveTypeA", reinterpret_cast<void*>(Hook_GetDriveTypeA),
                      reinterpret_cast<void**>(&g_origGetDriveTypeA));
     patch_module_iat(mainExe, "KERNEL32.dll", "GetVolumeInformationA", reinterpret_cast<void*>(Hook_GetVolumeInformationA),
@@ -574,6 +863,10 @@ void install_runtime_hooks(HMODULE selfDll) {
                      reinterpret_cast<void**>(&g_origAdjustWindowRect));
     patch_module_iat(mainExe, "USER32.dll", "CreateWindowExA", reinterpret_cast<void*>(Hook_CreateWindowExA),
                      reinterpret_cast<void**>(&g_origCreateWindowExA));
+    patch_module_iat(mainExe, "USER32.dll", "ShowWindow", reinterpret_cast<void*>(Hook_ShowWindow),
+                     reinterpret_cast<void**>(&g_origShowWindow));
+    patch_module_iat(mainExe, "USER32.dll", "SetFocus", reinterpret_cast<void*>(Hook_SetFocus),
+                     reinterpret_cast<void**>(&g_origSetFocus));
     patch_module_iat(mainExe, "USER32.dll", "MessageBoxA", reinterpret_cast<void*>(Hook_MessageBoxA),
                      reinterpret_cast<void**>(&g_origMessageBoxA));
     patch_module_iat(mainExe, "USER32.dll", "GetClientRect", reinterpret_cast<void*>(Hook_GetClientRect),
@@ -581,6 +874,30 @@ void install_runtime_hooks(HMODULE selfDll) {
 
     patch_module_iat(mainExe, "GDI32.dll", "StretchDIBits", reinterpret_cast<void*>(Hook_StretchDIBits),
                      reinterpret_cast<void**>(&g_origStretchDIBits));
+
+    // Route RAD Bink FMVs (320x200) directly into D3D11Presenter (4:3 PAR 1:1.2, zero GDI flicker).
+    patch_module_iat(mainExe, "binkw32.dll", "_BinkBufferOpen@16", reinterpret_cast<void*>(Hook_BinkBufferOpen),
+                     reinterpret_cast<void**>(&g_origBinkBufferOpen));
+    patch_module_iat(mainExe, "binkw32.dll", "_BinkBufferClose@4", reinterpret_cast<void*>(Hook_BinkBufferClose),
+                     reinterpret_cast<void**>(&g_origBinkBufferClose));
+    patch_module_iat(mainExe, "binkw32.dll", "_BinkBufferLock@4", reinterpret_cast<void*>(Hook_BinkBufferLock),
+                     reinterpret_cast<void**>(&g_origBinkBufferLock));
+    patch_module_iat(mainExe, "binkw32.dll", "_BinkBufferUnlock@4", reinterpret_cast<void*>(Hook_BinkBufferUnlock),
+                     reinterpret_cast<void**>(&g_origBinkBufferUnlock));
+    patch_module_iat(mainExe, "binkw32.dll", "_BinkBufferBlit@12", reinterpret_cast<void*>(Hook_BinkBufferBlit),
+                     reinterpret_cast<void**>(&g_origBinkBufferBlit));
+    patch_module_iat(mainExe, "binkw32.dll", "_BinkBufferSetOffset@12", reinterpret_cast<void*>(Hook_BinkBufferSetOffset),
+                     reinterpret_cast<void**>(&g_origBinkBufferSetOffset));
+    patch_module_iat(mainExe, "binkw32.dll", "_BinkBufferCheckWinPos@12", reinterpret_cast<void*>(Hook_BinkBufferCheckWinPos),
+                     reinterpret_cast<void**>(&g_origBinkBufferCheckWinPos));
+    patch_module_iat(mainExe, "binkw32.dll", "_BinkSetSoundSystem@8", reinterpret_cast<void*>(Hook_BinkSetSoundSystem),
+                     reinterpret_cast<void**>(&g_origBinkSetSoundSystem));
+
+    // Silent audio playback hooks (active only when --headless / headless=1 is requested).
+    patch_module_iat(mainExe, "mss32.dll", "_AIL_start_stream@4", reinterpret_cast<void*>(Hook_AilStartStream),
+                     reinterpret_cast<void**>(&g_origAilStartStream));
+    patch_module_iat(mainExe, "mss32.dll", "_AIL_start_sample@4", reinterpret_cast<void*>(Hook_AilStartSample),
+                     reinterpret_cast<void**>(&g_origAilStartSample));
 }
 
 void shutdown_runtime_hooks() {

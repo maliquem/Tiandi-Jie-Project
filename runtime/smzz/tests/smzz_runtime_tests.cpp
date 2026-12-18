@@ -3,6 +3,7 @@
 #include "iat_hook.h"
 #include "pixel_math.h"
 #include "png_writer.h"
+#include "widescreen_patch.h"
 
 #include <chrono>
 #include <cmath>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -190,6 +192,28 @@ void test_big5_registry_nocd_and_config() {
 
     SetEnvironmentVariableW(L"QA_DUMP_DIR", nullptr);
     SetEnvironmentVariableW(L"SMZZ_QA_DUMP_DIR", nullptr);
+    SetEnvironmentVariableW(L"SMZZ_WIDESCREEN", nullptr);
+    SetEnvironmentVariableW(L"SMZZ_HEADLESS", nullptr);
+
+    // Fase 2B widescreen + headless INI / CLI / env parsing
+    const auto wsOffIni = smzz::parse_config_text("[video]\nwidescreen=0\nheadless=1\n");
+    EXPECT(!wsOffIni.widescreen && wsOffIni.headless, "INI widescreen=0 and headless=1 parsed");
+
+    const auto cliNoWs = smzz::load_runtime_config(L"", L"Sm_win2.exe --no-widescreen --headless");
+    EXPECT(!cliNoWs.widescreen && cliNoWs.headless, "CLI --no-widescreen --headless parsed");
+
+    const auto cliWsEq0 = smzz::load_runtime_config(L"", L"Sm_win2.exe --widescreen=0");
+    EXPECT(!cliWsEq0.widescreen, "CLI --widescreen=0 parsed");
+
+    const auto cliWsEq1 = smzz::load_runtime_config(L"", L"Sm_win2.exe --no-widescreen --widescreen=1");
+    EXPECT(cliWsEq1.widescreen, "CLI --widescreen=1 overrides --no-widescreen");
+
+    SetEnvironmentVariableW(L"SMZZ_WIDESCREEN", L"0");
+    SetEnvironmentVariableW(L"SMZZ_HEADLESS", L"1");
+    const auto envWs = smzz::load_runtime_config(L"", L"Sm_win2.exe");
+    EXPECT(!envWs.widescreen && envWs.headless, "SMZZ_WIDESCREEN=0 and SMZZ_HEADLESS=1 honored");
+    SetEnvironmentVariableW(L"SMZZ_WIDESCREEN", nullptr);
+    SetEnvironmentVariableW(L"SMZZ_HEADLESS", nullptr);
 
     std::printf("[PASS] test_big5_registry_nocd_and_config\n");
 }
@@ -435,6 +459,579 @@ void test_windowed_presenter_qa_dump_and_shutdown() {
     std::printf("[PASS] test_windowed_presenter_qa_dump_and_shutdown\n");
 }
 
+uint16_t pack_rgb565(uint8_t r5, uint8_t g6, uint8_t b5) {
+    return static_cast<uint16_t>(((r5 & 0x1Fu) << 11) | ((g6 & 0x3Fu) << 5) | (b5 & 0x1Fu));
+}
+
+void test_widescreen_patch_table_and_disk_verification() {
+    size_t count = 0;
+    const smzz::PatchSite* sites = smzz::smzz_win2_patch_sites(&count);
+    EXPECT(sites != nullptr && count == 41u, "Patch table contains all 41 verified Sm_win2.exe sites");
+
+    std::set<uint32_t> seenRvas;
+    for (size_t i = 0; i < count; ++i) {
+        EXPECT(sites[i].size > 0 && sites[i].size <= 8, "Patch site size within 1..8");
+        EXPECT(seenRvas.insert(sites[i].rva).second, "Patch site RVA unique");
+        EXPECT(std::memcmp(sites[i].original, sites[i].patched, sites[i].size) != 0,
+               "Patch site patched bytes differ from original");
+    }
+
+    // Locate work/smzz/game/Sm_win2.exe relative to cwd or parent repo root
+    std::filesystem::path exePath = "work\\smzz\\game\\Sm_win2.exe";
+    if (!std::filesystem::exists(exePath)) {
+        exePath = "..\\..\\work\\smzz\\game\\Sm_win2.exe";
+    }
+    EXPECT(std::filesystem::exists(exePath), "work/smzz/game/Sm_win2.exe found on disk");
+    if (!std::filesystem::exists(exePath)) {
+        return;
+    }
+
+    std::ifstream ifs(exePath, std::ios::binary | std::ios::ate);
+    const std::streamsize fileSize = ifs.tellg();
+    ifs.seekg(0, std::ios::beg);
+    std::vector<uint8_t> exeBytes(static_cast<size_t>(fileSize));
+    ifs.read(reinterpret_cast<char*>(exeBytes.data()), fileSize);
+    EXPECT(ifs.good() && exeBytes.size() > 0x40000u, "Read Sm_win2.exe into memory");
+
+    std::string reason;
+    EXPECT(smzz::verify_smzz_win2_patches(exeBytes.data(), exeBytes.size(), true, &reason),
+           reason.empty() ? "All 41 patch sites match work/smzz/game/Sm_win2.exe byte-for-byte" : reason.c_str());
+
+    // Transactional mismatch rejection: flip 1 byte at first site (0x002FBF) and last site (0x037C02)
+    std::vector<uint8_t> mutatedFirst = exeBytes;
+    mutatedFirst[0x002FBFu] ^= 0xFFu;
+    EXPECT(!smzz::verify_smzz_win2_patches(mutatedFirst.data(), mutatedFirst.size(), true, &reason),
+           "Mutated first patch site rejected transactionally");
+    EXPECT(!reason.empty(), "Mismatch populates diagnostic reason");
+
+    std::vector<uint8_t> mutatedLast = exeBytes;
+    mutatedLast[0x037C02u] ^= 0x01u;
+    EXPECT(!smzz::verify_smzz_win2_patches(mutatedLast.data(), mutatedLast.size(), true, &reason),
+           "Mutated last patch site rejected transactionally");
+
+    // Truncated / non-PE rejection
+    const uint8_t garbage[64] = {};
+    EXPECT(!smzz::verify_smzz_win2_patches(garbage, sizeof(garbage), true, &reason),
+           "Non-PE buffer rejected");
+
+    std::printf("[PASS] test_widescreen_patch_table_and_disk_verification (%zu sites verified against Sm_win2.exe)\n",
+                count);
+}
+
+void test_camera_clamp_wide_and_narrow_maps() {
+    // Wide maps (>= 428 px)
+    EXPECT(smzz::clamp_camera_x(-50, 600, 428) == 0, "wide map negative camX clamped to 0");
+    EXPECT(smzz::clamp_camera_x(0, 600, 428) == 0, "wide map camX=0 preserved");
+    EXPECT(smzz::clamp_camera_x(100, 600, 428) == 100, "wide map mid camX preserved");
+    EXPECT(smzz::clamp_camera_x(172, 600, 428) == 172, "wide map exact max camX preserved");
+    EXPECT(smzz::clamp_camera_x(500, 600, 428) == 172, "wide map overflow clamped to 600-428=172");
+    EXPECT(smzz::clamp_camera_x(900, 900, 428) == 472, "900 px map overflow clamped to 472");
+
+    // Narrow maps (< 428 px, real measured map widths from work/smzz/game/)
+    EXPECT(smzz::clamp_camera_x(0, 300, 320) == -10, "300 px map (Map06-1) centered in 320 px at camX=-10");
+    const int cam390 = smzz::clamp_camera_x(0, 390, 428);
+    EXPECT(cam390 == -19, "390 px map (map00-3/map04-1) centered in 428 px at camX=-19");
+    EXPECT(smzz::clamp_camera_x(999, 390, 428) == -19, "390 px map positive scroll stays centered at -19");
+    EXPECT(smzz::clamp_camera_x(-999, 390, 428) == -19, "390 px map negative scroll stays centered at -19");
+    EXPECT((cam390 + 10) / 30 == 0, "390 px centered camX keeps GetCamTileX == 0");
+
+    const int cam420 = smzz::clamp_camera_x(50, 420, 428);
+    EXPECT(cam420 == -4, "420 px map (map00-1) centered in 428 px at camX=-4");
+    EXPECT((cam420 + 10) / 30 == 0, "420 px centered camX keeps GetCamTileX == 0");
+
+    // Degenerate zero bounds
+    EXPECT(smzz::clamp_camera_x(10, 0, 428) == 0, "zero mapPixelW returns 0");
+    EXPECT(smzz::clamp_camera_x(10, 600, 0) == 0, "zero visW returns 0");
+
+    std::printf("[PASS] test_camera_clamp_wide_and_narrow_maps\n");
+}
+
+void test_widescreen_428_vs_43_crop_and_4k_render() {
+    // Synthesize a 428x200 (stride = 856 B) bottom-up RGB555 CDib16 buffer:
+    //   [0..319]   = warm gold (R=28, G=22, B=4)  -> fixed 4:3 art region
+    //   [320..427] = bright green (R=2, G=31, B=4) -> widescreen right extension
+    constexpr int W_FULL = smzz::kWidescreenWidth;
+    constexpr int W_43 = smzz::kOriginalWidth;
+    constexpr int H = smzz::kWidescreenHeight;
+    constexpr int STRIDE = W_FULL * 2; // 856 bytes
+
+    std::vector<uint8_t> dib(static_cast<size_t>(STRIDE) * H, 0u);
+    const uint16_t pxGold = pack_rgb555(28, 22, 4);
+    const uint16_t pxGreen = pack_rgb555(2, 31, 4);
+    for (int y = 0; y < H; ++y) {
+        uint8_t* row = dib.data() + static_cast<size_t>(y) * STRIDE;
+        for (int x = 0; x < W_FULL; ++x) {
+            const uint16_t c = (x < W_43) ? pxGold : pxGreen;
+            std::memcpy(row + x * 2, &c, 2);
+        }
+    }
+
+    // Extract full 428x200 (stride=856) vs 4:3 cropped 320x200 (stride=856)
+    std::vector<uint8_t> rgba428(static_cast<size_t>(W_FULL) * H * 4u, 0u);
+    std::vector<uint8_t> rgba320(static_cast<size_t>(W_43) * H * 4u, 0u);
+    smzz::rgb555_to_rgba8(dib.data(), STRIDE, W_FULL, H, false, rgba428.data());
+    smzz::rgb555_to_rgba8(dib.data(), STRIDE, W_43, H, false, rgba320.data());
+
+    auto check_resolution = [&](int outW, int outH, int barW, const char* label) {
+        smzz::RuntimeConfig cfg;
+        cfg.windowWidth = outW;
+        cfg.windowHeight = outH;
+        smzz::D3D11Presenter presenter;
+        EXPECT(presenter.init_offscreen(outW, outH, cfg), label);
+        if (!presenter.last_error().empty()) return;
+
+        auto px_at = [outW](const std::vector<uint8_t>& buf, int x, int y) -> const uint8_t* {
+            return buf.data() + (static_cast<size_t>(y) * static_cast<size_t>(outW) + static_cast<size_t>(x)) * 4u;
+        };
+
+        // 1. Widescreen 428x200 fills edge-to-edge: left is gold, right is green
+        std::vector<uint8_t> outWs;
+        EXPECT(presenter.render_offscreen(rgba428.data(), W_FULL, H, smzz::CrtMode::Off, outWs), label);
+        const uint8_t* wsLeft = px_at(outWs, 16, outH / 2);
+        const uint8_t* wsRight = px_at(outWs, outW - 17, outH / 2);
+        EXPECT(wsLeft[0] > 200 && wsLeft[1] > 150 && wsLeft[2] < 60, "428x200 left edge renders gold");
+        EXPECT(wsRight[0] < 40 && wsRight[1] > 220 && wsRight[2] < 60, "428x200 right edge renders green extension");
+
+        // 2. Cropped 320x200 renders centered 4:3 with pure black pillarbox and zero green bleed
+        std::vector<uint8_t> out43;
+        EXPECT(presenter.render_offscreen(rgba320.data(), W_43, H, smzz::CrtMode::Off, out43), label);
+        bool barsBlack = true;
+        for (int y : {0, outH / 2, outH - 1}) {
+            for (int x = 0; x < barW; ++x) {
+                const uint8_t* p = px_at(out43, x, y);
+                if (p[0] != 0 || p[1] != 0 || p[2] != 0) barsBlack = false;
+            }
+            for (int x = outW - barW; x < outW; ++x) {
+                const uint8_t* p = px_at(out43, x, y);
+                if (p[0] != 0 || p[1] != 0 || p[2] != 0) barsBlack = false;
+            }
+        }
+        EXPECT(barsBlack, "320x200 cropped 4:3 pillarbox strictly pure black");
+
+        const uint8_t* activeLeft = px_at(out43, barW + 16, outH / 2);
+        const uint8_t* activeRight = px_at(out43, outW - barW - 17, outH / 2);
+        EXPECT(activeLeft[0] > 200 && activeLeft[1] > 150 && activeLeft[2] < 60, "4:3 active left is gold");
+        EXPECT(activeRight[0] > 200 && activeRight[1] > 150 && activeRight[2] < 60,
+               "4:3 active right is gold (zero bleed from 320..427 columns)");
+    };
+
+    check_resolution(1920, 1080, 240, "1080p 428x200 vs 320x200");
+    check_resolution(3840, 2160, 480, "4K 428x200 vs 320x200");
+    std::printf("[PASS] test_widescreen_428_vs_43_crop_and_4k_render\n");
+}
+
+void test_dynamic_mouse_unprojection_mode_transitions() {
+    // 1080p transitions: 4:3 (320x200 -> 640x400) <-> 16:9 (428x200 -> 856x400)
+    const auto vp43_1080 = smzz::compute_viewport(320, 200, 1920, 1080, 1.2f);
+    const auto vpWs_1080 = smzz::compute_viewport(428, 200, 1920, 1080, 1.2f);
+
+    const auto p43Orig = smzz::remap_mouse_to_engine(240, 0, vp43_1080, 640, 400);
+    const auto p43Mid = smzz::remap_mouse_to_engine(960, 540, vp43_1080, 640, 400);
+    const auto p43End = smzz::remap_mouse_to_engine(1679, 1079, vp43_1080, 640, 400);
+    EXPECT(p43Orig.x == 0 && p43Orig.y == 0, "1080p 4:3 origin -> (0,0)");
+    EXPECT(p43Mid.x == 320 && p43Mid.y == 200, "1080p 4:3 center -> (320,200)");
+    EXPECT(p43End.x == 639 && p43End.y == 399, "1080p 4:3 bottom-right -> (639,399)");
+
+    const auto pWsOrig = smzz::remap_mouse_to_engine(0, 0, vpWs_1080, 856, 400);
+    const auto pWsMid = smzz::remap_mouse_to_engine(960, 540, vpWs_1080, 856, 400);
+    const auto pWsEnd = smzz::remap_mouse_to_engine(1919, 1079, vpWs_1080, 856, 400);
+    EXPECT(pWsOrig.x == 0 && pWsOrig.y == 0, "1080p 16:9 origin -> (0,0)");
+    EXPECT(pWsMid.x == 428 && pWsMid.y == 200, "1080p 16:9 center -> (428,200)");
+    EXPECT(pWsEnd.x == 855 && pWsEnd.y == 399, "1080p 16:9 bottom-right -> (855,399)");
+
+    // 4K transitions: 4:3 (320x200 -> 640x400) <-> 16:9 (428x200 -> 856x400)
+    const auto vp43_4k = smzz::compute_viewport(320, 200, 3840, 2160, 1.2f);
+    const auto vpWs_4k = smzz::compute_viewport(428, 200, 3840, 2160, 1.2f);
+
+    const auto p4k43 = smzz::remap_mouse_to_engine(1920, 1080, vp43_4k, 640, 400);
+    const auto p4kWs = smzz::remap_mouse_to_engine(1920, 1080, vpWs_4k, 856, 400);
+    const auto p4kWsEnd = smzz::remap_mouse_to_engine(3839, 2159, vpWs_4k, 856, 400);
+    EXPECT(p4k43.x == 320 && p4k43.y == 200, "4K 4:3 center -> (320,200)");
+    EXPECT(p4kWs.x == 428 && p4kWs.y == 200, "4K 16:9 center -> (428,200)");
+    EXPECT(p4kWsEnd.x == 855 && p4kWsEnd.y == 399, "4K 16:9 bottom-right -> (855,399)");
+
+    std::printf("[PASS] test_dynamic_mouse_unprojection_mode_transitions\n");
+}
+
+void test_bink_pixel_conversion_and_43_render() {
+    constexpr int W = 320, H = 200;
+    std::vector<uint8_t> rgba(W * H * 4u, 0u);
+
+    // 1. RGB555 (BINKSURFACE555 = 2)
+    std::vector<uint16_t> buf555(W * H, pack_rgb555(31, 0, 16));
+    EXPECT(smzz::bink_buffer_to_rgba8(
+               reinterpret_cast<const uint8_t*>(buf555.data()), W * 2, W, H,
+               smzz::BinkPixelFormat::Rgb555, rgba.data()),
+           "bink RGB555 conversion ok");
+    EXPECT(rgba[0] == 255 && rgba[1] == 0 && rgba[2] == 132 && rgba[3] == 255, "bink RGB555 pixel exact");
+
+    // 2. RGB565 (BINKSURFACE565 = 3)
+    std::vector<uint16_t> buf565(W * H, pack_rgb565(0, 63, 31));
+    EXPECT(smzz::bink_buffer_to_rgba8(
+               reinterpret_cast<const uint8_t*>(buf565.data()), W * 2, W, H,
+               smzz::BinkPixelFormat::Rgb565, rgba.data()),
+           "bink RGB565 conversion ok");
+    EXPECT(rgba[0] == 0 && rgba[1] == 255 && rgba[2] == 255 && rgba[3] == 255, "bink RGB565 pixel exact");
+
+    // 3. BGRX32 (BINKSURFACE32 = 0)
+    std::vector<uint8_t> buf32(W * H * 4u, 0u);
+    for (int i = 0; i < W * H; ++i) {
+        buf32[static_cast<size_t>(i) * 4u + 0] = 40u;  // B
+        buf32[static_cast<size_t>(i) * 4u + 1] = 120u; // G
+        buf32[static_cast<size_t>(i) * 4u + 2] = 220u; // R
+        buf32[static_cast<size_t>(i) * 4u + 3] = 0u;   // X
+    }
+    EXPECT(smzz::bink_buffer_to_rgba8(
+               buf32.data(), W * 4, W, H,
+               smzz::BinkPixelFormat::Bgrx32, rgba.data()),
+           "bink BGRX32 conversion ok");
+    EXPECT(rgba[0] == 220 && rgba[1] == 120 && rgba[2] == 40 && rgba[3] == 255, "bink BGRX32 pixel exact");
+
+    // 4. Render 320x200 Bink frame through D3D11Presenter at 1920x1080 (4:3 pillarbox + PNG dump check)
+    smzz::RuntimeConfig cfg;
+    cfg.windowWidth = 1920;
+    cfg.windowHeight = 1080;
+    smzz::D3D11Presenter presenter;
+    EXPECT(presenter.init_offscreen(1920, 1080, cfg), "bink D3D11 offscreen init");
+    std::vector<uint8_t> out1080;
+    EXPECT(presenter.render_offscreen(rgba.data(), W, H, smzz::CrtMode::Off, out1080), "bink 320x200 render_offscreen");
+
+    auto px_at = [&](int x, int y) -> const uint8_t* {
+        return out1080.data() + (static_cast<size_t>(y) * 1920u + static_cast<size_t>(x)) * 4u;
+    };
+    const uint8_t* pBarL = px_at(100, 540);
+    const uint8_t* pCenter = px_at(960, 540);
+    const uint8_t* pBarR = px_at(1800, 540);
+    EXPECT(pBarL[0] == 0 && pBarL[1] == 0 && pBarL[2] == 0, "bink 1080p left pillarbox pure black");
+    EXPECT(pBarR[0] == 0 && pBarR[1] == 0 && pBarR[2] == 0, "bink 1080p right pillarbox pure black");
+    EXPECT(pCenter[0] > 200 && pCenter[1] > 100 && pCenter[2] > 30, "bink 1080p center matches decoded BGRX32 frame");
+
+    const std::filesystem::path binkPng = std::filesystem::temp_directory_path() / "smzz_bink_43_test.png";
+    EXPECT(smzz::write_rgba8_png(binkPng.string(), 1920, 1080, out1080.data()), "bink 4:3 PNG dump written");
+    std::ifstream ifs(binkPng, std::ios::binary);
+    uint8_t hdr[24] = {};
+    ifs.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+    EXPECT(ifs.good() && read_be32(hdr + 16) == 1920u && read_be32(hdr + 20) == 1080u, "bink PNG header 1920x1080 valid");
+    ifs.close();
+    std::error_code ec;
+    std::filesystem::remove(binkPng, ec);
+
+    std::printf("[PASS] test_bink_pixel_conversion_and_43_render\n");
+}
+
+struct SyntheticDrawObserver {
+    int32_t observedLayerCamX = 0x7FFFFFFF;
+    int32_t observedMapCamX = 0x7FFFFFFF;
+    const void* observedTask = nullptr;
+    int callCount = 0;
+};
+
+struct SyntheticLayerMgrObject {
+    void** vtable = nullptr;
+    uint8_t pad[0x5C] = {};
+    SyntheticDrawObserver* observer = nullptr;
+};
+
+struct SyntheticDrawTask {
+    uint32_t zOrder = 0;
+    int32_t layerIdx = 0;
+};
+
+using SyntheticDrawFn = void(__fastcall*)(void* self, void* edxUnused, const void* drawTask);
+SyntheticDrawFn g_testOrigDraw = nullptr;
+int g_testPreDrawVisW = smzz::kWidescreenWidth;
+HMODULE g_testPreDrawExe = nullptr;
+
+void __fastcall Synthetic_Orig_Draw(void* self, void* /*edxUnused*/, const void* drawTask) {
+    auto* obj = static_cast<SyntheticLayerMgrObject*>(self);
+    auto* raw = reinterpret_cast<uint8_t*>(self);
+    const uint32_t layersPtr = *reinterpret_cast<const uint32_t*>(raw + 0x18);
+    auto* layers = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(layersPtr));
+    const int32_t idx = drawTask ? static_cast<const SyntheticDrawTask*>(drawTask)->layerIdx : 1;
+    auto* layer = layers + static_cast<size_t>(idx) * 0x250u;
+    const uint32_t mapPtr = *reinterpret_cast<const uint32_t*>(layer + 0x2C);
+    auto* mapObj = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(mapPtr));
+    obj->observer->observedLayerCamX = *reinterpret_cast<const int32_t*>(layer + 0x0C);
+    obj->observer->observedMapCamX = *reinterpret_cast<const int32_t*>(mapObj + 0x14);
+    obj->observer->observedTask = drawTask;
+    ++obj->observer->callCount;
+}
+
+void __fastcall Synthetic_Hook_Draw(void* self, void* edxUnused, const void* drawTask) {
+    smzz::clamp_layer_manager_camera(self, g_testPreDrawVisW, drawTask, g_testPreDrawExe);
+    if (g_testOrigDraw) {
+        g_testOrigDraw(self, edxUnused, drawTask);
+    }
+}
+
+void test_vtable_hook_sites_and_pre_draw_clamping() {
+    // 1. Verify all 5 .rdata vtable[1] Draw slots against work/smzz/game/Sm_win2.exe on disk.
+    size_t vCount = 0;
+    const smzz::VtableHookSite* vSites = smzz::smzz_win2_vtable_hook_sites(&vCount);
+    EXPECT(vSites != nullptr && vCount == 5u, "Vtable hook table contains 5 verified Draw slots");
+
+    std::filesystem::path exePath = "work\\smzz\\game\\Sm_win2.exe";
+    if (!std::filesystem::exists(exePath)) {
+        exePath = "..\\..\\work\\smzz\\game\\Sm_win2.exe";
+    }
+    EXPECT(std::filesystem::exists(exePath), "Sm_win2.exe present for vtable verification");
+    if (std::filesystem::exists(exePath)) {
+        std::ifstream ifs(exePath, std::ios::binary | std::ios::ate);
+        const std::streamsize fileSize = ifs.tellg();
+        ifs.seekg(0, std::ios::beg);
+        std::vector<uint8_t> exeBytes(static_cast<size_t>(fileSize));
+        ifs.read(reinterpret_cast<char*>(exeBytes.data()), fileSize);
+
+        std::string reason;
+        EXPECT(smzz::verify_smzz_win2_vtable_hooks(exeBytes.data(), exeBytes.size(), true, &reason),
+               reason.empty() ? "All 5 vtable[1] Draw slots match Sm_win2.exe byte-for-byte" : reason.c_str());
+
+        // Mutate CLayerManager::Draw vtable slot (0x0005B3D0) and verify rejection
+        std::vector<uint8_t> mutated = exeBytes;
+        mutated[0x0005B3D0u] ^= 0x01u;
+        EXPECT(!smzz::verify_smzz_win2_vtable_hooks(mutated.data(), mutated.size(), true, &reason),
+               "Mutated CLayerManager::Draw vtable slot rejected");
+    }
+
+    // 2. Live x86 vtable patch + pre-draw camera clamp test (proves clamping happens BEFORE Draw runs).
+    void* fakeVtable[4] = {
+        nullptr,
+        reinterpret_cast<void*>(Synthetic_Orig_Draw),
+        nullptr,
+        nullptr,
+    };
+
+    // Wrong expectedOrig must be rejected without modifying the slot
+    EXPECT(!smzz::patch_vtable_slot(&fakeVtable[1], reinterpret_cast<void*>(0x12345678u),
+                                    reinterpret_cast<void*>(Synthetic_Hook_Draw), nullptr),
+           "patch_vtable_slot rejects mismatched expectedOrig");
+    EXPECT(fakeVtable[1] == reinterpret_cast<void*>(Synthetic_Orig_Draw), "Rejected vtable slot left unchanged");
+
+    void* savedOrig = nullptr;
+    EXPECT(smzz::patch_vtable_slot(&fakeVtable[1], reinterpret_cast<void*>(Synthetic_Orig_Draw),
+                                   reinterpret_cast<void*>(Synthetic_Hook_Draw), &savedOrig),
+           "patch_vtable_slot installs pre-draw hook cleanly");
+    g_testOrigDraw = reinterpret_cast<SyntheticDrawFn>(savedOrig);
+
+    // Build synthetic CLayerManager with 3 layers (L0 dummy, L1 narrow 390px map, L2 narrow 300px Map06-1)
+    std::vector<uint8_t> layers(3u * 0x250u, 0u);
+    std::vector<uint8_t> map390(0x40u, 0u);
+    std::vector<uint8_t> hdr390(0x20u, 0u);
+    std::vector<uint8_t> map300(0x40u, 0u);
+    std::vector<uint8_t> hdr300(0x20u, 0u);
+
+    const int16_t cols13 = 13; // 13 * 30 = 390 px (map00-3 / map04-1)
+    const int16_t cols10 = 10; // 10 * 30 = 300 px (Map06-1.MPL)
+    std::memcpy(hdr390.data() + 7, &cols13, sizeof(cols13));
+    std::memcpy(hdr300.data() + 7, &cols10, sizeof(cols10));
+
+    const uint32_t hdr390Addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hdr390.data()));
+    const uint32_t hdr300Addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hdr300.data()));
+    std::memcpy(map390.data() + 0x04, &hdr390Addr, sizeof(uint32_t));
+    std::memcpy(map300.data() + 0x04, &hdr300Addr, sizeof(uint32_t));
+    // wrapMode (+0x10) = 0 (DrawFlat)
+
+    // L0: id=0, kind=1 (control)
+    *reinterpret_cast<uint16_t*>(layers.data() + 0x08) = 1u;
+
+    // L1: id=1, kind=0, hidden=0, flagIdx=-1 (unconditional), camX=0 (uncentered, simulating post-tick reset)
+    uint8_t* l1 = layers.data() + 0x250u;
+    *reinterpret_cast<uint16_t*>(l1 + 0x00) = 1u;
+    *reinterpret_cast<uint16_t*>(l1 + 0x08) = 0u;
+    *reinterpret_cast<int16_t*>(l1 + 0x1C) = -1;
+    *reinterpret_cast<uint16_t*>(l1 + 0x44) = 0u;
+    *reinterpret_cast<int32_t*>(l1 + 0x0C) = 0;
+    const uint32_t map390Addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(map390.data()));
+    std::memcpy(l1 + 0x2C, &map390Addr, sizeof(uint32_t));
+    *reinterpret_cast<int32_t*>(map390.data() + 0x14) = 0;
+
+    // L2: id=2, kind=0, hidden=0, flagIdx=-1 (unconditional), Map06-1 (300 px)
+    uint8_t* l2 = layers.data() + 2u * 0x250u;
+    *reinterpret_cast<uint16_t*>(l2 + 0x00) = 2u;
+    *reinterpret_cast<uint16_t*>(l2 + 0x08) = 0u;
+    *reinterpret_cast<int16_t*>(l2 + 0x1C) = -1;
+    *reinterpret_cast<uint16_t*>(l2 + 0x44) = 0u;
+    *reinterpret_cast<int32_t*>(l2 + 0x0C) = 0;
+    const uint32_t map300Addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(map300.data()));
+    std::memcpy(l2 + 0x2C, &map300Addr, sizeof(uint32_t));
+    *reinterpret_cast<int32_t*>(map300.data() + 0x14) = 0;
+
+    SyntheticDrawObserver obs{};
+    SyntheticLayerMgrObject mgr{};
+    mgr.vtable = fakeVtable;
+    mgr.observer = &obs;
+    auto* mgrRaw = reinterpret_cast<uint8_t*>(&mgr);
+    *(mgrRaw + 0x10) = 1u;                                                        // visible
+    *reinterpret_cast<int32_t*>(mgrRaw + 0x14) = 3;                               // layerCount
+    *reinterpret_cast<uint32_t*>(mgrRaw + 0x18) =
+        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(layers.data()));        // layersPtr
+    *reinterpret_cast<int32_t*>(mgrRaw + 0x38) = 1;                               // active ScrollTo layer index
+    *reinterpret_cast<int32_t*>(mgrRaw + 0x40) = 0;                               // active ScrollTo targetCamX
+
+    // Invoke vtable[1] just like Sm_win2.exe @ 0x0044D513 for drawTask->layerIdx == 1
+    const SyntheticDrawTask taskL1{0x00989680u, 1};
+    g_testPreDrawVisW = smzz::kWidescreenWidth;
+    g_testPreDrawExe = nullptr;
+    auto fn = reinterpret_cast<SyntheticDrawFn>(mgr.vtable[1]);
+    fn(&mgr, nullptr, &taskL1);
+
+    EXPECT(obs.callCount == 1 && obs.observedTask == &taskL1, "Pre-draw vtable hook forwarded Draw call");
+    EXPECT(obs.observedLayerCamX == -19 && obs.observedMapCamX == -19,
+           "390 px map centered at camX=-19 in BOTH layer+0x0C and map+0x14 BEFORE Draw rendered Frame 0");
+    EXPECT(*reinterpret_cast<const int32_t*>(mgrRaw + 0x40) == -19,
+           "Active ScrollTo targetCamX (+0x40) clamped to -19 so UpdateScroll completes without stalling");
+
+    // Verify drawTask->layerIdx == 2 clamps L2 (300 px) directly even while L1 is also visible
+    const SyntheticDrawTask taskL2{0x0098967Fu, 2};
+    *reinterpret_cast<int32_t*>(l2 + 0x0C) = 25;
+    *reinterpret_cast<int32_t*>(map300.data() + 0x14) = 25;
+    fn(&mgr, nullptr, &taskL2);
+    EXPECT(obs.observedLayerCamX == -64 && obs.observedMapCamX == -64,
+           "drawTask->layerIdx==2 clamped L2 (300 px) to -64 in 428 mode even while L1 is visible");
+
+    // Verify conditional visibility flag (layer+0x1C) via fake Sm_win2.exe memory layout (g_App + ProcTable)
+    std::vector<uint8_t> fakeExe(0x0018F400u, 0u);
+    std::vector<uint8_t> fakeApp(0x2A0u, 0u);
+    std::vector<uint8_t> fakeGameState(0x40u, 0u);
+    std::vector<uint8_t> fakeFlagsObj(0x80u, 0u);
+    const uint32_t fakeFlagsAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(fakeFlagsObj.data()));
+    const uint32_t fakeGameStateAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(fakeGameState.data()));
+    const uint32_t fakeAppAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(fakeApp.data()));
+    std::memcpy(fakeGameState.data() + 0x18, &fakeFlagsAddr, sizeof(uint32_t));
+    std::memcpy(fakeApp.data() + 0x288, &fakeGameStateAddr, sizeof(uint32_t));
+    std::memcpy(fakeExe.data() + 0x0018F38Cu, &fakeAppAddr, sizeof(uint32_t));
+
+    // Populate ProcTable (RVA 0x0018B490) with unused sentinel + slot 0 pointing at a CLayerManager proxy
+    for (int i = 0; i < 128; ++i) {
+        *reinterpret_cast<int32_t*>(fakeExe.data() + 0x0018B490u + static_cast<size_t>(i) * 12u) = 0x7FFFFFFF;
+    }
+    std::vector<uint8_t> fakeLayerMgr(0x60u, 0u);
+    *reinterpret_cast<uint32_t*>(fakeLayerMgr.data() + 0x00) = 0x0045B3CCu; // kVtblCLayerManager
+    *(fakeLayerMgr.data() + 0x10) = 1u;
+    *reinterpret_cast<int32_t*>(fakeLayerMgr.data() + 0x14) = 3;
+    *reinterpret_cast<uint32_t*>(fakeLayerMgr.data() + 0x18) =
+        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(layers.data()));
+    *reinterpret_cast<int32_t*>(fakeExe.data() + 0x0018B490u + 0) = 1; // order != unused
+    *reinterpret_cast<uint32_t*>(fakeExe.data() + 0x0018B490u + 8) =
+        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(fakeLayerMgr.data()));
+    HMODULE fakeExeMod = reinterpret_cast<HMODULE>(fakeExe.data());
+
+    // Gate L1 (390 px, id=1) on flag #1 == 0 -> L1 is conditionally hidden, so L2 (300 px) drives Fixed43_320
+    *reinterpret_cast<int16_t*>(l1 + 0x1C) = 1;
+    *reinterpret_cast<int32_t*>(fakeFlagsObj.data() + 0x1C + 1 * 4) = 0;
+    *reinterpret_cast<int32_t*>(l1 + 0x0C) = 77;
+    *reinterpret_cast<int32_t*>(map390.data() + 0x14) = 77;
+    int detectedW = 0;
+    EXPECT(smzz::detect_active_scene_mode(fakeExeMod, &detectedW) == smzz::ActiveSceneMode::Fixed43_320 &&
+               detectedW == 300,
+           "L1 gated by flag[1]==0 is skipped; L2 (300 px) selects Fixed43_320");
+    smzz::clamp_layer_manager_camera(&mgr, smzz::kWidescreenWidth, &taskL1, fakeExeMod);
+    EXPECT(*reinterpret_cast<const int32_t*>(l1 + 0x0C) == 77,
+           "Conditionally hidden L1 (flag[1]==0) left untouched by pre-draw clamp");
+
+    // Turn flag #1 ON -> L1 (390 px) becomes visible, selecting Widescreen428 and clamping L1 to -19
+    *reinterpret_cast<int32_t*>(fakeFlagsObj.data() + 0x1C + 1 * 4) = 1;
+    EXPECT(smzz::detect_active_scene_mode(fakeExeMod, &detectedW) == smzz::ActiveSceneMode::Widescreen428 &&
+               detectedW == 390,
+           "L1 with flag[1]==1 is visible and selects Widescreen428 (390 px)");
+    smzz::clamp_layer_manager_camera(&mgr, smzz::kWidescreenWidth, &taskL1, fakeExeMod);
+    EXPECT(*reinterpret_cast<const int32_t*>(l1 + 0x0C) == -19 &&
+               *reinterpret_cast<const int32_t*>(map390.data() + 0x14) == -19,
+           "Conditionally visible L1 (flag[1]==1) clamped pre-draw to -19");
+    *reinterpret_cast<int16_t*>(l1 + 0x1C) = -1;
+
+    // Hide L1 so L2 (Map06-1.MPL 300 px) becomes sole visible primary map -> Fixed43_320 centers at -10
+    *reinterpret_cast<uint16_t*>(l1 + 0x44) = 1u;
+    *reinterpret_cast<int32_t*>(l2 + 0x0C) = 0;
+    *reinterpret_cast<int32_t*>(map300.data() + 0x14) = 0;
+    smzz::clamp_layer_manager_camera(&mgr, smzz::kOriginalWidth);
+    const int32_t map300LayerCamX = *reinterpret_cast<const int32_t*>(l2 + 0x0C);
+    const int32_t map300ObjCamX = *reinterpret_cast<const int32_t*>(map300.data() + 0x14);
+    EXPECT(map300LayerCamX == -10 && map300ObjCamX == -10,
+           "Map06-1 (300 px) centered at camX=-10 in Fixed43_320 when L1 is hidden");
+    EXPECT((map300LayerCamX + 10) / 30 == 0,
+           "Map06-1 camX=-10 preserves GetCamTileX == 0 (safe for CMtraSys::MoveLeft)");
+
+    // Also test Stage00 fallback: hide L1, make L2 id=2 (420 px map00-1) visible -> fallback clamps L2 to -4
+    *reinterpret_cast<uint16_t*>(l2 + 0x00) = 2u;
+    const int16_t cols14 = 14;
+    std::memcpy(hdr300.data() + 7, &cols14, sizeof(cols14));
+    *reinterpret_cast<int32_t*>(l2 + 0x0C) = 20;
+    *reinterpret_cast<int32_t*>(map300.data() + 0x14) = 20;
+    smzz::clamp_layer_manager_camera(&mgr, smzz::kWidescreenWidth);
+    EXPECT(*reinterpret_cast<const int32_t*>(l2 + 0x0C) == -4 &&
+           *reinterpret_cast<const int32_t*>(map300.data() + 0x14) == -4,
+           "Visible secondary cutscene layer (id=2, 420 px) clamped pre-draw to -4 when id=1 is hidden");
+
+    // Restore fake vtable slot cleanly
+    EXPECT(smzz::patch_vtable_slot(&fakeVtable[1], reinterpret_cast<void*>(Synthetic_Hook_Draw), savedOrig, nullptr),
+           "patch_vtable_slot restored original slot");
+
+    std::printf("[PASS] test_vtable_hook_sites_and_pre_draw_clamping\n");
+}
+
+void test_fixed43_vs_widescreen_ui_layout_non_clipping() {
+    // 1. CMessageBox: dialog box (width=280) + right portrait (width=96)
+    std::vector<uint8_t> msgBox(0x380u, 0u);
+    *reinterpret_cast<int32_t*>(msgBox.data() + 0x2D4) = 280; // dialog width
+    *reinterpret_cast<int32_t*>(msgBox.data() + 0x30C) = 96;  // portrait width
+    *reinterpret_cast<int32_t*>(msgBox.data() + 0x324) = 1;   // right-side portrait
+
+    // Widescreen428: centered in 428 + 30 guard band; right portrait flush with 428 + 30 = 458
+    smzz::sync_message_box_layout(msgBox.data(), smzz::kWidescreenWidth);
+    int32_t dlgX = *reinterpret_cast<const int32_t*>(msgBox.data() + 0x304);
+    int32_t portX = *reinterpret_cast<const int32_t*>(msgBox.data() + 0x340);
+    EXPECT(dlgX == 104, "CMessageBox dialog X in 428 mode = (428-280)/2 + 30 = 104");
+    EXPECT(portX == 362, "CMessageBox right portrait X in 428 mode = 458 - 96 = 362");
+    EXPECT((dlgX - 30) + 280 <= smzz::kWidescreenWidth && (portX - 30) + 96 == smzz::kWidescreenWidth,
+           "CMessageBox fits cleanly inside 428 px canvas");
+
+    // Fixed43_320 (e.g. CFightTheater battle level-up or Map06-1.MPL): zero clipping at x >= 320!
+    smzz::sync_message_box_layout(msgBox.data(), smzz::kOriginalWidth);
+    dlgX = *reinterpret_cast<const int32_t*>(msgBox.data() + 0x304);
+    portX = *reinterpret_cast<const int32_t*>(msgBox.data() + 0x340);
+    EXPECT(dlgX == 50, "CMessageBox dialog X in 320 mode = (320-280)/2 + 30 = 50");
+    EXPECT(portX == 254, "CMessageBox right portrait X in 320 mode = 350 - 96 = 254");
+    EXPECT((dlgX - 30) >= 0 && (dlgX - 30) + 280 <= smzz::kOriginalWidth,
+           "CMessageBox dialog strictly inside [0..320] in Fixed43_320");
+    EXPECT((portX - 30) >= 0 && (portX - 30) + 96 <= smzz::kOriginalWidth,
+           "CMessageBox right portrait strictly inside [0..320] in Fixed43_320");
+
+    // Left portrait (side == 0) remains anchored at guard band x = 30
+    *reinterpret_cast<int32_t*>(msgBox.data() + 0x324) = 0;
+    *reinterpret_cast<int32_t*>(msgBox.data() + 0x340) = 30;
+    smzz::sync_message_box_layout(msgBox.data(), smzz::kWidescreenWidth);
+    EXPECT(*reinterpret_cast<const int32_t*>(msgBox.data() + 0x340) == 30,
+           "CMessageBox left portrait stays anchored at 30");
+
+    // 2. CMlevPro (level-up box invoked from CFightTheater while active==1)
+    std::vector<uint8_t> mlevPro(0xC0u, 0u);
+    *reinterpret_cast<int32_t*>(mlevPro.data() + 0x9C) = 240;
+    smzz::sync_levelup_box_layout(mlevPro.data(), smzz::kWidescreenWidth);
+    EXPECT(*reinterpret_cast<const int32_t*>(mlevPro.data() + 0x8C) == 124,
+           "CMlevPro X in 428 mode = (428-240)/2 + 30 = 124");
+    smzz::sync_levelup_box_layout(mlevPro.data(), smzz::kOriginalWidth);
+    const int32_t lvlX320 = *reinterpret_cast<const int32_t*>(mlevPro.data() + 0x8C);
+    EXPECT(lvlX320 == 70 && (lvlX320 - 30) + 240 <= smzz::kOriginalWidth,
+           "CMlevPro X in Fixed43_320 = 70 (zero clipping during CFightTheater battle level-up)");
+
+    // 3. CMisBri (mission briefing) & CMapView (minimap)
+    std::vector<uint8_t> misBri(0x60u, 0u);
+    *reinterpret_cast<int32_t*>(misBri.data() + 0x44) = 260;
+    smzz::sync_mission_briefing_layout(misBri.data(), smzz::kOriginalWidth);
+    EXPECT(*reinterpret_cast<const int32_t*>(misBri.data() + 0x34) == 60, "CMisBri X in 320 mode = 60");
+    smzz::sync_mission_briefing_layout(misBri.data(), smzz::kWidescreenWidth);
+    EXPECT(*reinterpret_cast<const int32_t*>(misBri.data() + 0x34) == 114, "CMisBri X in 428 mode = 114");
+
+    std::vector<uint8_t> mapView(0x80u, 0u);
+    smzz::sync_map_view_layout(mapView.data(), smzz::kOriginalWidth);
+    EXPECT(*reinterpret_cast<const int32_t*>(mapView.data() + 0x68) == 108, "CMapView minimap X in 320 mode = 108");
+    smzz::sync_map_view_layout(mapView.data(), smzz::kWidescreenWidth);
+    EXPECT(*reinterpret_cast<const int32_t*>(mapView.data() + 0x68) == 162, "CMapView minimap X in 428 mode = 162");
+
+    std::printf("[PASS] test_fixed43_vs_widescreen_ui_layout_non_clipping\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -451,6 +1048,13 @@ int main(int argc, char** argv) {
     test_d3d11_offscreen_render(previewPng);
     test_iat_hook_and_unicode_title();
     test_windowed_presenter_qa_dump_and_shutdown();
+    test_widescreen_patch_table_and_disk_verification();
+    test_camera_clamp_wide_and_narrow_maps();
+    test_widescreen_428_vs_43_crop_and_4k_render();
+    test_dynamic_mouse_unprojection_mode_transitions();
+    test_bink_pixel_conversion_and_43_render();
+    test_vtable_hook_sites_and_pre_draw_clamping();
+    test_fixed43_vs_widescreen_ui_layout_non_clipping();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "TOTAL FAILURES: %d\n", g_failures);

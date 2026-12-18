@@ -1,61 +1,76 @@
 # Mapa x86 Widescreen Real `428×200` — `Sm_win2.exe` (`smzz`, 1999)
-Blueprint de disassembly para a **Fase 2B** (expansao real de viewport `320×200` -> `428×200` PAR `1:1.2` = `16:9` nativo sem esticar).
-Estado atual: medido sobre `work/smzz/game/Sm_win2.exe` (`446,464 B`, PE32 `0x014C`, MSVC 6.0, EP `0x00451FD0`).
-Proximo passo (Fase 2B): aplicar patch em `CApp`/`CCanvas`/`CDib16` e validar cenas de mapa (`CMap`/`CLayerManager`) vs telas fixas 4:3 (`CBinkPlayer`/`CTitleSystem`/`CCampProcessor`) (secao 5).
+Implementacao e mapa de disassembly verificado byte-a-byte da **Fase 2B** (widescreen real 16:9 `428×200` PAR `1:1.2` -> `1920×1080` / `3840×2160` sem esticar, com centralizacao 4:3 limpa em telas fixas e FMVs Bink).
+Estado atual: **Fase 2B concluida** em `runtime/smzz/src/widescreen_patch.{h,cpp}` + `hooks.cpp`, validada contra `work/smzz/game/Sm_win2.exe` (`446,464 B`, PE32 `0x014C`, MSVC 6.0, `ImageBase = 0x00400000`, EP `0x00451FD0`).
+Proximo passo: Fase 3 de `smzz` — parsers/repackers de texto (`tools/smzz/`), fonte/word-wrap ingles e localizacao `ZH -> EN` via `gametrans`.
 
-## 1. Descoberta-chave da engine (`CCanvas` + `CMap` ja sao dinamicos)
-- `CCanvas::Init` (`0x00405230`) calcula a largura alocada automaticamente a partir de `visW` (`[ecx+0x10]`) com margem de guarda de 1 tile (`30 px` = `0x1E` esq/dir, `24 px` = `0x18` topo/base):
-  - Formula medida (`0x00405256..0x004052C6`): `tileCols = ceil(visW / 30)`, `allocW = (tileCols + 2) * 30`, `tileRows = ceil(visH / 24)`, `allocH = (tileRows + 2) * 24`.
-  - Original `320×200`: `tileCols = 11`, `allocW = 390`, `tileRows = 9`, `allocH = 264`, area visivel `[30..349, 24..223]` (`0x1E..0x15D`, `0x18..0xDF`).
-  - Alvo Fase 2B `428×200` (`0x1AC × 0xC8`): `tileCols = 15`, `allocW = 510`, `tileRows = 9`, `allocH = 264`, area visivel `[30..457, 24..223]` (`0x1E..0x1C9`, `0x18..0xDF`).
-- `CMap::DrawFlat` (`0x0042DF70`, especificamente `0x0042E035..0x0042E06E`) e `CLayerManager::Draw` (`0x004212F4..0x00421328`) **ja leem `CCanvas->visWidth` (`[ecx+0x10]`) e `CCanvas->bufWidth` (`[ecx+0x08]`) dinamicamente** para calcular `numVisibleCols = (visWidth - subtileOffX) / 30 + 1`.
-- Isso permite widescreen 16:9 real nos mapas taticos (`CStageSystem`) e RPG (`CRpgSystem`) sem esticar pixel art.
+## 1. Arquitetura medida da engine (`CCanvas` + `CMap` dinamicos)
+- `CCanvas::Init` (`0x00405230`) calcula a largura alocada automaticamente a partir de `visWidth` (`[ecx+0x10]`) com guard band de 1 tile (`30 px = 0x1E` esq/dir, `24 px = 0x18` topo/base):
+  - Original `320×200`: `tileCols = 11`, `allocW = 390`, `allocH = 264`, area visivel `[30..349, 24..223]`.
+  - Fase 2B `428×200` (`0x1AC × 0xC8`): `tileCols = 15`, `allocW = 510`, `allocH = 264`, area visivel `[30..457, 24..223]`.
+- `CMap::DrawFlat` (`0x0042DF70`), `CMap::DrawWrap` (`0x0042E210`), `CLayerManager::Draw` (`0x004212F4`) e `CSaf::DrawTile` (`0x0043D171`, `0x0043D1BF`) ja leem `[CCanvas+0x10]` (`visWidth`) dinamicamente.
+- `Sm_win2.exe` e 100% dirigido por teclado (`GetKeyState` / `GetAsyncKeyState` / `WM_KEYDOWN`, zero imports de mouse); mesmo assim `Hook_WndProc` e `Hook_GetClientRect` atualizam `g_activeEngineClientW` dinamicamente (`640×400` em 4:3 <-> `856×400` em 16:9).
+- Ordem de boot verificada (`WinMain` `0x00450335..0x004503F4`): `AdjustWindowRect` -> `CreateWindowExA` -> `ShowWindow` -> `CApp::CApp` -> `CApp::Init` (`0x00402FBF`). O patcher roda em `Hook_CreateWindowExA` (fora do Loader Lock e antes de `CApp::Init`), verificando 100% dos **41 sitios `.text`** e **5 slots de vtable `.rdata`** antes de qualquer escrita com `VirtualProtect` + `FlushInstructionCache`.
 
-## 2. Layouts de structs medidos (`Sm_win2.exe`)
-| Classe | Tamanho | Instancia global / dono | Offsets criticos |
-| :--- | ---: | :--- | :--- |
-| `CApp` | `0x28C` | `[0x0058F38C]` | `+0x04 HWND`, `+0x26C bWindowed`, `+0x270 audioMode`, `+0x274 bReady`, `+0x275 bShowFps`, `+0x276 bRegOk`, `+0x278 CFileArchive*`, `+0x27C CFont*`, `+0x280 CCanvas*`, `+0x284 CDib16*`, `+0x288 CGameSystem*` |
-| `CCanvas` | `0x5DC` | `CApp+0x280` | `+0x00 bTilePadded`, `+0x04 numBuffers (2)`, `+0x08 bufWidth (390->510)`, `+0x0C bufHeight (264)`, `+0x10 visWidth (320->428)`, `+0x14 visHeight (200)`, `+0x18 rowBytes`, `+0x1C frameBytes`, `+0x20 pAllocBase`, `+0x24 curBufIdx`, `+0x28 pFrontBuf`, `+0x2C bUseBackBuf`, `+0x2D bVisible`, `+0x2E bFade`, `+0x30..0x38 fadeRGB`, `+0x3C sinTable[360]` |
-| `CDib16` | `0x14` | `CApp+0x284` | `+0x00 LPBITMAPINFOHEADER`, `+0x04 void* pBits (bottom-up RGB555)`, `+0x08 width (320->428)`, `+0x0C height (200)`, `+0x10 pitch4Aligned (640->856)` |
-| `CMap` | — | `CLayerManager+0x2C` | `+0x04 mapHdr* (+7=colsW, +9=rowsH)`, `+0x10 wrapMode`, `+0x14 camX`, `+0x18 camY`, `+0x1C wrapX`, `+0x20 wrapY` |
-| `CMapView` (minimapa) | — | popup de mapa | `+0x30 dstX`, `+0x34 dstY`, `+0x38 pBuf`, `+0x3C scrollX`, `+0x40 scrollY`, `+0x44 mapW (clamp 0xA2=162)`, `+0x48 mapH (clamp 0x6F=111)`, `+0x68 boxW`, `+0x6C boxH` |
-| `CFightTheater` | — | batalha animada | `+0x1B8..0x1C8` sprite/dim esq, `+0x1EC leftX (0x1E)`, `+0x1F0 leftY (0xE0-h)`, `+0x1F4..0x204` sprite/dim dir, `+0x228 rightX (0x15E-w)`, `+0x22C rightY (0x18)` |
-| `CBinkPlayer` | — | cutscene Bink | `+0x08 prevFlag`, `+0x0C savedCanvasVis`, `+0x18 HBINK` (`[0x0058F394]`), `+0x1C HBINKBUFFER` (`[0x0058F398]`, nativo `320×200`) |
-| `CMessage` | `>=0x10C` | dialogo `.MSG` | `+0x00 pRaw`, `+0x04 pTable`, `+0x08 count`, `+0x0C curIdx`, `+0x1C pEntries`, `+0x20 pStrings` |
-| `CCampProcessor` | — | tela de acampamento | `+0x10 state (0..9)`, `+0x14 bBusy`, `+0x1D bSubMode`, `+0x48 CSaf* bg`, `+0x4C CCampMenu*` |
+## 2. Deteccao de cena ativa (`0x0058B490`) e mapas estreitos (`< 428 px`)
+- Tabela global de processadores em VA `0x0058B490` (`128` slots, stride `0x0C`: `{int32 order, int32 flags, uint32 procPtr}`; ativo quando `order != 0x7FFFFFFF && procPtr != 0`).
+- Handles Bink globais em `[0x0058F394]` (`HBINK`) e `[0x0058F398]` (`HBINKBUFFER`): qualquer um != 0 -> `Fixed43_320`.
 
-## 3. Pontos exatos de patch em `Sm_win2.exe` (`320 -> 428`)
-Constantes: `320 = 0x140 -> 428 = 0x1AC`, `319 = 0x13F -> 427 = 0x1AB`, `349 = 0x15D (30+319) -> 457 = 0x1C9 (30+427)`, `350 = 0x15E (30+320) -> 458 = 0x1CA (30+428)`. Guard band horizontal (`0x1E = 30`) e altura (`0xC8 = 200`, `0xDF = 223`, `0xE0 = 224`) permanecem inalterados.
-
-| Classe / Funcao | VA (`Sm_win2.exe`) | Instrucao atual | Papel | Acao Fase 2B |
-| :--- | :--- | :--- | :--- | :--- |
-| `CApp::Init` | `0x00402FBF` | `push 140h` | `CCanvas::Init(1, 2, 320, 200)` | `140h -> 1ACh` (`428`) |
-| `CApp::Init` | `0x0040300A` | `push 140h` | `DirectDrawInit(hwnd, 320, 200, 16)` (modo fullscreen) | `140h -> 1ACh` (se aplicavel) |
-| `CApp::OnPaint` | `0x004033DE` | `push 140h` | `CDib16::Create(320, 200)` | `140h -> 1ACh` (`428`) |
-| `CApp::OnPaint` | `0x00403425` | `push 15Dh` | `CDib16::BlitFromCanvas` `srcRight = 30+319` | `15Dh -> 1C9h` (`457`) |
-| `CApp::OnPaint` | `0x00403466` | `mov [esp+18h], 13Fh` | `srcRect.right = 319` para `StretchDIBits` | `13Fh -> 1ABh` (`427`) |
-| `CApp::OnPresentDD` | `0x0040359E` / `0x004035B2` | `push 13Fh` / `push 140h` | Blit DirectDraw (`Swordman.exe` / fullscreen) | `13Fh -> 1ABh`, `140h -> 1ACh` |
-| `CCanvas::ApplyFade` | `0x0040542F` | `push 15Dh` | Fade fullscreen `[0x1E..0x15D, 0x18..0xDF]` | `15Dh -> 1C9h` (`457`) |
-| `CDib16::Create` | `0x00405BD0..0x00405C6B` | dinamico (`[esp+14h]`) | Aloca `pitch = ((w*2+3)&~3)` (`856 B` para `428`) | Nenhum patch necessario |
-| `CMap::DrawFlat` | `0x0042DF70..0x0042E080` | le `[CCanvas+0x10]` | Loop de tiles usa `visWidth` dinamicamente | Nenhum patch necessario |
-| `CLayerManager::Draw` | `0x004212F4..0x00421328` | le `[CCanvas+0x10]` | Clamping de objetos no mapa usa `visWidth` | Verificar clamp maximo da camera (`CStageSystem`/`CRpgSystem`) |
-| `WinMain` (windowed) | `0x004502FA` / `0x0045031C` | `sub eax, 140h` / `add ecx, 280h` | Janela `640×400` (`Sm_win2`); `ddraw.dll` ja substitui em `CreateWindowExA` | Nao requer patch no `.exe` |
-
-## 4. Cenas fixas 4:3 e centralizacao UI (`offset X = +54 px`)
-Ao expandir o canvas para `428×200`, artes/cenas fixas `320×200` precisam de deslocamento horizontal `+54 px` (`(428 - 320) / 2`) ou sinalizacao de modo `320×200` ao presenter D3D11 (que centraliza automaticamente em `1440×1080` / `2880×2160` sem esticar).
-
-| Modulo | VAs medidos (`140h` / `13Fh` / `15Dh` / `15Eh`) | Comportamento medido | Estrategia Fase 2B |
+| Vtable VA | Classe | Regra de deteccao medida | Modo |
 | :--- | :--- | :--- | :--- |
-| `CCampProcessor` (`Ccamppro.cpp`) | `0x00404545` (`push 15Dh` fade) | Fundo `Camp/Image/*.saf` e `320×200` fixo | Centralizar `+54 px` ou alternar buffer ativo para `320×200` |
-| `CFightTheater` (`cfigthe.cpp`) | `0x00410485` (`mov ecx, 15Eh`), `0x0040AE6A`, `0x0040C1D3..0x0040C4A8`, `0x0040E7C7..0x004100CC`, `0x004119D7..0x004119E6` | Arena de combate animada usa fundos `320×200` e ancora atacante/defensor em `0x1E` e `0x15E-w` | Manter `320×200` centralizado (ou preencher laterais com fundo de batalha estendido) |
-| `CBinkPlayer` (`Cbinpla.cpp`) | `0x00403A5B..0x00403AB5` | `BinkBufferOpen` + `BinkBufferBlit` renderiza videos Bink `320×200` direto no HWND | Interceptar `BinkCopyToBuffer` na Fase 2B para rotear videos pelo presenter D3D11 4:3 centralizado |
-| `CTitleSystem` (`Ctitsys.cpp`) | `0x0044DA16`, `0x0044DB76`, `0x0044DCDA`, `0x0044E341`, `0x0044E3F0` | Telas de titulo/logo `320×200` (`Title.saf`) + fade `0x15D` | Centralizar em `320×200` (4:3 limpo) |
-| `CMessageBox` / `CMessage` | `0x0042FF30`, `0x00431247`, `0x00434A6B`, `0x00435A44`, `0x00437C02` | Centraliza caixa de texto usando `(320 - boxW)/2 + 30` | Atualizar `140h -> 1ACh` nos calculos de centralizacao HUD ou manter ancorado em `+54` |
-| `CMapView` (minimapa) | `0x0042ECD0..0x0042F130` (`0xA2=162`, `0x6F=111`) | Janela popup do minimapa (`162×111`) | Centralizar deslocando `[esi+0x30]` em `+54 px` |
-| `CMan*` / `CSaf` fades | `0x00414F98`, `0x00416960`, `0x0041B9B4..0x0041BE5B`, `0x00422643`, `0x00427CCF..0x00428288`, `0x0043D7FA`, `0x0043F7D0` | Centralizacao de popups/fades (`(320 - w)/2 + 30`, fade `0x15D`) | Revisar os 60 sitios catalogados pelo script `work/smzz/_diag/find_map_camera.py` |
+| `0x0045B258` | `CBinkPlayer` | Presente na tabela (ou `[0x0058F394]/[0x0058F398] != 0`) | `Fixed43_320` |
+| `0x0045B5C8` | `CTitleSystem` | Presente na tabela | `Fixed43_320` |
+| `0x0045B278` | `CCampProcessor` | Presente na tabela | `Fixed43_320` |
+| `0x0045B37C` | `CGoPro` (Game Over) | Presente na tabela | `Fixed43_320` |
+| `0x0045B51C` | `CShoPro` (Shop) | Presente na tabela | `Fixed43_320` |
+| `0x0045B50C` | `CSfMan` (Save/Load) | Presente na tabela | `Fixed43_320` |
+| `0x0045B598` | `CStaTit` (Stage Title) | `*(int32*)(proc + 0x0C)` em `1..3` | `Fixed43_320` |
+| `0x0045B2FC` | `CFightTheater` (Battle) | `*(uint8*)(proc + 0x08) == 1` (`0x0040FE93`; permanece registrado no stage inteiro) | `Fixed43_320` |
+| `0x0045B3CC` | `CLayerManager` | `*(uint8*)(proc + 0x10) != 0`; camada primaria visivel (`hidden[+0x44] != 1` e `flagIdx[+0x1C] == -1 || g_App->gameState->flags[flagIdx] != 0`, `kind[+0x08] == 0`, prefere `id[+0x00] == 1`, fallback para 1a camada de mapa visivel) em `layers = *(proc+0x18)` (stride `0x250`), `map = *(layer+0x2C)`, `colsW = *(int16*)(*(map+0x04)+7)` | `Widescreen428` se `mapPixelW > 320`, senao `Fixed43_320` |
 
-## 5. Checklist de execucao da Fase 2B
-1. Implementar patch dinamico em memoria dentro de `runtime/smzz/` (ativavel por `widescreen=1` em `smzz_runtime.ini`, com verificacao de bytes antes de gravar).
-2. Expandir `CApp::Init` (`0x00402FBF`), `CApp::OnPaint` (`0x004033DE`, `0x00403425`, `0x00403466`) e `CCanvas::ApplyFade` (`0x0040542F`) para `428×200` quando em cenas de mapa (`CStageSystem`/`CRpgSystem`), e reportar `320×200` em cenas fixas (`CTitleSystem`/`CCampProcessor`/`CFightTheater`/`CBinkPlayer`) para o presenter D3D11 aplicar 4:3 centralizado automaticamente.
-3. Mapear e ajustar o clamp de scroll maximo da camera do mapa (`mapPixelW - visWidth`) em `CStageSystem`/`CRpgSystem` para mapas menores que `428 px` (centralizacao limpa sem lixo fora do mapa).
-4. Validar com `--qa-dump` + `agy-vision` em mapa tatico, mapa RPG, batalha, acampamento e cutscene Bink.
+- Em modo `Fixed43_320`, telas fixas desenham no bloco esquerdo `[0..319, 0..199]` do `CDib16` (`428×200`, `stride = 856 B`); `Hook_StretchDIBits` extrai `320×200` com `stride = 856 B` e envia ao `D3D11Presenter`, que alterna automaticamente para `1440×1080 @(240,0)` / `2880×2160 @(480,0)` (4:3 pillarboxed limpo).
+- Inventario dos **94 mapas `.MPL`** em `work/smzz/game/`: `90/94 >= 450 px`; apenas 4 mapas sao `< 428 px` (todos camadas secundarias em `LAYER_*.DAT`):
+  - `Stage\Stage06\Map06-1.MPL` (`300×312`, `10×13`, `L2` em `LAYER_06.DAT` atras de `Map06.mpl` `1020×480`): embora `CMap::DrawFlat` (`0x0042E0CC..0x0042E1CB`) proteja indices negativos preenchendo preto, `CMtraSys::MoveLeft` (`0x004372B0..0x004372FB`) e `CSsCon::GetCamTileX` (`0x004451A0`) calculam `(camX+10)/30` (que daria `-1` com `camX=-64`, passando `x=-1` a `CanWalk`). Por isso, quando visivel como mapa ativo, `Map06-1.MPL` fica em `Fixed43_320` com `camX = -10` (`GetCamTileX == 0`).
+  - `Stage\Stage00\map00-3.MPL` (`390×264`), `Stage\Stage04\map04-1.MPL` (`390×336`), `Stage\Stage00\map00-1.MPL` (`420×336`): `clamp_camera_x` centraliza em `-((428 - mapPixelW)/2)` (`-19` e `-4`), mantendo `GetCamTileX = (camX+10)/30 == 0` e margens pretas limpas via `CMap::DrawFlat`.
+
+## 2B. Hooks pre-draw de vtable (`vtable[1]`, `.rdata`) — Zero lag de 1 quadro e zero corte em `Fixed43_320`
+Auditado no loop `CProcMgr` (`0x0044D4A0..0x0044D525`): primeiro roda `vtable[0]()` (`Update`) de todos os processadores (onde `CLayerManager::UpdateLayer` `0x0042110C` copia `layer+0x0C -> map+0x14`), depois o passe de desenho ordena `0x0058BAE0` e chama `vtable[1](const DrawTask*)` (`__thiscall`, `ret 4`), e so depois `CApp::OnPaint` chama `StretchDIBits`. Alem disso, auditoria exaustiva de callers provou que `CFightTheater` (`[proc+0x08] == 1` -> `Fixed43_320`) chama `CMlevPro::Start` (`0x0040E767 -> 0x00431A10`) mantendo `active == 1`, e `CMlevPro` chama `CMessageBox::Show` (`0x00431384`, `0x004313F4`).
+
+| Slot RVA (`.rdata`) | Alvo original VA | Hook `__fastcall` | Acao sincrona ANTES de desenhar |
+| :--- | :--- | :--- | :--- |
+| `0x0005B3D0` | `0x004214D0` | `CLayerManager::Draw` | Clampa a camada exata de `drawTask->layerIdx` (`[drawTask+0x04]`, verificando `hidden[+0x44]` e flag condicional `layer+0x1C`) em `layer+0x0C`, `map+0x14` e `ScrollTo` target (`layerMgr+0x40`) antes de `CMap::DrawFlat` e sprites (`0x004212E1`) — zero lag no Quadro 0 e sem stall em `UpdateScroll` (`0x00421FF0`) |
+| `0x0005B4B0` | `0x00435470` | `CMessageBox::Draw` | Recalcula dialogo X (`[+0x304] = (visW - [+0x2D4])/2 + 30`) e retrato direito X (`[+0x340] = (visW + 30) - [+0x30C]` quando `[+0x324] != 0`) para `visW = 320` em `Fixed43_320` ou `428` em `Widescreen428` |
+| `0x0005B490` | `0x00431890` | `CMlevPro::Draw` | Recalcula X do painel de level-up (`[+0x8C] = (visW - [+0x9C])/2 + 30`), eliminando corte em batalhas `CFightTheater` |
+| `0x0005B480` | `0x00430120` | `CMisBri::Draw` | Recalcula X do briefing (`[+0x34] = (visW - [+0x44])/2 + 30`) |
+| `0x0005B460` | `0x0042ECD0` | `CMapView::Draw` | Alterna X do minimapa (`[+0x68]`: `108` em `320` vs `162` em `428`) |
+
+## 3. Tabela completa dos 41 sitios de patch verificados (`Sm_win2.exe`)
+Todos em `.text` (`ImageBase = 0x00400000`, `RVA = VA - 0x00400000`, `fileOffset == RVA`), validados automaticamente contra `work/smzz/game/Sm_win2.exe` por `smzz_runtime_tests.exe`:
+
+| Grupo | RVA (`VA`) | Original -> Patched | Funcao / Papel |
+| :--- | :--- | :--- | :--- |
+| Core (8) | `0x002FBF` (`0x00402FBF`) | `68 40 01 00 00` -> `68 AC 01 00 00` | `CApp::Init` `CCanvas::Init` `320->428` |
+| Core | `0x00300A` (`0x0040300A`) | `68 40 01 00 00` -> `68 AC 01 00 00` | `CApp::Init` `DirectDrawInit` `320->428` |
+| Core | `0x0033DE` (`0x004033DE`) | `68 40 01 00 00` -> `68 AC 01 00 00` | `CApp::OnPaint` `CDib16::Create` `320->428` |
+| Core | `0x003425` (`0x00403425`) | `68 5D 01 00 00` -> `68 C9 01 00 00` | `CApp::OnPaint` `BlitFromCanvas` `349->457` |
+| Core | `0x003466` (`0x00403466`) | `C7 44 24 18 3F 01 00 00` -> `.. AB 01 00 00` | `CApp::OnPaint` `srcRect.right` `319->427` |
+| Core | `0x00359E` (`0x0040359E`) | `68 3F 01 00 00` -> `68 AB 01 00 00` | `CApp::OnPresentDD` `319->427` |
+| Core | `0x0035B2` (`0x004035B2`) | `68 40 01 00 00` -> `68 AC 01 00 00` | `CApp::OnPresentDD` `320->428` |
+| Core | `0x00542F` (`0x0040542F`) | `68 5D 01 00 00` -> `68 C9 01 00 00` | `CCanvas::ApplyFade` `349->457` |
+| Camera (16) | `0x007AB1`, `0x007BF1` | `83 F9 09` -> `83 F9 0D` | `CEvtPro` tile clamp `cmp ecx, 9->13` |
+| Camera | `0x007AB6`, `0x007BF6` | `B9 08 00 00 00` -> `B9 0C 00 00 00` | `CEvtPro` tile clamp `mov ecx, 8->12` |
+| Camera | `0x02AB76`, `0x02B196`, `0x045236` | `83 FE 0A` -> `83 FE 0E` | `CManMan`/`CManNav`/`CSsCon` screen edge `10->14` |
+| Camera | `0x02AB84`, `0x02B1A4`, `0x045244` | `83 FE 09` -> `83 FE 0D` | `CManMan`/`CManNav`/`CSsCon` screen edge `9->13` |
+| Camera | `0x037304`, `0x037397`, `0x0373B2`, `0x0373E7` | `04->06`, `09->0D`, `05->07`, `0A->0E` | `CMtraSys::MoveLeft/MoveRight` scroll & `mapCols-14` |
+| Camera | `0x0227EA`, `0x0229ED` | `8D 84 12 6F FF FF FF` -> `.. 39 FF FF FF` | `CMagThe` camera center `-145 -> -199` |
+| Map HUD (17) | `0x0076C2`, `0x0076CC`, `0x007720`, `0x007735` | `15Eh->1CAh`, `15Dh->1C9h` | `CEqPro` screen-shake edge & black fills |
+| Map HUD | `0x00AE6A`, `0x014F98`, `0x037C02` | `68 5D 01 00 00` -> `68 C9 01 00 00` | `CEvtPro`/`CFiPro`/`CMtraSys` map fades `349->457` |
+| Map HUD | `0x022643`, `0x02FF30`, `0x031247`, `0x035A44` | `B8 40 01 00 00` -> `B8 AC 01 00 00` | `CMagThe`/`CMisBri`/`CMlevPro`/`CMessageBox` center `320->428` |
+| Map HUD | `0x027CCF`, `0x027D10`, `0x028247`, `0x028288` | `140h->1ACh`, `13Fh->1ABh` | `CManInt` panel center |
+| Map HUD | `0x02E9F7` (`0x0042E9F7`) | `C7 41 68 6C 00 00 00` -> `.. A2 00 00 00` | `CMapView` minimap X `108 -> 162` (`+54 px`) |
+| Map HUD | `0x034A6B` (`0x00434A6B`) | `B8 5E 01 00 00` -> `B8 CA 01 00 00` | `CMessageBox` right portrait `350 -> 458` |
+
+## 4. Roteamento Bink FMV (`binkw32.dll` -> `D3D11Presenter`)
+- Imports stdcall interceptados na IAT de `Sm_win2.exe`: `_BinkBufferOpen@16`, `_BinkBufferClose@4`, `_BinkBufferLock@4`, `_BinkBufferUnlock@4`, `_BinkBufferBlit@12`, `_BinkBufferSetOffset@12`, `_BinkBufferCheckWinPos@12` e `_BinkSetSoundSystem@8` (mudo em `--headless`).
+- `VirtualBinkBuffer` expoe o layout exato lido por `CBinkPlayer` (`0x004038D7..0x0040391F`: `+0x00 Width`, `+0x04 Height`, `+0x10 SurfaceType = 3 [BINKSURFACE565]`, `+0x14 Buffer`, `+0x18 BufferPitch`).
+- `BinkCopyToBuffer` decodifica diretamente para o buffer em RAM e `Hook_BinkBufferBlit` mantem `g_binkMutex` durante lookup + conversao `bink_buffer_to_rgba8` em `thread_local submitRgba` (eliminando TOCTOU com `Hook_BinkBufferClose` e churn de heap por quadro), solta o mutex e envia `320×200` para `D3D11Presenter::submit_frame` em 4:3 PAR `1:1.2` sem flicker GDI nem risco de deadlock; `Hook_StretchDIBits` ignora repaints `WM_PAINT` enquanto houver buffer Bink virtual ativo.
+- Validacao real em smoke headless (`Sm_win2.exe --headless --qa-dump`): `Movie_00.mov` apresentou 37 quadros limpos (`aspect = 1.3333` exato, 0 janelas visiveis, 0 audio); suite `smzz_runtime_tests.exe` **`13/13` OK** (incluindo verificacao em disco dos 41 sitios `.text` + 5 slots `.rdata`, teste live de vtable pre-draw e testes de nao-corte `320` vs `428`).

@@ -29,6 +29,40 @@ void rgb555_to_rgba8(
     bool topDown,
     uint8_t* dstRgba8);
 
+// Converts 16-bit RGB565 (RRRRRGGGGGGBBBBB) pixels to top-down RGBA8.
+void rgb565_to_rgba8(
+    const uint8_t* src,
+    int srcStrideBytes,
+    int width,
+    int height,
+    bool topDown,
+    uint8_t* dstRgba8);
+
+// Converts 32-bit BGRX8 (B, G, R, X in memory) pixels to top-down RGBA8.
+void bgrx32_to_rgba8(
+    const uint8_t* src,
+    int srcStrideBytes,
+    int width,
+    int height,
+    bool topDown,
+    uint8_t* dstRgba8);
+
+// Bink 1999 surface formats verified from Sm_win2.exe (0x00403897..0x0040389D).
+enum class BinkPixelFormat : uint32_t {
+    Bgrx32 = 0,
+    Rgb555 = 2,
+    Rgb565 = 3,
+};
+
+// Converts a decoded Bink pixel buffer to top-down RGBA8 for D3D11Presenter.
+bool bink_buffer_to_rgba8(
+    const uint8_t* src,
+    int srcStrideBytes,
+    int width,
+    int height,
+    BinkPixelFormat format,
+    uint8_t* dstRgba8);
+
 // Computes a centered, non-stretched viewport inside (outW x outH) preserving
 // pixel aspect ratio (default 1 : 1.2 for 320x200 / 428x200 CRT geometry).
 ViewportRect compute_viewport(

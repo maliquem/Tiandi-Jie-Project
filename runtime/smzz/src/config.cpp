@@ -97,6 +97,37 @@ std::string read_env_utf8(const wchar_t* name) {
     return {};
 }
 
+int parse_tribool_flag_from_cmdline(const std::wstring& cmdLine, const std::wstring& flag, size_t* outLastPos = nullptr) {
+    // Returns -1 if absent, 0 if disabled, 1 if enabled (last occurrence wins).
+    int result = -1;
+    size_t searchFrom = 0;
+    while (searchFrom < cmdLine.size()) {
+        size_t pos = cmdLine.find(flag, searchFrom);
+        if (pos == std::wstring::npos) break;
+        const bool validLead = (pos == 0 || cmdLine[pos - 1] == L' ' || cmdLine[pos - 1] == L'\t');
+        const size_t after = pos + flag.size();
+        if (!validLead) {
+            searchFrom = after;
+            continue;
+        }
+        if (after == cmdLine.size() || cmdLine[after] == L' ' || cmdLine[after] == L'\t') {
+            result = 1;
+            if (outLastPos) *outLastPos = pos;
+        } else if (cmdLine[after] == L'=' && after + 1 < cmdLine.size()) {
+            const wchar_t c = cmdLine[after + 1];
+            if (c == L'0' || c == L'f' || c == L'F' || c == L'n' || c == L'N') {
+                result = 0;
+                if (outLastPos) *outLastPos = pos;
+            } else if (c == L'1' || c == L't' || c == L'T' || c == L'y' || c == L'Y') {
+                result = 1;
+                if (outLastPos) *outLastPos = pos;
+            }
+        }
+        searchFrom = after;
+    }
+    return result;
+}
+
 } // namespace
 
 RuntimeConfig parse_config_text(const std::string& iniText) {
@@ -130,6 +161,10 @@ RuntimeConfig parse_config_text(const std::string& iniText) {
             cfg.vsync = parse_int_clamped(val, 1, 0, 1) != 0;
         } else if (key == "target_present_hz") {
             cfg.targetPresentHz = parse_int_clamped(val, cfg.targetPresentHz, 25, 240);
+        } else if (key == "widescreen") {
+            cfg.widescreen = parse_int_clamped(val, 1, 0, 1) != 0;
+        } else if (key == "headless") {
+            cfg.headless = parse_int_clamped(val, 0, 0, 1) != 0;
         } else if (key == "crt_mode") {
             std::string lv = lower_ascii(val);
             if (lv == "off" || lv == "0") cfg.crtMode = CrtMode::Off;
@@ -173,6 +208,26 @@ RuntimeConfig load_runtime_config(const std::wstring& iniPath, const std::wstrin
     }
     if (std::string cliDump = parse_qa_dump_from_cmdline(cmdLine); !cliDump.empty()) {
         cfg.qaDumpDir = cliDump;
+    }
+
+    if (std::string wsEnv = read_env_utf8(L"SMZZ_WIDESCREEN"); !wsEnv.empty()) {
+        cfg.widescreen = parse_int_clamped(wsEnv, cfg.widescreen ? 1 : 0, 0, 1) != 0;
+    }
+    size_t wsPos = 0;
+    const int wsFlag = parse_tribool_flag_from_cmdline(cmdLine, L"--widescreen", &wsPos);
+    size_t noWsPos = 0;
+    const int noWsFlag = parse_tribool_flag_from_cmdline(cmdLine, L"--no-widescreen", &noWsPos);
+    if (wsFlag >= 0 && (noWsFlag < 0 || wsPos >= noWsPos)) {
+        cfg.widescreen = (wsFlag != 0);
+    } else if (noWsFlag >= 0) {
+        cfg.widescreen = false;
+    }
+
+    if (std::string hlEnv = read_env_utf8(L"SMZZ_HEADLESS"); !hlEnv.empty()) {
+        cfg.headless = parse_int_clamped(hlEnv, cfg.headless ? 1 : 0, 0, 1) != 0;
+    }
+    if (const int hlFlag = parse_tribool_flag_from_cmdline(cmdLine, L"--headless"); hlFlag >= 0) {
+        cfg.headless = (hlFlag != 0);
     }
     return cfg;
 }

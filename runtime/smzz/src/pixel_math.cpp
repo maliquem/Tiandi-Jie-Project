@@ -35,6 +35,80 @@ void rgb555_to_rgba8(
     }
 }
 
+void rgb565_to_rgba8(
+    const uint8_t* src,
+    int srcStrideBytes,
+    int width,
+    int height,
+    bool topDown,
+    uint8_t* dstRgba8) {
+    if (!src || !dstRgba8 || width <= 0 || height <= 0) return;
+    if (srcStrideBytes <= 0) {
+        srcStrideBytes = ((width * 2 + 3) & ~3);
+    }
+    for (int y = 0; y < height; ++y) {
+        const int srcRow = topDown ? y : (height - 1 - y);
+        const uint16_t* rowIn = reinterpret_cast<const uint16_t*>(src + static_cast<size_t>(srcRow) * srcStrideBytes);
+        uint8_t* rowOut = dstRgba8 + static_cast<size_t>(y) * static_cast<size_t>(width) * 4u;
+        for (int x = 0; x < width; ++x) {
+            const uint16_t px = rowIn[x];
+            const uint8_t r5 = static_cast<uint8_t>((px >> 11) & 0x1Fu);
+            const uint8_t g6 = static_cast<uint8_t>((px >> 5) & 0x3Fu);
+            const uint8_t b5 = static_cast<uint8_t>(px & 0x1Fu);
+            rowOut[x * 4 + 0] = static_cast<uint8_t>((r5 << 3) | (r5 >> 2));
+            rowOut[x * 4 + 1] = static_cast<uint8_t>((g6 << 2) | (g6 >> 4));
+            rowOut[x * 4 + 2] = static_cast<uint8_t>((b5 << 3) | (b5 >> 2));
+            rowOut[x * 4 + 3] = 255u;
+        }
+    }
+}
+
+void bgrx32_to_rgba8(
+    const uint8_t* src,
+    int srcStrideBytes,
+    int width,
+    int height,
+    bool topDown,
+    uint8_t* dstRgba8) {
+    if (!src || !dstRgba8 || width <= 0 || height <= 0) return;
+    if (srcStrideBytes <= 0) {
+        srcStrideBytes = width * 4;
+    }
+    for (int y = 0; y < height; ++y) {
+        const int srcRow = topDown ? y : (height - 1 - y);
+        const uint8_t* rowIn = src + static_cast<size_t>(srcRow) * srcStrideBytes;
+        uint8_t* rowOut = dstRgba8 + static_cast<size_t>(y) * static_cast<size_t>(width) * 4u;
+        for (int x = 0; x < width; ++x) {
+            rowOut[x * 4 + 0] = rowIn[x * 4 + 2];
+            rowOut[x * 4 + 1] = rowIn[x * 4 + 1];
+            rowOut[x * 4 + 2] = rowIn[x * 4 + 0];
+            rowOut[x * 4 + 3] = 255u;
+        }
+    }
+}
+
+bool bink_buffer_to_rgba8(
+    const uint8_t* src,
+    int srcStrideBytes,
+    int width,
+    int height,
+    BinkPixelFormat format,
+    uint8_t* dstRgba8) {
+    if (!src || !dstRgba8 || width <= 0 || height <= 0) return false;
+    switch (format) {
+        case BinkPixelFormat::Rgb555:
+            rgb555_to_rgba8(src, srcStrideBytes, width, height, true, dstRgba8);
+            return true;
+        case BinkPixelFormat::Rgb565:
+            rgb565_to_rgba8(src, srcStrideBytes, width, height, true, dstRgba8);
+            return true;
+        case BinkPixelFormat::Bgrx32:
+            bgrx32_to_rgba8(src, srcStrideBytes, width, height, true, dstRgba8);
+            return true;
+    }
+    return false;
+}
+
 ViewportRect compute_viewport(
     int srcW,
     int srcH,
