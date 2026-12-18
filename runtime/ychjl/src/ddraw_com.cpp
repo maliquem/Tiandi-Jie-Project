@@ -58,7 +58,7 @@ struct DeviceState {
         } else {
             rgb565_to_bgra8(pixels, pitchBytes, width, height, true, bgraScratch.data());
         }
-        callbacks.onPresentFrame(bgraScratch.data(), width, height);
+        callbacks.onPresentFrame(bgraScratch.data(), pixels, pitchBytes, width, height);
     }
 };
 

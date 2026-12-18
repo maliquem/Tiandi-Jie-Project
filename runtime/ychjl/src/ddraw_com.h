@@ -10,7 +10,12 @@
 
 namespace ychjl {
 
-using FrameSubmitCallback = std::function<void(const uint8_t* bgra8, int width, int height)>;
+using FrameSubmitCallback = std::function<void(
+    const uint8_t* bgra8,
+    const uint8_t* raw16,
+    int raw16PitchBytes,
+    int width,
+    int height)>;
 using CooperativeHwndCallback = std::function<void(HWND hwnd)>;
 
 struct DirectDrawCallbacks {

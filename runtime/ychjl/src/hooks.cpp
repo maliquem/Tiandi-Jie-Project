@@ -3,6 +3,7 @@
 #include "config.h"
 #include "d3d11_presenter.h"
 #include "fmv_subtitles.h"
+#include "hd_texture_pack.h"
 #include "iat_hook.h"
 #include "l10n_hook.h"
 #include "pixel_math.h"
@@ -199,10 +200,10 @@ void ensure_config_loaded() {
             RuntimeLogger::instance().set_log_path(logPath);
         }
         RuntimeLogger::instance().logf(
-            "Config loaded: %dx%d %s crt=%s lang=%s vwf=%d widescreen=%d fmv_subs=%d headless=%d qa_dump='%s' exit_after=%d",
+            "Config loaded: %dx%d %s crt=%s lang=%s vwf=%d widescreen=%d fmv_subs=%d hd_2d=%d headless=%d qa_dump='%s' exit_after=%d",
             g_cfg.windowWidth, g_cfg.windowHeight, pixel_format_name(g_cfg.pixelFormat),
             crt_mode_name(g_cfg.crtMode), g_cfg.language.c_str(), g_cfg.vwf ? 1 : 0,
-            g_cfg.widescreen ? 1 : 0, g_cfg.fmvSubtitles ? 1 : 0,
+            g_cfg.widescreen ? 1 : 0, g_cfg.fmvSubtitles ? 1 : 0, g_cfg.hd2d ? 1 : 0,
             g_cfg.headless ? 1 : 0, g_cfg.qaDumpDir.c_str(), g_cfg.qaExitAfterDumps);
     });
 }
@@ -227,6 +228,15 @@ void ensure_l10n_and_vwf_applied() {
                 RuntimeLogger::instance().logf("Widescreen 16:9 (%dx%d) patches applied cleanly", kWidescreenWidth, kWidescreenHeight);
             } else {
                 RuntimeLogger::instance().logf("Widescreen patches skipped: %s", wsReason.c_str());
+            }
+        }
+
+        if (g_cfg.hd2d && !g_gameRootA.empty()) {
+            std::string hdReason;
+            if (install_ychjl_hd2d_hooks(g_mainExe, g_gameRootA, &hdReason)) {
+                RuntimeLogger::instance().logf("Bucket-B 4x HD 2D hooks installed cleanly from %s\\hd\\bucket_b_manifest.json", g_gameRootA.c_str());
+            } else {
+                RuntimeLogger::instance().logf("Bucket-B 4x HD 2D hooks skipped: %s", hdReason.c_str());
             }
         }
 
@@ -482,9 +492,13 @@ HANDLE WINAPI Hook_CreateFileA(
         (dwCreationDisposition == CREATE_ALWAYS || dwCreationDisposition == CREATE_NEW || dwCreationDisposition == TRUNCATE_EXISTING);
     std::string rewritten;
     const LPCSTR effective = apply_nocd_and_l10n_path(lpFileName, isWrite, rewritten) ? rewritten.c_str() : lpFileName;
-    return g_origCreateFileA
-               ? g_origCreateFileA(effective, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile)
-               : INVALID_HANDLE_VALUE;
+    HANDLE h = g_origCreateFileA
+                   ? g_origCreateFileA(effective, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile)
+                   : INVALID_HANDLE_VALUE;
+    if (!isWrite && h != INVALID_HANDLE_VALUE && effective && g_cfg.hd2d) {
+        notify_ychjl_map_dat_opened(effective);
+    }
+    return h;
 }
 
 DWORD WINAPI Hook_GetFileAttributesA(LPCSTR lpFileName) {
@@ -900,6 +914,7 @@ void* WINAPI Hook_BinkOpen(const char* name, uint32_t flags) {
     const char* effective = apply_nocd_and_l10n_path(name, false, rewritten) ? rewritten.c_str() : name;
     void* hBink = g_origBinkOpen ? g_origBinkOpen(effective, flags) : nullptr;
     if (hBink) {
+        clear_active_hd_quads();
         RuntimeLogger::instance().logf("_BinkOpen@8 '%s' -> %p", effective ? effective : "", hBink);
         {
             std::lock_guard<std::mutex> blk(g_binkMutex);
@@ -1044,7 +1059,7 @@ DirectDrawCallbacks get_ddraw_callbacks() {
     cb.onCooperativeHwnd = [](HWND hwnd) {
         ensure_presenter_initialized(hwnd);
     };
-    cb.onPresentFrame = [](const uint8_t* bgra8, int width, int height) {
+    cb.onPresentFrame = [](const uint8_t* bgra8, const uint8_t* raw16, int raw16PitchBytes, int width, int height) {
         ensure_presenter_initialized(g_gameHwnd.load(std::memory_order_acquire));
         if (!g_presenterActive.load(std::memory_order_acquire) || !bgra8 || width <= 0 || height <= 0) {
             return;
@@ -1091,10 +1106,28 @@ DirectDrawCallbacks get_ddraw_callbacks() {
             }
         }
 
+        std::vector<HdQuadDraw> hdQuads;
+        if (binkActive) {
+            clear_active_hd_quads();
+        } else if (g_cfg.hd2d && raw16 && raw16PitchBytes >= submitW * 2) {
+            consume_active_hd_quads(raw16, raw16PitchBytes, submitW, submitH, g_cfg.pixelFormat, hdQuads);
+            static bool s_loggedFirstHd = false;
+            if (!s_loggedFirstHd && !hdQuads.empty()) {
+                s_loggedFirstHd = true;
+                const Hd2dStats st = get_hd2d_stats();
+                RuntimeLogger::instance().logf(
+                    "HD 2D compositor active: %u quads this frame (sf2_matched=%llu jpg_matched=%llu)",
+                    static_cast<unsigned>(hdQuads.size()),
+                    static_cast<unsigned long long>(st.sf2MatchedLoads),
+                    static_cast<unsigned long long>(st.jpgMatchedLoads));
+            }
+        }
+
         get_presenter().submit_frame_bgra8(
             submitPtr, submitW, submitH,
             subText.empty() ? nullptr : &subText,
-            subMask);
+            subMask,
+            hdQuads.empty() ? nullptr : &hdQuads);
     };
     return cb;
 }

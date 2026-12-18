@@ -34,6 +34,7 @@ struct RuntimeConfig {
     bool vwf = true;
     bool widescreen = true;
     bool fmvSubtitles = true;
+    bool hd2d = true;
 
     bool headless = false;
     std::string qaDumpDir;

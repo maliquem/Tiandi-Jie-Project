@@ -263,6 +263,25 @@ struct JsonCursor {
         return true;
     }
 
+    bool parse_uint32(uint32_t& out) {
+        skip_ws();
+        if (pos >= src.size()) return false;
+        const size_t start = pos;
+        while (pos < src.size() && std::isdigit(static_cast<unsigned char>(src[pos]))) {
+            ++pos;
+        }
+        if (pos == start) return false;
+        char* end = nullptr;
+        errno = 0;
+        const std::string token = src.substr(start, pos - start);
+        const unsigned long val = std::strtoul(token.c_str(), &end, 10);
+        if (errno == ERANGE || end == token.c_str() || *end != '\0') {
+            return false;
+        }
+        out = static_cast<uint32_t>(val);
+        return true;
+    }
+
     bool parse_bool(bool& out) {
         skip_ws();
         if (src.compare(pos, 4, "true") == 0) {

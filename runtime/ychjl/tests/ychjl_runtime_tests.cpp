@@ -2,6 +2,7 @@
 #include "d3d11_presenter.h"
 #include "ddraw_com.h"
 #include "fmv_subtitles.h"
+#include "hd_texture_pack.h"
 #include "iat_hook.h"
 #include "l10n_hook.h"
 #include "pixel_math.h"
@@ -232,7 +233,7 @@ void test_ddraw4_com_proxy() {
 
     ychjl::DirectDrawCallbacks cb;
     cb.pixelFormat = ychjl::SurfacePixelFormat::Rgb565;
-    cb.onPresentFrame = [&](const uint8_t* bgra8, int w, int h) {
+    cb.onPresentFrame = [&](const uint8_t* bgra8, const uint8_t* /*raw16*/, int /*raw16Pitch*/, int w, int h) {
         ++presentedCount;
         lastW = w;
         lastH = h;
@@ -583,7 +584,7 @@ void test_fmv_subtitles_and_overlay() {
         uint8_t wsPix639R = 0, wsPix640R = 0;
         ychjl::DirectDrawCallbacks wsCb;
         wsCb.pixelFormat = ychjl::SurfacePixelFormat::Rgb565;
-        wsCb.onPresentFrame = [&](const uint8_t* bgra8, int w, int h) {
+        wsCb.onPresentFrame = [&](const uint8_t* bgra8, const uint8_t* /*raw16*/, int /*raw16Pitch*/, int w, int h) {
             ++wsPresents;
             wsLastW = w;
             wsLastH = h;
@@ -651,6 +652,428 @@ void test_fmv_subtitles_and_overlay() {
     presenter.shutdown();
 }
 
+void test_hd2d_compositor_occlusion_and_tiling() {
+    // 1. Config parsing for hd_2d / --hd-2d
+    {
+        const auto cfgOff = ychjl::parse_config_text("[l10n]\nhd_2d=0\n");
+        CHECK(!cfgOff.hd2d);
+        const auto cfgOn = ychjl::parse_config_text("[l10n]\nhd_2d=1\n");
+        CHECK(cfgOn.hd2d);
+        const auto cfgCli = ychjl::load_runtime_config(L"nonexistent_ychjl_test.ini", L"RPG.exe --hd-2d=0");
+        CHECK(!cfgCli.hd2d);
+        const auto cfgCliOn = ychjl::load_runtime_config(L"nonexistent_ychjl_test.ini", L"RPG.exe --hd-2d=1");
+        CHECK(cfgCliOn.hd2d);
+    }
+
+    // 2. Verify all 11 HD2D hook prologues against real on-disk RPG.exe (CRC32 0x96F835A0)
+    {
+        size_t hookCount = 0;
+        const auto* sites = ychjl::ychjl_hd2d_hook_sites(&hookCount);
+        CHECK(sites != nullptr && hookCount == 11u);
+
+        const std::filesystem::path candidates[] = {
+            L"C:\\src\\Tiandi Jie Project-ychjl\\work\\ychjl\\game\\exe\\RPG.exe",
+            L"C:\\src\\Tiandi Jie Project\\work\\ychjl\\game\\exe\\RPG.exe",
+        };
+        for (const auto& exePath : candidates) {
+            if (std::filesystem::exists(exePath)) {
+                std::ifstream ifs(exePath, std::ios::binary);
+                std::vector<uint8_t> exeBytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                std::string reason;
+                CHECK(ychjl::verify_ychjl_hd2d_sites(exeBytes.data(), exeBytes.size(), true, &reason));
+                break;
+            }
+        }
+    }
+
+    // 3. Defense-in-depth Bucket-C guard + manifest parser
+    {
+        CHECK(ychjl::is_forbidden_bucket_c_asset("multimedia/fight/BakDir.DAT", "BAK0001.SF2"));
+        CHECK(ychjl::is_forbidden_bucket_c_asset("multimedia/fight/FlrDir.DAT", "FLR0001.SF2"));
+        CHECK(ychjl::is_forbidden_bucket_c_asset("multimedia/fight/AttDir.DAT", "ATT0001.SF2"));
+        CHECK(ychjl::is_forbidden_bucket_c_asset("multimedia/Map/mp0101.DAT", "NPC01.SF2"));
+        CHECK(ychjl::is_forbidden_bucket_c_asset("<loose>", "multimedia/fight/x.sf2"));
+        CHECK(!ychjl::is_forbidden_bucket_c_asset("multimedia/Sys/Sys.dat", "1-2.SF2"));
+        CHECK(!ychjl::is_forbidden_bucket_c_asset("multimedia/MenusDir.DAT", "MEN9001.SF2"));
+        CHECK(!ychjl::is_forbidden_bucket_c_asset("multimedia/Map/mp1406.DAT", "MP1406.JPG"));
+
+        ychjl::BucketBManifest badMan;
+        std::string badReason;
+        const std::string poisoned = R"JSON({
+            "version": 1,
+            "sf2_entries": [{
+                "container": "multimedia/fight/BakDir.DAT",
+                "entry_path": "BAK0001.SF2",
+                "bucket": "B",
+                "upscale_4x": true,
+                "hd_dir": "hd/bak",
+                "span_size": 20000,
+                "hdr_crc32": "0x12345678",
+                "struct_crc32": "0x11111111",
+                "tile_crc32": "0x22222222",
+                "frame_count": 1
+            }]
+        })JSON";
+        CHECK(!ychjl::parse_bucket_b_manifest_json(poisoned, badMan, &badReason));
+        CHECK(!badReason.empty());
+
+        // Fail-closed: missing upscale_4x must be rejected
+        const std::string missingFlag = R"JSON({
+            "version": 1,
+            "jpg_entries": [{
+                "container": "multimedia/Map/mp0101.DAT",
+                "entry_path": "MP0101.JPG",
+                "basename_lower": "mp0101.jpg",
+                "bucket": "B",
+                "hd_dir": "hd/jpg/mp0101",
+                "width": 640,
+                "height": 480
+            }]
+        })JSON";
+        CHECK(!ychjl::parse_bucket_b_manifest_json(missingFlag, badMan, &badReason));
+
+        ychjl::BucketBManifest goodMan;
+        std::string goodReason;
+        const std::string redHex =
+            "c81414c81414c81414c81414c81414c81414c81414c81414"
+            "c81414c81414c81414c81414c81414c81414c81414c81414";
+        const std::string blueHex =
+            "1428c81428c81428c81428c81428c81428c81428c81428c8"
+            "1428c81428c81428c81428c81428c81428c81428c81428c8";
+        const std::string validJson = R"JSON({
+            "version": 1,
+            "sf2_entries": [{
+                "container": "multimedia/Sys/Sys.dat",
+                "entry_path": "1-2.SF2",
+                "bucket": "B",
+                "upscale_4x": true,
+                "lang": "zh",
+                "hd_dir": "hd/sf2/sys/1-2",
+                "span_size": 24000,
+                "hdr_crc32": "0xAABBCCDD",
+                "struct_crc32": "0x11223344",
+                "tile_crc32": "0x55667788",
+                "frame_count": 1,
+                "width": 128,
+                "height": 144
+            }],
+            "jpg_entries": [{
+                "container": "multimedia/Map/mp1406.DAT",
+                "entry_path": "MP1406.JPG",
+                "basename_lower": "mp1406.jpg",
+                "bucket": "B",
+                "upscale_4x": true,
+                "hd_dir": "hd/jpg/mp1406",
+                "jpg_crc32": "0xCAFEBABE",
+                "width": 4480,
+                "height": 1968,
+                "tile_w_1x": 512,
+                "tile_h_1x": 512,
+                "tile_cols": 9,
+                "tile_rows": 4,
+                "generated": true
+            }, {
+                "container": "multimedia/Map/mp0204.DAT",
+                "entry_path": "MP0204.JPG",
+                "basename_lower": "mp0204.jpg",
+                "bucket": "B",
+                "upscale_4x": true,
+                "hd_dir": "hd/jpg/mp0204",
+                "jpg_crc32": "0xD32440CF",
+                "thumb_rgb": ")JSON" + redHex + R"JSON(",
+                "width": 640,
+                "height": 480,
+                "generated": true
+            }, {
+                "container": "multimedia/Map/mp0209.DAT",
+                "entry_path": "MP0204.JPG",
+                "basename_lower": "mp0204.jpg",
+                "bucket": "B",
+                "upscale_4x": true,
+                "hd_dir": "hd/jpg/mp0209__mp0204",
+                "jpg_crc32": "0xA7857E72",
+                "thumb_rgb": ")JSON" + blueHex + R"JSON(",
+                "width": 640,
+                "height": 480,
+                "generated": true
+            }]
+        })JSON";
+        CHECK(ychjl::parse_bucket_b_manifest_json(validJson, goodMan, &goodReason));
+        CHECK(goodMan.sf2Entries.size() == 1u && goodMan.jpgEntries.size() == 3u);
+
+        // Colliding (mp0204.jpg, 640, 480): verify disambiguation by active Map .DAT stem, parent dir, and thumb_rgb
+        uint32_t resolvedId = 999u;
+        CHECK(ychjl::resolve_jpg_backdrop_asset(
+            goodMan, "MP0204.JPG", "mp0209", nullptr, 640, 480, ychjl::SurfacePixelFormat::Rgb565, resolvedId));
+        CHECK(goodMan.jpgEntries[resolvedId].hdDir == "hd/jpg/mp0209__mp0204");
+
+        CHECK(ychjl::resolve_jpg_backdrop_asset(
+            goodMan, "mp0204\\MP0204.JPG", "", nullptr, 640, 480, ychjl::SurfacePixelFormat::Rgb565, resolvedId));
+        CHECK(goodMan.jpgEntries[resolvedId].hdDir == "hd/jpg/mp0204");
+
+        const uint16_t bluePx565 = static_cast<uint16_t>((2u << 11) | (10u << 5) | 25u); // ~R=16,G=40,B=200
+        std::vector<uint16_t> blueBuf(640u * 480u, bluePx565);
+        CHECK(ychjl::resolve_jpg_backdrop_asset(
+            goodMan, "MP0204.JPG", "", blueBuf.data(), 640, 480, ychjl::SurfacePixelFormat::Rgb565, resolvedId));
+        CHECK(goodMan.jpgEntries[resolvedId].hdDir == "hd/jpg/mp0209__mp0204");
+    }
+
+    // 4. Synthetic SF2 fingerprint invariance across RGB555 vs RPG.exe RGB565 in-place conversion + frame decode
+    {
+        // Minimal valid 1-frame, 1-tile (64x48) uncompressed SF2\x05 buffer
+        const uint16_t tw = 64u, th = 48u;
+        const uint32_t animOff = ychjl::kSf2HeaderSize;
+        const uint32_t animSz = 0u;
+        const uint32_t frmOff = animOff;
+        const uint32_t frmSz = 4u + 24u + 2u; // 1 offset + 24B frame header + 1 int16 tile idx
+        const uint32_t tileOff = frmOff + frmSz;
+
+        // Build one 64x48 tile: top 24 rows solid RGB555 bright gold (R=30,G=24,B=6), bottom 24 rows transparent skip
+        const uint16_t gold555 = static_cast<uint16_t>((30u << 10) | (24u << 5) | 6u);
+        std::vector<uint8_t> tileRle;
+        for (int y = 0; y < 24; ++y) {
+            tileRle.push_back(static_cast<uint8_t>(0xC0u | 63u)); // solid run 64 px
+            tileRle.push_back(static_cast<uint8_t>(gold555 & 0xFFu));
+            tileRle.push_back(static_cast<uint8_t>(gold555 >> 8));
+        }
+        for (int y = 24; y < 48; ++y) {
+            tileRle.push_back(static_cast<uint8_t>(0x40u | 63u)); // transparent skip 64 px
+        }
+        const uint32_t tileSz = 4u + static_cast<uint32_t>(tileRle.size());
+        const uint32_t totalSz = tileOff + tileSz;
+
+        std::vector<uint8_t> sf555(totalSz, 0u);
+        sf555[0] = 'S'; sf555[1] = 'F'; sf555[2] = '2'; sf555[3] = 0x05u;
+        const uint16_t hdrSz = static_cast<uint16_t>(ychjl::kSf2HeaderSize);
+        std::memcpy(sf555.data() + 0x05u, &hdrSz, 2u);
+        std::memcpy(sf555.data() + 0x07u, &tw, 2u);
+        std::memcpy(sf555.data() + 0x09u, &th, 2u);
+        sf555[0x0Bu] = 0x00u;
+        const uint16_t frmCnt = 1u, tileCnt = 1u;
+        std::memcpy(sf555.data() + 0x16u, &animOff, 4u);
+        std::memcpy(sf555.data() + 0x1Au, &animSz, 4u);
+        std::memcpy(sf555.data() + 0x1Eu, &frmCnt, 2u);
+        std::memcpy(sf555.data() + 0x20u, &frmOff, 4u);
+        std::memcpy(sf555.data() + 0x24u, &frmSz, 4u);
+        std::memcpy(sf555.data() + 0x28u, &tileCnt, 2u);
+        std::memcpy(sf555.data() + 0x2Au, &tileOff, 4u);
+        std::memcpy(sf555.data() + 0x2Eu, &tileSz, 4u);
+
+        const uint32_t frmRecOff = frmOff + 4u;
+        std::memcpy(sf555.data() + frmOff, &frmRecOff, 4u);
+        const uint16_t one = 1u;
+        const int16_t tileZero = 0;
+        std::memcpy(sf555.data() + frmRecOff + 0u, &one, 2u);
+        std::memcpy(sf555.data() + frmRecOff + 2u, &one, 2u);
+        std::memcpy(sf555.data() + frmRecOff + 24u, &tileZero, 2u);
+
+        const uint32_t tileDataOff = tileOff + 4u;
+        std::memcpy(sf555.data() + tileOff, &tileDataOff, 4u);
+        std::memcpy(sf555.data() + tileDataOff, tileRle.data(), tileRle.size());
+
+        // Clone and apply RPG.exe's exact in-place RGB555 -> RGB565 conversion + 0x427C marker
+        std::vector<uint8_t> sf565 = sf555;
+        const uint32_t marker565 = 0x41u;
+        std::memcpy(sf565.data() + 0x427Cu, &marker565, 4u);
+        const uint16_t gold565 = static_cast<uint16_t>(((gold555 & 0x7FE0u) << 1) | (gold555 & 0x001Fu));
+        for (int y = 0; y < 24; ++y) {
+            const size_t pxOff = tileDataOff + static_cast<size_t>(y) * 3u + 1u;
+            std::memcpy(sf565.data() + pxOff, &gold565, 2u);
+        }
+
+        ychjl::Sf2Fingerprint fp555{}, fp565{};
+        CHECK(ychjl::compute_sf2_fingerprint(sf555.data(), sf555.size(), false, fp555));
+        CHECK(ychjl::compute_sf2_fingerprint(sf565.data(), sf565.size(), true, fp565));
+        CHECK(fp555 == fp565);
+
+        int dw = 0, dh = 0;
+        std::vector<uint16_t> rgb16;
+        std::vector<uint8_t> opq, rgba;
+        CHECK(ychjl::decode_sf2_frame_1x(sf565.data(), sf565.size(), 0u, true, dw, dh, rgb16, opq, rgba));
+        CHECK(dw == 64 && dh == 48);
+        CHECK(opq[0] == 1u && rgb16[0] == gold565);
+        CHECK(opq[24u * 64u] == 0u && rgba[24u * 64u * 4u + 3u] == 0u);
+    }
+
+    // 5. Large backdrop (>16384 px at 4x: 4480x1968 -> 17920x7872 @ 4x) viewport sub-rect tiling
+    {
+        const int mapW = 4480, mapH = 1968;
+        const int camPositions[] = {0, 500, 2100, 3624}; // right edge 3624 + 856 == 4480
+        for (int camX : camPositions) {
+            std::vector<ychjl::BackdropTileSlice> slices;
+            ychjl::plan_backdrop_visible_tiles(mapW, mapH, 512, 512, camX, 400, 856, 480, slices);
+            CHECK(!slices.empty() && slices.size() <= 6u);
+            int totalCoveredArea = 0;
+            for (const auto& sl : slices) {
+                CHECK(sl.tileW1x * 4 <= ychjl::kMaxHdTileDim4x);
+                CHECK(sl.tileH1x * 4 <= ychjl::kMaxHdTileDim4x);
+                CHECK(sl.tileW1x * 4 <= ychjl::kMaxD3D11TextureDim);
+                CHECK(sl.tileH1x * 4 <= ychjl::kMaxD3D11TextureDim);
+                CHECK(sl.dstX >= 0 && sl.dstY >= 0 && sl.dstX + sl.clipW <= 856 && sl.dstY + sl.clipH <= 480);
+                totalCoveredArea += sl.clipW * sl.clipH;
+            }
+            CHECK(totalCoveredArea == 856 * 480);
+        }
+    }
+
+    // 6. Live D3D11 4x HD compositor with 1x RGB565 occlusion mask + uniform fade + large-map tiled viewport
+    {
+        constexpr int W = 856, H = 480;
+        const uint16_t bgPx565 = static_cast<uint16_t>((4u << 11) | (16u << 5) | 24u);   // steel blue 1x
+        const uint16_t artPx565 = static_cast<uint16_t>((28u << 11) | (40u << 5) | 10u); // warm amber 1x
+        const uint16_t spritePx565 = static_cast<uint16_t>((31u << 11) | (0u << 5) | 31u); // bright magenta 1x Bucket-C sprite
+
+        std::vector<uint16_t> fb16(static_cast<size_t>(W) * static_cast<size_t>(H), bgPx565);
+
+        // Draw Bucket-B 64x64 illustrated portrait at (100, 100) in 1x framebuffer
+        constexpr int QW = 64, QH = 64, QX = 100, QY = 100;
+        for (int y = 0; y < QH; ++y) {
+            for (int x = 0; x < QW; ++x) {
+                fb16[static_cast<size_t>(QY + y) * W + static_cast<size_t>(QX + x)] = artPx565;
+            }
+        }
+        // Draw a 1x Bucket-C pixel-art sprite (16x16 magenta) OVER the center of the Bucket-B portrait!
+        for (int y = 24; y < 40; ++y) {
+            for (int x = 24; x < 40; ++x) {
+                fb16[static_cast<size_t>(QY + y) * W + static_cast<size_t>(QX + x)] = spritePx565;
+            }
+        }
+
+        // Build HdPictureData: 1x ref = artPx565; 4x HD texture = distinctive bright emerald (R=20, G=240, B=60)
+        auto pic = std::make_shared<ychjl::HdPictureData>();
+        pic->cacheKey = 0x10001ull;
+        pic->width1x = QW;
+        pic->height1x = QH;
+        pic->width4x = QW * 4;
+        pic->height4x = QH * 4;
+        pic->pixelFormat = ychjl::SurfacePixelFormat::Rgb565;
+        pic->refRgb16.assign(static_cast<size_t>(QW) * static_cast<size_t>(QH), artPx565);
+        pic->refOpaque.assign(static_cast<size_t>(QW) * static_cast<size_t>(QH), 1u);
+        pic->refRgba1x.resize(static_cast<size_t>(QW) * static_cast<size_t>(QH) * 4u);
+        const uint8_t ar = static_cast<uint8_t>(((artPx565 >> 11) & 0x1Fu) << 3 | (((artPx565 >> 11) & 0x1Fu) >> 2));
+        const uint8_t ag = static_cast<uint8_t>(((artPx565 >> 5) & 0x3Fu) << 2 | (((artPx565 >> 5) & 0x3Fu) >> 4));
+        const uint8_t ab = static_cast<uint8_t>((artPx565 & 0x1Fu) << 3 | ((artPx565 & 0x1Fu) >> 2));
+        for (size_t i = 0; i < static_cast<size_t>(QW) * static_cast<size_t>(QH); ++i) {
+            pic->refRgba1x[i * 4u + 0u] = ar;
+            pic->refRgba1x[i * 4u + 1u] = ag;
+            pic->refRgba1x[i * 4u + 2u] = ab;
+            pic->refRgba1x[i * 4u + 3u] = 255u;
+        }
+        pic->rgba4x.resize(static_cast<size_t>(pic->width4x) * static_cast<size_t>(pic->height4x) * 4u);
+        for (size_t i = 0; i < static_cast<size_t>(pic->width4x) * static_cast<size_t>(pic->height4x); ++i) {
+            pic->rgba4x[i * 4u + 0u] = 20u;
+            pic->rgba4x[i * 4u + 1u] = 240u;
+            pic->rgba4x[i * 4u + 2u] = 60u;
+            pic->rgba4x[i * 4u + 3u] = 255u;
+        }
+
+        ychjl::HdQuadDraw quad{};
+        quad.pic = pic;
+        quad.dstX = QX;
+        quad.dstY = QY;
+        CHECK(ychjl::evaluate_quad_visibility_and_fade(
+            quad, reinterpret_cast<const uint8_t*>(fb16.data()), W * 2, W, H, ychjl::SurfacePixelFormat::Rgb565, true));
+        CHECK(quad.exactOnly && quad.fadeScale == 1.0f);
+
+        std::vector<uint8_t> fbBgra(static_cast<size_t>(W) * static_cast<size_t>(H) * 4u);
+        ychjl::rgb565_to_bgra8(reinterpret_cast<const uint8_t*>(fb16.data()), W * 2, W, H, true, fbBgra.data());
+
+        ychjl::RuntimeConfig cfg;
+        cfg.crtMode = ychjl::CrtMode::Off;
+        ychjl::D3D11Presenter presenter;
+        CHECK(presenter.init_offscreen(W, H, cfg)); // 1:1 output to inspect exact logical pixels
+        std::vector<ychjl::HdQuadDraw> quads = {quad};
+        std::vector<uint8_t> outBgra;
+        CHECK(presenter.render_offscreen_bgra8(
+            fbBgra.data(), W, H, ychjl::CrtMode::Off, outBgra, nullptr, false, &quads));
+
+        // Unoccluded Bucket-B pixel at (108, 108) must show 4x HD emerald (B~60, G~240, R~20)
+        const size_t offHd = (static_cast<size_t>(108) * W + 108u) * 4u;
+        CHECK(outBgra[offHd + 1u] > 210u && outBgra[offHd + 2u] < 50u);
+
+        // Occluded Bucket-C sprite pixel at (132, 132) must remain pure 1x magenta (B>220, G<20, R>220)!
+        const size_t offSpr = (static_cast<size_t>(132) * W + 132u) * 4u;
+        CHECK(outBgra[offSpr + 0u] > 220u && outBgra[offSpr + 1u] < 20u && outBgra[offSpr + 2u] > 220u);
+
+        // Background outside quad at (10, 10) must remain untouched 1x steel blue
+        const size_t offBg = (static_cast<size_t>(10) * W + 10u) * 4u;
+        CHECK(outBgra[offBg + 0u] > 160u && outBgra[offBg + 2u] < 50u);
+
+        // Uniform 50% fade detection check (16/32)
+        const uint16_t faded565 = static_cast<uint16_t>((14u << 11) | (20u << 5) | 5u);
+        std::vector<uint16_t> fadedFb(static_cast<size_t>(W) * static_cast<size_t>(H), faded565);
+        ychjl::HdQuadDraw fadeQuad{};
+        fadeQuad.pic = pic;
+        fadeQuad.dstX = QX;
+        fadeQuad.dstY = QY;
+        CHECK(ychjl::evaluate_quad_visibility_and_fade(
+            fadeQuad, reinterpret_cast<const uint8_t*>(fadedFb.data()), W * 2, W, H, ychjl::SurfacePixelFormat::Rgb565, true));
+        CHECK(!fadeQuad.exactOnly && fadeQuad.fadeScale > 0.45f && fadeQuad.fadeScale < 0.55f);
+
+        // Pure-black framebuffer must NOT false-match a 1/32 ghost fade
+        std::vector<uint16_t> blackFb(static_cast<size_t>(W) * static_cast<size_t>(H), 0u);
+        ychjl::HdQuadDraw blackQuad{};
+        blackQuad.pic = pic;
+        blackQuad.dstX = QX;
+        blackQuad.dstY = QY;
+        CHECK(!ychjl::evaluate_quad_visibility_and_fade(
+            blackQuad, reinterpret_cast<const uint8_t*>(blackFb.data()), W * 2, W, H, ychjl::SurfacePixelFormat::Rgb565, true));
+
+        presenter.shutdown();
+    }
+
+    // 7. Cross-language parity check against real generated hd/bucket_b_manifest.json + real SF2 + mp1406 >16K tiles
+    {
+        const std::filesystem::path gameRoots[] = {
+            L"C:\\src\\Tiandi Jie Project-ychjl\\work\\ychjl\\game",
+            L"C:\\src\\Tiandi Jie Project\\work\\ychjl\\game",
+        };
+        for (const auto& root : gameRoots) {
+            const auto manPath = root / L"hd" / L"bucket_b_manifest.json";
+            if (!std::filesystem::exists(manPath)) continue;
+
+            ychjl::BucketBManifest realMan;
+            std::string err;
+            CHECK(ychjl::load_bucket_b_manifest_file(ychjl::wide_to_utf8(manPath.wstring()), realMan, &err));
+            CHECK(realMan.sf2Entries.size() == 78u);
+            CHECK(realMan.jpgEntries.size() == 355u);
+
+            // Real loose Hybrid A+B SF2: multimedia/menus/men4010.SF2 -> C++ fingerprint must match Python manifest bit-for-bit!
+            const auto looseSf2 = root / L"multimedia" / L"menus" / L"men4010.SF2";
+            if (std::filesystem::exists(looseSf2)) {
+                std::ifstream ifs(looseSf2, std::ios::binary);
+                std::vector<uint8_t> sfBytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                ychjl::Sf2Fingerprint fp{};
+                CHECK(ychjl::compute_sf2_fingerprint(sfBytes.data(), sfBytes.size(), false, fp));
+                const auto it = realMan.sf2ByFp.find(fp);
+                CHECK(it != realMan.sf2ByFp.end());
+                if (it != realMan.sf2ByFp.end()) {
+                    int w1 = 0, h1 = 0, w4 = 0, h4 = 0;
+                    std::vector<uint16_t> rgb16;
+                    std::vector<uint8_t> opq, rgba1, rgba4;
+                    CHECK(ychjl::decode_sf2_frame_1x(sfBytes.data(), sfBytes.size(), 0u, false, w1, h1, rgb16, opq, rgba1));
+                    const auto pngPath = root / ychjl::utf8_to_wstring(realMan.sf2Entries[it->second].hdDir) / L"f000.png";
+                    CHECK(ychjl::load_png_rgba8_wic(pngPath.wstring(), w4, h4, rgba4));
+                    CHECK(w1 * 4 == w4 && h1 * 4 == h4);
+                }
+            }
+
+            // Real widest map mp1406 (4480x1968 -> 17920x7872 @ 4x): verify WIC tile load <= 2048 px
+            const auto mp1406Tile0 = root / L"hd" / L"jpg" / L"mp1406" / L"t_0_0.png";
+            const auto mp1406TileLast = root / L"hd" / L"jpg" / L"mp1406" / L"t_8_3.png";
+            if (std::filesystem::exists(mp1406Tile0) && std::filesystem::exists(mp1406TileLast)) {
+                int tw0 = 0, th0 = 0, twL = 0, thL = 0;
+                std::vector<uint8_t> buf0, bufL;
+                CHECK(ychjl::load_png_rgba8_wic(mp1406Tile0.wstring(), tw0, th0, buf0));
+                CHECK(ychjl::load_png_rgba8_wic(mp1406TileLast.wstring(), twL, thL, bufL));
+                CHECK(tw0 == 2048 && th0 == 2048);
+                CHECK(twL == (4480 - 8 * 512) * 4 && thL == (1968 - 3 * 512) * 4);
+            }
+            break;
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -662,6 +1085,7 @@ int main() {
     test_d3d11_offscreen_and_rqabuf();
     test_widescreen_patch_and_geometry();
     test_fmv_subtitles_and_overlay();
+    test_hd2d_compositor_occlusion_and_tiling();
 
     if (g_failed != 0) {
         std::fprintf(stderr, "ychjl_runtime_tests: %d assertion(s) FAILED\n", g_failed);

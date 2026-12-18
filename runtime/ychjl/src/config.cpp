@@ -187,6 +187,8 @@ RuntimeConfig parse_config_text(const std::string& iniText) {
             cfg.widescreen = parse_int_clamped(val, 1, 0, 1) != 0;
         } else if (key == "fmv_subtitles") {
             cfg.fmvSubtitles = parse_int_clamped(val, 1, 0, 1) != 0;
+        } else if (key == "hd_2d" || key == "hd2d") {
+            cfg.hd2d = parse_int_clamped(val, 1, 0, 1) != 0;
         } else if (key == "headless") {
             cfg.headless = parse_int_clamped(val, 0, 0, 1) != 0;
         } else if (key == "qa_dump_dir") {
@@ -256,6 +258,12 @@ RuntimeConfig load_runtime_config(const std::wstring& iniPath, const std::wstrin
     }
     if (const int subFlag = parse_tribool_flag_from_cmdline(cmdLine, L"--fmv-subtitles"); subFlag >= 0) {
         cfg.fmvSubtitles = (subFlag != 0);
+    }
+    if (std::string v = read_env_utf8(L"YCHJL_HD_2D"); !v.empty()) {
+        cfg.hd2d = parse_int_clamped(v, cfg.hd2d ? 1 : 0, 0, 1) != 0;
+    }
+    if (const int hdFlag = parse_tribool_flag_from_cmdline(cmdLine, L"--hd-2d"); hdFlag >= 0) {
+        cfg.hd2d = (hdFlag != 0);
     }
     if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-dump-every"); !v.empty()) {
         cfg.qaDumpEveryN = parse_int_clamped(v, cfg.qaDumpEveryN, 1, 10000);

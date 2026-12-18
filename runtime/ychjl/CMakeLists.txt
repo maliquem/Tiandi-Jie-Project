@@ -29,6 +29,8 @@ add_library(ychjl_core STATIC
     src/widescreen_patch.cpp
     src/fmv_subtitles.h
     src/fmv_subtitles.cpp
+    src/hd_texture_pack.h
+    src/hd_texture_pack.cpp
     src/ddraw_com.h
     src/ddraw_com.cpp
     src/hooks.h
@@ -51,6 +53,7 @@ target_link_libraries(ychjl_core PUBLIC
     shlwapi
     winmm
     ole32
+    windowscodecs
 )
 
 add_library(ddraw SHARED
