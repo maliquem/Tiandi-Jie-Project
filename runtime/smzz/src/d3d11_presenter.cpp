@@ -313,7 +313,7 @@ bool rasterize_subtitle_rgba8(
     const int bgX1 = maskBottomBar ? width : std::min(width - 16, maxX + 36);
     const int bgY0 = maskBottomBar ? 0 : std::max(4, minY - 18);
     const int bgY1 = maskBottomBar ? height : std::min(height - 4, maxY + 18);
-    const uint8_t bgAlpha = maskBottomBar ? 245u : 196u;
+    const uint8_t bgAlpha = maskBottomBar ? 255u : 196u;
 
     for (int y = bgY0; y < bgY1; ++y) {
         for (int x = bgX0; x < bgX1; ++x) {
@@ -1137,8 +1137,8 @@ bool D3D11Presenter::draw_current_frame(
 
     // Optional high-resolution English FMV subtitle pass over lower safe zone of viewport
     if (!subtitleUtf8.empty() && ensure_subtitle_texture(subtitleUtf8, maskSubtitleBar)) {
-        const float barFrac = maskSubtitleBar ? 0.22f : 0.20f;
-        constexpr float topFrac = 0.78f;
+        const float topFrac = maskSubtitleBar ? 0.72f : 0.78f;
+        const float barFrac = maskSubtitleBar ? 0.28f : 0.20f;
         D3D11_VIEWPORT subVp{};
         subVp.TopLeftX = static_cast<float>(vp.x);
         subVp.TopLeftY = static_cast<float>(vp.y) + static_cast<float>(vp.h) * topFrac;

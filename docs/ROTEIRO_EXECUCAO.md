@@ -1,15 +1,15 @@
 # Roteiro Completo de Execução e Handoff — Tiandi Jie Project
 
 > **Atualizado em:** `2026-12-18`
-> **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`, commit base Fase 4A `73b1f3b`)
-> **Jogo Ativo:** `1/3 — smzz` (*Tiandi Jie: Shenmo Zhizun Zhuan* / `天地劫：神魔至尊傳`, 1999)
-> **Fase Atual:** **Fase 4B concluída** (upscale HD `4×` exclusivo das `92` artes 2D do Bucket B composto no `D3D11Presenter` com oclusão exata `RGB555` + fade, correção decimal `CChaTur::DrawTurnNumber`, e `118` legendas literárias EN em runtime sobre os `10` `.MOV` com texto; `18/18` C++ + `29/29` Python testes verdes) → **Próxima ação imediata: Fase 5 (QA determinístico completo `agy-vision` + fechamento Win11 local de `smzz`)**
+> **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`, commit base Fase 4B `a970755`)
+> **Jogo Ativo:** `2/3 — ychjl` (*Tiandi Jie Prequel: Youcheng Huanjian Lu* / `天地劫序傳：幽城幻劍錄`, 2001) — `smzz` (1999) concluído!
+> **Fase Atual:** **`smzz` (1999) Fases 0..5 concluídas** (`docs/smzz_qa_report.md`: `20` capturas headless `1920×1080` nas 7 famílias visuais, `insert_prepare` `5.294/5.294` linhas `0` bloqueantes, `agy-vision` `plan`/`check`, `18/18` C++ + `34/34` Python testes verdes, fechamento local Win11 validado) → **Próxima ação imediata: iniciar Fase 1 de `ychjl` (2001)**
 
 ## 1. Escopo Fechado e Regras Inegociáveis
 
 1. **Ordem Cronológica Estrita (um jogo completo por vez):**
-   - `1. smzz` — *Tiandi Jie: Shenmo Zhizun Zhuan* (`天地劫：神魔至尊傳`, 1999) — **EM EXECUÇÃO**
-   - `2. ychjl` — *Tiandi Jie Prequel: Youcheng Huanjian Lu* (`天地劫序傳：幽城幻劍錄`, 2001)
+   - `1. smzz` — *Tiandi Jie: Shenmo Zhizun Zhuan* (`天地劫：神魔至尊傳`, 1999) — **CONCLUÍDO (Fases 0..5)**
+   - `2. ychjl` — *Tiandi Jie Prequel: Youcheng Huanjian Lu* (`天地劫序傳：幽城幻劍錄`, 2001) — **PRÓXIMO (Fase 1)**
    - `3. hsj` — *Tiandi Jie Gaiden: Huan Shen Jie* (`天地劫外傳：寰神結`, 2002)
 2. **Modernização Nativa para Windows 11:**
    - **No-CD completo:** execução 100% local a partir de `work/<jogo>/game/` sem montar ISOs/MDFs nem exigir drive óptico.
@@ -78,14 +78,20 @@
   - Transcrição completa e tradução literária `ZH -> EN` (revisada contra os `147` termos de `series.redb`) de todos os `10` vídeos `.MOV` com texto/narração (`Title`, `Movie_00`, `Movie_09` com tarja inferior mascarada, `Movie_10`, `Movie_11`, `Movie_12`, `Movie_13`, `Movie_15`, `Movie_16`, `Movie_17` — `118` cues em `tools/smzz/fmv_subtitles.py` -> `work/smzz/game/en/smzz_fmv_subtitles.json`), sincronizados por `BINK->FrameNum` (`+0x14`) em `Hook_BinkOpen`/`Hook_BinkBufferBlit`/`Hook_BinkClose` e renderizados em alta resolução no `D3D11Presenter`.
   - Build Win32 x86 Release `0` erros / `0` warnings `/W4` instalado em `work/smzz/game/`, **`18/18` C++** e **`29/29` Python** testes verdes, e smoke silencioso `--headless --lang=en --hd-2d=1 --qa-dump` em `work/smzz/_diag/qa_phase4b_smoke/` validando `Movie_00.mov` com legenda EN e `Title.saf` `4×` com menu VWF sobreposto sem oclusão indevida.
 
-## 3. Próximas Fases de `smzz` (Passo a Passo)
+- **Fase 5 — QA Determinístico Multi-Tela (`agy-vision`) e Fechamento Win11 de `smzz` ([docs/smzz_qa_report.md](./smzz_qa_report.md)):**
+  - Harness determinístico `tools/smzz/qa_harness.py` (+ `test_smzz_qa_harness.py`) capturando `20` telas `1920×1080` em `work/smzz/_diag/qa_phase5_full/` cobrindo todas as `7` famílias visuais (FMVs + legendas EN, Title `4×` + VWF, `TANM_00` + `CMisBri`, Diálogos `CMessageBox` + `Face 4×`, Batalha widescreen `16:9` + HUD + `ENEMY PHASE T. 1 0` / `ALLY PHASE T. 1 1`, Load/Camp `4×` + Alchemy, Shop `4×` + NPC `1×` preservado e Game Over `4×` `DEFEAT`).
+  - Correções finais aplicadas a partir da inspeção real: `widescreen_patch.cpp` (`CBinkPlayer::state >= 0` eliminando trava 4:3 após pular FMVs), `hooks.cpp` (janela `--headless` `WS_POPUP` exata `1920×1080`, guarda contra path traversal em `--qa-movie`, seed buffer de seek Bink sem blocos pretos), `d3d11_presenter.cpp` (`maskBottomBar` opaco `0.72..1.00`, `alpha=255` em `Movie_09.mov`), `config.cpp` (flags CLI + aspas), `localize_saf.py`/`upscale_bucket_b.py` (`MV` em `Man_bri.saf` e heal frequency-split em `GAMEOVER.SAF`) e `exe_strings.py` (`48 px` em `Select`/`Preview`).
+  - `gametrans::insert_prepare` (`5.294/5.294` linhas, `0` erros bloqueantes) + `insert_qa_vision` (`plan` + `ocr_status` `onnx_full`) + `av_check_l10n` + conferência visual independente; build Win32 Release `0` erros / `0` warnings `/W4`, **`18/18` C++** e **`34/34` Python** testes verdes.
 
-### Fase 5 — QA Determinístico (`agy-vision`) e Sequência da Trilogia (PRÓXIMA AÇÃO IMEDIATA)
-1. Rodar `--qa-dump` + `av_plan_l10n` + `av_check_l10n` + `insert_qa_vision` até **zero erros bloqueantes** em `smzz`.
-2. Fechar release local Win11 de `smzz` e só então iniciar a **Fase 1 de `ychjl` (`天地劫序傳：幽城幻劍錄`, 2001)**, seguida por **`hsj` (`天地劫外傳：寰神結`, 2002)** reutilizando `traducao/serie/series.redb`.
+## 3. Próximas Fases da Trilogia (Passo a Passo)
+
+### Fase 1 de `ychjl` (`天地劫序傳：幽城幻劍錄`, 2001) — PRÓXIMA AÇÃO IMEDIATA
+1. Extrair os `5` CDs `.mdf`/`.mds` de `Jogos/Tiandi Jie Prequel Youcheng Huanjian Lu (天地劫序傳：幽城幻劍錄, 2001)/` para `work/ychjl/` e montar árvore No-CD.
+2. Auditar executável, resolução nativa, encoding, DRM/CD-check, FPS, formatos de texto/texturas e gravar `docs/ychjl.md` reutilizando `traducao/serie/series.redb`.
+3. Após concluir `ychjl` (Fases 1..5), seguir para **`hsj` (`天地劫外傳：寰神結`, 2002)**.
 
 ## 4. Prompt Rápido Para Abrir a Nova Conversa
 
 1. Confirme que o **Antigravity** está aberto no Windows.
 2. Ative o conector **Agy Gemini Orchestrator** no chat e envie:
-   > `@Agy Gemini Orchestrator continuar Tiandi Jie Project seguindo docs/ROTEIRO_EXECUCAO.md (iniciar Fase 5 QA determinístico de smzz)`
+   > `@Agy Gemini Orchestrator continuar Tiandi Jie Project seguindo docs/ROTEIRO_EXECUCAO.md (iniciar Fase 1 de ychjl)`

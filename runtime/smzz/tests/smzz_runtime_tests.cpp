@@ -217,6 +217,23 @@ void test_big5_registry_nocd_and_config() {
     SetEnvironmentVariableW(L"SMZZ_WIDESCREEN", nullptr);
     SetEnvironmentVariableW(L"SMZZ_HEADLESS", nullptr);
 
+    // Fase 5 CLI flags: --crt, --qa-dump-every, --qa-dump-max, --qa-movie (incl. quoted), --qa-movie-frame
+    const auto cliQa = smzz::load_runtime_config(
+        L"",
+        L"Sm_win2.exe --headless --crt=slot_mask --qa-dump-every=4 --qa-dump-max=250 "
+        L"--qa-movie=\"Movie/Movie_09.mov\" --qa-movie-frame=2460");
+    EXPECT(cliQa.crtMode == smzz::CrtMode::SlotMask, "CLI --crt=slot_mask parsed");
+    EXPECT(cliQa.qaDumpEveryN == 4 && cliQa.qaDumpMaxFrames == 250, "CLI --qa-dump-every and --qa-dump-max parsed");
+    EXPECT(cliQa.qaMovie == "Movie/Movie_09.mov" && cliQa.qaMovieFrame == 2460,
+           "CLI --qa-movie (quoted) and --qa-movie-frame parsed");
+
+    const auto cliQaClamp = smzz::load_runtime_config(
+        L"",
+        L"Sm_win2.exe --crt=0 --qa-dump-every=0 --qa-dump-max=999999 --qa-movie-frame=-5");
+    EXPECT(cliQaClamp.crtMode == smzz::CrtMode::Off, "CLI --crt=0 parsed as Off");
+    EXPECT(cliQaClamp.qaDumpEveryN == 1 && cliQaClamp.qaDumpMaxFrames == 10000 && cliQaClamp.qaMovieFrame == 0,
+           "CLI QA numeric flags clamped safely");
+
     std::printf("[PASS] test_big5_registry_nocd_and_config\n");
 }
 
@@ -936,6 +953,27 @@ void test_vtable_hook_sites_and_pre_draw_clamping() {
     EXPECT(smzz::detect_active_scene_mode(fakeExeMod, &detectedW) == smzz::ActiveSceneMode::Widescreen428 &&
                detectedW == 390,
            "L1 with flag[1]==1 is visible and selects Widescreen428 (390 px)");
+
+    // Stale CBinkPlayer (state == -1) + non-null global Bink handles must NOT block Widescreen428;
+    // active CBinkPlayer (state == 2) MUST select Fixed43_320.
+    std::vector<uint8_t> fakeBink(0x28u, 0u);
+    *reinterpret_cast<uint32_t*>(fakeBink.data() + 0x00) = 0x0045B258u; // kVtblCBinkPlayer
+    *reinterpret_cast<int32_t*>(fakeBink.data() + 0x10) = -1;           // finished/skipped
+    *reinterpret_cast<uint32_t*>(fakeExe.data() + 0x0018F394u) = 0x12345678u;
+    *reinterpret_cast<uint32_t*>(fakeExe.data() + 0x0018F398u) = 0x12345678u;
+    *reinterpret_cast<int32_t*>(fakeExe.data() + 0x0018B490u + 12u + 0) = 2;
+    *reinterpret_cast<uint32_t*>(fakeExe.data() + 0x0018B490u + 12u + 8) =
+        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(fakeBink.data()));
+    EXPECT(smzz::detect_active_scene_mode(fakeExeMod, &detectedW) == smzz::ActiveSceneMode::Widescreen428 &&
+               detectedW == 390,
+           "Idle CBinkPlayer (state==-1) after skipped intro FMV does not block Widescreen428");
+    *reinterpret_cast<int32_t*>(fakeBink.data() + 0x10) = 2; // actively playing
+    EXPECT(smzz::detect_active_scene_mode(fakeExeMod, &detectedW) == smzz::ActiveSceneMode::Fixed43_320 &&
+               detectedW == 0,
+           "Active CBinkPlayer (state>=0) forces Fixed43_320");
+    *reinterpret_cast<int32_t*>(fakeExe.data() + 0x0018B490u + 12u + 0) = 0x7FFFFFFF;
+    *reinterpret_cast<uint32_t*>(fakeExe.data() + 0x0018F394u) = 0u;
+    *reinterpret_cast<uint32_t*>(fakeExe.data() + 0x0018F398u) = 0u;
     smzz::clamp_layer_manager_camera(&mgr, smzz::kWidescreenWidth, &taskL1, fakeExeMod);
     EXPECT(*reinterpret_cast<const int32_t*>(l1 + 0x0C) == -19 &&
                *reinterpret_cast<const int32_t*>(map390.data() + 0x14) == -19,

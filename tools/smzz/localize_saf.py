@@ -594,6 +594,42 @@ def localize_title_saf(arch: SafArchive) -> SafArchive:
     return rebuild_pictures_from_rgba(arch, pics, deduplicate_tiles=True)
 
 
+def heal_gameover_plaque(arr: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Seam-free frequency-split plaque heal: harmonic low-freq lighting + high-freq parchment grain."""
+    # 1. Low-frequency illumination & border color continuity via harmonic diffusion (zero seams!)
+    base = _inpaint_harmonic(arr, mask, iterations=85)
+    base_rgb = base[:, :, :3].astype(np.float32)
+
+    # 2. Extract pure high-frequency parchment grain from clean upper-mid left flank
+    #    (y=30..145, x=50..96 has pure parchment grain with zero petals, glow, or dark borders)
+    h, w = arr.shape[:2]
+    flank = arr[30:145, 50:96, :3].astype(np.float32)
+    flank_blur = np.asarray(
+        Image.fromarray(np.clip(flank, 0, 255).astype(np.uint8), mode="RGB").filter(ImageFilter.GaussianBlur(radius=4.0)),
+        dtype=np.float32,
+    )
+    grain = np.clip(flank - flank_blur, -14.0, 14.0)
+    # Ping-pong mirror both vertically and horizontally for 100% seamless tileable parchment grain
+    g_h = np.concatenate([grain, grain[:, ::-1, :]], axis=1)
+    g_hv = np.concatenate([g_h, g_h[::-1, :, :]], axis=0)
+    reps_y = (h // g_hv.shape[0]) + 2
+    reps_x = (w // g_hv.shape[1]) + 2
+    grain_full = np.tile(g_hv, (reps_y, reps_x, 1))[:h, :w, :]
+
+    # 3. Softly feather the mask so grain transitions seamlessly into surrounding original pixels
+    m_soft = np.asarray(
+        Image.fromarray((mask.astype(np.uint8) * 255), mode="L").filter(ImageFilter.GaussianBlur(radius=3.5)),
+        dtype=np.float32,
+    ) / 255.0
+    m_inner = m_soft[:, :, None] * mask[:, :, None].astype(np.float32)
+
+    healed_rgb = np.clip(np.round(base_rgb + grain_full * m_inner * 0.90), 0, 255).astype(np.uint8)
+    out = arr.copy()
+    out[:, :, :3] = np.where(mask[:, :, None], healed_rgb, arr[:, :, :3])
+    out[:, :, 3][mask] = 255
+    return out
+
+
 def localize_gameover_saf(arch: SafArchive) -> SafArchive:
     """Localize Misc/GAMEOVER.SAF frames p54..p139 ('敗陣' -> 'DEFEAT') while preserving petals & plaque."""
     tcache: Dict[int, np.ndarray] = {}
@@ -613,9 +649,9 @@ def localize_gameover_saf(arch: SafArchive) -> SafArchive:
     tm_dil = np.array(
         Image.fromarray((text_mask_full.astype(np.uint8) * 255), mode="L").filter(ImageFilter.MaxFilter(9))
     ) > 128
-    # Clamp strictly inside the plaque interior so top/bottom plaque borders stay intact
-    tm_dil[:13, :] = False
-    tm_dil[181:, :] = False
+    # Clamp strictly inside the plaque interior so dark top/bottom ornate borders stay 100% intact
+    tm_dil[:25, :] = False
+    tm_dil[171:, :] = False
     tm_dil[:, :104] = False
     tm_dil[:, 210:] = False
 
@@ -656,9 +692,8 @@ def localize_gameover_saf(arch: SafArchive) -> SafArchive:
         # Check if plaque exists in this frame (left/right plaque flank opaque)
         flank_opaque = (arr[40:150, 75:105, 3] >= 128).mean() > 0.35
         if flank_opaque:
-            # Heal BOTH opaque dark/glow AND alpha=0 transparent cutouts inside tm_dil!
-            arr = _inpaint_harmonic(arr, tm_dil, iterations=90)
-            arr[:, :, 3][tm_dil] = 255
+            # Heal BOTH opaque dark/glow AND alpha=0 transparent cutouts inside tm_dil using mirrored plaque grain!
+            arr = heal_gameover_plaque(arr, tm_dil)
         else:
             # Early emergence frame (p54..p59) before plaque fades in: zero out '敗陣' silhouette
             arr[tm_dil] = (0, 0, 0, 0)
@@ -893,7 +928,7 @@ def localize_misc_ui_and_strips(game_dir: Path, out_dir: Path) -> List[Dict]:
     pics = [decode_picture_rgba(arch, i) for i in range(len(arch.pictures))]
     p0 = pics[0].copy()
     for lbl, (x0, y0, x1, y1) in [
-        ("MV", (9, 15, 23, 29)),
+        ("MV", (7, 15, 21, 29)),
         ("HP", (60, 3, 73, 16)),
         ("MP", (60, 16, 73, 29)),
     ]:

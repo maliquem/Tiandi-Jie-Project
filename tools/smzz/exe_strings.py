@@ -58,8 +58,8 @@ USER_FACING_EXE_STRINGS: Tuple[ExeStringEntry, ...] = (
     ExeStringEntry("exe_prompt_souls", 0x00469EC8, "dialog_prompt", "要結束魂力調整嗎？", (0x00441131,), (), 184, "Finish Five Souls allocation confirm"),
     # Alchemy / Inventory UI labels
     ExeStringEntry("exe_ui_pack", 0x00468458, "forge_ui", "行囊", (0x00413B0C, 0x004140F4, 0x0041D17D), (), 48, "Bag / Pack header"),
-    ExeStringEntry("exe_ui_select_item", 0x00468460, "forge_ui", "選擇物品", (0x0041381E,), (), 72, "Forge: Select Item"),
-    ExeStringEntry("exe_ui_preview", 0x0046846C, "forge_ui", "結果預測", (0x00413E02,), (), 72, "Forge: Result Preview"),
+    ExeStringEntry("exe_ui_select_item", 0x00468460, "forge_ui", "選擇物品", (0x0041381E,), (), 48, "Forge: Select Item (0x00413897 uses unsigned shr on 48 - strlen*6 -> <= 8 ASCII chars)"),
+    ExeStringEntry("exe_ui_preview", 0x0046846C, "forge_ui", "結果預測", (0x00413E02,), (), 48, "Forge: Result Preview (0x00413E6A uses unsigned shr on 48 - strlen*6 -> <= 8 ASCII chars)"),
     ExeStringEntry("exe_ui_forge_into", 0x00468478, "forge_ui", "煉化成%s", (0x00414772,), (), 120, "Forge result format (%s = item name)"),
     # Item action sub-menus (12 ptr slots @ 0x004688D4..0x00468900)
     ExeStringEntry("exe_act_give", 0x00468924, "item_action", "給予", (), (0x004688D4, 0x004688E0), 36, "Item menu: Give"),

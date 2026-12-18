@@ -25,6 +25,8 @@ tmp/
 *.redb
 *.redb-lock
 traducao/*/extracted/
+traducao/*/.gametrans/insert/
+traducao/*/.gametrans/vision/
 
 # Segredos e ambiente local
 .env

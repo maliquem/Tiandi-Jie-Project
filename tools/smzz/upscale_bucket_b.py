@@ -23,7 +23,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-from .localize_saf import _draw_styled_text, _inpaint_harmonic, _load_serif_font
+from .localize_saf import _draw_styled_text, _inpaint_harmonic, _load_serif_font, heal_gameover_plaque
 from .saf_codec import SAF_HEADER_SIZE, SAF_MAGIC, SafArchive, decode_picture_rgba, parse_saf_bytes
 
 # Exact lowercase relative-path exclusions / inclusions defining the 92 Bucket-B files.
@@ -313,8 +313,8 @@ def build_gameover_en_4x_frames(zh_go_arch: SafArchive) -> Dict[int, np.ndarray]
     tm_dil = np.array(
         Image.fromarray((text_mask_full.astype(np.uint8) * 255), mode="L").filter(ImageFilter.MaxFilter(9))
     ) > 128
-    tm_dil[:13, :] = False
-    tm_dil[181:, :] = False
+    tm_dil[:25, :] = False
+    tm_dil[171:, :] = False
     tm_dil[:, :104] = False
     tm_dil[:, 210:] = False
 
@@ -363,8 +363,7 @@ def build_gameover_en_4x_frames(zh_go_arch: SafArchive) -> Dict[int, np.ndarray]
         )
         flank_opaque = (arr[40:150, 75:105, 3] >= 128).mean() > 0.35
         if flank_opaque:
-            healed = _inpaint_harmonic(arr, tm_dil, iterations=90)
-            healed[:, :, 3][tm_dil] = 255
+            healed = heal_gameover_plaque(arr, tm_dil)
         else:
             healed = arr.copy()
             healed[tm_dil] = (0, 0, 0, 0)

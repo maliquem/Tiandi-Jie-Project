@@ -74,7 +74,12 @@ std::vector<uint8_t> g_rgbaScratch;
 
 std::mutex g_binkMutex;
 std::vector<VirtualBinkBuffer*> g_virtualBinkBuffers;
+std::vector<uint8_t> g_qaSeekSeedPixels;
+uint32_t g_qaSeekSeedWidth = 0u;
+uint32_t g_qaSeekSeedHeight = 0u;
+uint32_t g_qaSeekSeedPitch = 0u;
 std::atomic<uint64_t> g_lastBinkBlitTickMs{0};
+std::atomic<bool> g_qaMovieRedirected{false};
 void* g_activeBinkHandle = nullptr;
 std::string g_activeBinkMovie;
 int g_binkFallbackFrame = 0;
@@ -152,6 +157,7 @@ using FnBinkBufferCheckWinPos = int32_t(WINAPI*)(void*, int32_t*, int32_t*);
 using FnBinkSetSoundSystem = int32_t(WINAPI*)(void*, uint32_t);
 using FnBinkOpen = void*(WINAPI*)(const char*, uint32_t);
 using FnBinkClose = void(WINAPI*)(void*);
+using FnBinkWait = int32_t(WINAPI*)(void*);
 using FnAilStartStream = void(WINAPI*)(void*);
 using FnAilStartSample = void(WINAPI*)(void*);
 
@@ -184,6 +190,8 @@ FnBinkBufferCheckWinPos g_origBinkBufferCheckWinPos = nullptr;
 FnBinkSetSoundSystem g_origBinkSetSoundSystem = nullptr;
 FnBinkOpen g_origBinkOpen = nullptr;
 FnBinkClose g_origBinkClose = nullptr;
+FnBinkWait g_origBinkWait = nullptr;
+std::atomic<bool> g_qaMovieReachedTarget{false};
 FnAilStartStream g_origAilStartStream = nullptr;
 FnAilStartSample g_origAilStartSample = nullptr;
 
@@ -201,17 +209,25 @@ bool matches_virtual_cd_root(LPCSTR rootPath) {
 }
 
 void compute_window_rect(int clientW, int clientH, bool fullscreen, bool headless, DWORD& outStyle, RECT& outRect) {
+    if (headless) {
+        // Borderless invisible popup guarantees exact configured client dimensions (e.g. 1920x1080)
+        // independent of desktop taskbar work-area clamping.
+        outStyle = WS_POPUP;
+        outRect = RECT{0, 0, std::max(320, clientW), std::max(200, clientH)};
+        return;
+    }
+
     HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi{sizeof(MONITORINFO)};
     GetMonitorInfoW(mon, &mi);
 
-    if (fullscreen && !headless) {
+    if (fullscreen) {
         outStyle = WS_POPUP | WS_VISIBLE;
         outRect = mi.rcMonitor;
         return;
     }
 
-    outStyle = headless ? WS_OVERLAPPEDWINDOW : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+    outStyle = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
     const int workW = mi.rcWork.right - mi.rcWork.left;
     const int workH = mi.rcWork.bottom - mi.rcWork.top;
     int w = std::min(clientW, workW);
@@ -764,10 +780,16 @@ void* WINAPI Hook_BinkBufferOpen(HWND wnd, uint32_t width, uint32_t height, uint
         vb->surfaceType = static_cast<uint32_t>(BinkPixelFormat::Rgb565);
         vb->bufferPitch = ((width * 2u + 3u) & ~3u);
         vb->pixels.assign(static_cast<size_t>(vb->bufferPitch) * static_cast<size_t>(height), 0u);
-        vb->buffer = vb->pixels.data();
-        vb->submittedOnce = false;
         {
             std::lock_guard<std::mutex> lk(g_binkMutex);
+            if (!g_qaSeekSeedPixels.empty() && g_qaSeekSeedWidth == width && g_qaSeekSeedHeight == height &&
+                g_qaSeekSeedPitch == vb->bufferPitch && g_qaSeekSeedPixels.size() == vb->pixels.size()) {
+                // Seed buffer with decoded frame target-1 so static blocks untouched by frame target aren't black.
+                vb->pixels = g_qaSeekSeedPixels;
+                g_qaSeekSeedPixels.clear();
+            }
+            vb->buffer = vb->pixels.data();
+            vb->submittedOnce = false;
             g_virtualBinkBuffers.push_back(vb);
         }
         return vb;
@@ -826,6 +848,7 @@ void WINAPI Hook_BinkBufferBlit(void* buf, const void* rects, uint32_t numRects)
             isVirtual = true;
             VirtualBinkBuffer* vb = *it;
             if (g_presenterActive.load(std::memory_order_acquire) && (numRects > 0 || !vb->submittedOnce)) {
+                curFrame = read_active_bink_frame_locked();
                 const int w = static_cast<int>(vb->width);
                 const int h = static_cast<int>(vb->height);
                 submitRgba.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
@@ -838,7 +861,6 @@ void WINAPI Hook_BinkBufferBlit(void* buf, const void* rects, uint32_t numRects)
                     vb->submittedOnce = true;
                     submitW = w;
                     submitH = h;
-                    curFrame = read_active_bink_frame_locked();
                     movieName = g_activeBinkMovie;
                     shouldSubmit = true;
                 }
@@ -898,14 +920,124 @@ int32_t WINAPI Hook_BinkSetSoundSystem(void* openFn, uint32_t param) {
     return g_origBinkSetSoundSystem ? g_origBinkSetSoundSystem(openFn, param) : 0;
 }
 
+bool is_safe_relative_qa_movie(const std::string& raw, std::string& outRel) {
+    if (raw.empty()) return false;
+    std::string rel = raw;
+    for (char& c : rel) {
+        if (static_cast<unsigned char>(c) < 0x20u || c == ':' || c == '*' || c == '?') return false;
+        if (c == '/') c = '\\';
+    }
+    if (rel.front() == '\\') return false;
+    size_t pos = 0;
+    while (pos <= rel.size()) {
+        const size_t next = rel.find('\\', pos);
+        const std::string seg = (next == std::string::npos) ? rel.substr(pos) : rel.substr(pos, next - pos);
+        if (seg == "..") return false;
+        if (next == std::string::npos) break;
+        pos = next + 1;
+    }
+    outRel = std::move(rel);
+    return true;
+}
+
+bool read_bink_header_seh(void* handle, uint32_t& outW, uint32_t& outH, uint32_t& outFrames) {
+    __try {
+        const auto* raw = static_cast<const uint8_t*>(handle);
+        outW = *reinterpret_cast<const uint32_t*>(raw + 0x00u);
+        outH = *reinterpret_cast<const uint32_t*>(raw + 0x04u);
+        outFrames = *reinterpret_cast<const uint32_t*>(raw + 0x10u);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool seek_bink_seed_loop_seh(
+    void* handle,
+    uint32_t target,
+    void* seedPtr,
+    int32_t pitch,
+    uint32_t height,
+    int32_t(WINAPI* fnDo)(void*),
+    void(WINAPI* fnNext)(void*),
+    int32_t(WINAPI* fnCopy)(void*, void*, int32_t, uint32_t, uint32_t, uint32_t, uint32_t)) {
+    __try {
+        for (uint32_t f = 1u; f < target; ++f) {
+            fnDo(handle);
+            fnCopy(handle, seedPtr, pitch, height, 0u, 0u,
+                   static_cast<uint32_t>(BinkPixelFormat::Rgb565));
+            fnNext(handle);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool seek_bink_and_seed_buffer(void* handle, int targetFrame) {
+    if (!handle || targetFrame <= 1) return false;
+    HMODULE binkMod = GetModuleHandleW(L"binkw32.dll");
+    if (!binkMod) return false;
+    using FnBinkDoFrame = int32_t(WINAPI*)(void*);
+    using FnBinkNextFrame = void(WINAPI*)(void*);
+    using FnBinkCopyToBuffer = int32_t(WINAPI*)(void*, void*, int32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+    auto fnDo = reinterpret_cast<FnBinkDoFrame>(GetProcAddress(binkMod, "_BinkDoFrame@4"));
+    auto fnNext = reinterpret_cast<FnBinkNextFrame>(GetProcAddress(binkMod, "_BinkNextFrame@4"));
+    auto fnCopy = reinterpret_cast<FnBinkCopyToBuffer>(GetProcAddress(binkMod, "_BinkCopyToBuffer@28"));
+    if (!fnDo || !fnNext || !fnCopy) return false;
+
+    uint32_t width = 0u, height = 0u, totalFrames = 0u;
+    if (!read_bink_header_seh(handle, width, height, totalFrames)) return false;
+    if (width == 0u || width > 2048u || height == 0u || height > 2048u || totalFrames < 2u || totalFrames > 200000u) {
+        return false;
+    }
+    const uint32_t target = std::min<uint32_t>(static_cast<uint32_t>(targetFrame), totalFrames);
+    const uint32_t pitch = ((width * 2u + 3u) & ~3u);
+    std::vector<uint8_t> seed(static_cast<size_t>(pitch) * static_cast<size_t>(height), 0u);
+    if (!seek_bink_seed_loop_seh(handle, target, seed.data(), static_cast<int32_t>(pitch), height, fnDo, fnNext, fnCopy)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(g_binkMutex);
+    g_qaSeekSeedPixels = std::move(seed);
+    g_qaSeekSeedWidth = width;
+    g_qaSeekSeedHeight = height;
+    g_qaSeekSeedPitch = pitch;
+    return true;
+}
+
 void* WINAPI Hook_BinkOpen(const char* name, uint32_t flags) {
+    ensure_config_loaded();
+    std::string overridePath;
+    std::string effectiveLabel = name ? std::string(name) : std::string{};
+    bool didQaRedirect = false;
+    std::string safeRel;
+    if (g_cfg.headless && !g_exeDirA.empty() && is_safe_relative_qa_movie(g_cfg.qaMovie, safeRel) &&
+        !g_qaMovieRedirected.exchange(true, std::memory_order_acq_rel)) {
+        overridePath = g_exeDirA + "\\" + safeRel;
+        name = overridePath.c_str();
+        effectiveLabel = safeRel;
+        didQaRedirect = true;
+    }
+    if (g_cfg.headless) {
+        if (HMODULE binkMod = GetModuleHandleW(L"binkw32.dll")) {
+            using FnBinkSetSoundTrack = void(WINAPI*)(uint32_t);
+            if (auto fnTrack = reinterpret_cast<FnBinkSetSoundTrack>(GetProcAddress(binkMod, "_BinkSetSoundTrack@4"))) {
+                fnTrack(0xFFFFFFFFu);
+                flags |= 0x00004000u;
+            }
+        }
+    }
     void* handle = g_origBinkOpen ? g_origBinkOpen(name, flags) : nullptr;
     if (handle) {
+        if (didQaRedirect && g_cfg.qaMovieFrame > 1) {
+            seek_bink_and_seed_buffer(handle, g_cfg.qaMovieFrame);
+        }
+        g_qaMovieReachedTarget.store(true, std::memory_order_release);
         clear_active_hd_quads();
         std::lock_guard<std::mutex> lk(g_binkMutex);
         g_activeBinkHandle = handle;
-        g_activeBinkMovie = name ? std::string(name) : std::string{};
-        g_binkFallbackFrame = 0;
+        g_activeBinkMovie = effectiveLabel;
+        g_binkFallbackFrame = (didQaRedirect && g_cfg.qaMovieFrame > 1) ? (g_cfg.qaMovieFrame - 1) : 0;
     }
     return handle;
 }
@@ -923,6 +1055,25 @@ void WINAPI Hook_BinkClose(void* handle) {
     if (g_origBinkClose) {
         g_origBinkClose(handle);
     }
+}
+
+int32_t WINAPI Hook_BinkWait(void* handle) {
+    if (g_cfg.headless && g_cfg.qaMovieFrame > 1 && g_qaMovieRedirected.load(std::memory_order_acquire)) {
+        // Turbo fast-forward frames 1..qaMovieFrame-1 so Bink decodes every delta into VirtualBinkBuffer,
+        // then pace at ~33ms once target frame is reached for clean deterministic QA capture.
+        if (!g_qaMovieReachedTarget.load(std::memory_order_acquire)) {
+            return 0;
+        }
+        static std::atomic<uint64_t> s_lastStepMs{0};
+        const uint64_t now = GetTickCount64();
+        const uint64_t prev = s_lastStepMs.load(std::memory_order_relaxed);
+        if (prev != 0u && now >= prev && (now - prev) < 33u) {
+            return 1;
+        }
+        s_lastStepMs.store(now, std::memory_order_relaxed);
+        return 0;
+    }
+    return g_origBinkWait ? g_origBinkWait(handle) : 0;
 }
 
 void WINAPI Hook_AilStartStream(void* stream) {
@@ -1042,6 +1193,8 @@ void install_runtime_hooks(HMODULE selfDll) {
                      reinterpret_cast<void**>(&g_origBinkOpen));
     patch_module_iat(mainExe, "binkw32.dll", "_BinkClose@4", reinterpret_cast<void*>(Hook_BinkClose),
                      reinterpret_cast<void**>(&g_origBinkClose));
+    patch_module_iat(mainExe, "binkw32.dll", "_BinkWait@4", reinterpret_cast<void*>(Hook_BinkWait),
+                     reinterpret_cast<void**>(&g_origBinkWait));
 
     // Silent audio playback hooks (active only when --headless / headless=1 is requested).
     patch_module_iat(mainExe, "mss32.dll", "_AIL_start_stream@4", reinterpret_cast<void*>(Hook_AilStartStream),

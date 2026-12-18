@@ -152,10 +152,20 @@ std::string parse_string_flag_from_cmdline(const std::wstring& cmdLine, const st
             }
         }
         if (valPos >= cmdLine.size()) break;
-        size_t end = cmdLine.find_first_of(L" \t", valPos);
-        std::wstring val = (end == std::wstring::npos) ? cmdLine.substr(valPos) : cmdLine.substr(valPos, end - valPos);
+        std::wstring val;
+        size_t nextPos = cmdLine.size();
+        if (cmdLine[valPos] == L'"') {
+            ++valPos;
+            size_t end = cmdLine.find(L'"', valPos);
+            val = (end == std::wstring::npos) ? cmdLine.substr(valPos) : cmdLine.substr(valPos, end - valPos);
+            nextPos = (end == std::wstring::npos) ? cmdLine.size() : (end + 1);
+        } else {
+            size_t end = cmdLine.find_first_of(L" \t", valPos);
+            val = (end == std::wstring::npos) ? cmdLine.substr(valPos) : cmdLine.substr(valPos, end - valPos);
+            nextPos = (end == std::wstring::npos) ? cmdLine.size() : end;
+        }
         result = wide_to_utf8(val);
-        searchFrom = (end == std::wstring::npos) ? cmdLine.size() : end;
+        searchFrom = nextPos;
     }
     return result;
 }
@@ -284,6 +294,24 @@ RuntimeConfig load_runtime_config(const std::wstring& iniPath, const std::wstrin
     }
     if (std::string langCli = parse_string_flag_from_cmdline(cmdLine, L"--lang"); !langCli.empty()) {
         cfg.lang = normalize_lang(langCli, cfg.lang);
+    }
+    if (std::string crtCli = parse_string_flag_from_cmdline(cmdLine, L"--crt"); !crtCli.empty()) {
+        std::string lv = lower_ascii(trim(crtCli));
+        if (lv == "off" || lv == "0") cfg.crtMode = CrtMode::Off;
+        else if (lv == "aperture_grille" || lv == "1") cfg.crtMode = CrtMode::ApertureGrille;
+        else if (lv == "slot_mask" || lv == "2") cfg.crtMode = CrtMode::SlotMask;
+    }
+    if (std::string everyCli = parse_string_flag_from_cmdline(cmdLine, L"--qa-dump-every"); !everyCli.empty()) {
+        cfg.qaDumpEveryN = parse_int_clamped(everyCli, cfg.qaDumpEveryN, 1, 10000);
+    }
+    if (std::string maxCli = parse_string_flag_from_cmdline(cmdLine, L"--qa-dump-max"); !maxCli.empty()) {
+        cfg.qaDumpMaxFrames = parse_int_clamped(maxCli, cfg.qaDumpMaxFrames, 1, 10000);
+    }
+    if (std::string mvCli = parse_string_flag_from_cmdline(cmdLine, L"--qa-movie"); !mvCli.empty()) {
+        cfg.qaMovie = trim(mvCli);
+    }
+    if (std::string mfCli = parse_string_flag_from_cmdline(cmdLine, L"--qa-movie-frame"); !mfCli.empty()) {
+        cfg.qaMovieFrame = parse_int_clamped(mfCli, 0, 0, 100000);
     }
     return cfg;
 }

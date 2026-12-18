@@ -311,13 +311,6 @@ ActiveSceneMode detect_scene_seh(const uint8_t* base, int* outActiveMapPixelW) {
     int foundMapPixelW = 0;
     ActiveSceneMode result = ActiveSceneMode::Fixed43_320;
     __try {
-        const uint32_t binkHandle = *reinterpret_cast<const uint32_t*>(base + kRvaBinkHandle);
-        const uint32_t binkBuf = *reinterpret_cast<const uint32_t*>(base + kRvaBinkBuf);
-        if (binkHandle != 0 || binkBuf != 0) {
-            if (outActiveMapPixelW) *outActiveMapPixelW = 0;
-            return ActiveSceneMode::Fixed43_320;
-        }
-
         const auto* slots = reinterpret_cast<const ProcSlot*>(base + kRvaProcTable);
         bool hasVisibleMap = false;
 
@@ -328,8 +321,18 @@ ActiveSceneMode detect_scene_seh(const uint8_t* base, int* outActiveMapPixelW) {
             auto* proc = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(slots[i].procPtr));
             const uint32_t vtbl = *reinterpret_cast<const uint32_t*>(proc);
 
-            if (vtbl == kVtblCBinkPlayer ||
-                vtbl == kVtblCTitleSystem ||
+            // CBinkPlayer leaves itself registered (and global Bink handles non-null) after a skipped/finished
+            // intro FMV, setting state [+0x10] = -1 (0x0040386A). Only treat it as active while state >= 0.
+            if (vtbl == kVtblCBinkPlayer) {
+                const int32_t binkState = *reinterpret_cast<const int32_t*>(proc + 0x10);
+                if (binkState >= 0) {
+                    if (outActiveMapPixelW) *outActiveMapPixelW = 0;
+                    return ActiveSceneMode::Fixed43_320;
+                }
+                continue;
+            }
+
+            if (vtbl == kVtblCTitleSystem ||
                 vtbl == kVtblCCampProcessor ||
                 vtbl == kVtblCGoPro ||
                 vtbl == kVtblCShoPro ||

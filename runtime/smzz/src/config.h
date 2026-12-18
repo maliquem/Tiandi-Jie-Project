@@ -32,6 +32,8 @@ struct RuntimeConfig {
     std::string qaDumpDir;
     int qaDumpEveryN = 1;
     int qaDumpMaxFrames = 60;
+    std::string qaMovie;
+    int qaMovieFrame = 0;
 };
 
 RuntimeConfig parse_config_text(const std::string& iniText);
