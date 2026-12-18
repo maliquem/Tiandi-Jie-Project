@@ -1,6 +1,7 @@
 #include "d3d11_presenter.h"
 
 #include "png_writer.h"
+#include "runtime_util.h"
 
 #include <d3dcompiler.h>
 #include <mmsystem.h>
@@ -21,13 +22,31 @@ struct alignas(16) PresentCB {
     float scanlineStrength;
     float maskStrength;
     float bloomStrength;
-    float pad0;
-    float pad1;
+    float logicalH;
+    int32_t isHd4x;
 };
 static_assert(sizeof(PresentCB) == 32, "PresentCB must be 16-byte aligned");
 
-// Embedded HLSL: sharp anti-shimmer pixel sampling + optional Trinitron Aperture Grille / Slot Mask CRT.
-// Never blurs or upscales pixel art; preserves exact texel boundaries at 1080p and 4K.
+struct alignas(16) HdOverlayCB {
+    float srcW;
+    float srcH;
+    float dstX;
+    float dstY;
+    float quadW;
+    float quadH;
+    float srcX;
+    float srcY;
+    float picW;
+    float picH;
+    float fadeScale;
+    float tolerance;
+};
+static_assert(sizeof(HdOverlayCB) == 48, "HdOverlayCB must be 16-byte aligned");
+
+// Embedded HLSL:
+//   - VSMain / PSMain: sharp anti-shimmer 1x pixel art + optional 4x HD sampling + 200-line CRT presets.
+//   - VSHdQuadMain / PSHdOverlayMain: 4x Bucket-B illustration composition with exact 1x RGB555 occlusion.
+//   - PSSubtitleMain: high-resolution FMV subtitle overlay alpha pass.
 static constexpr const char kShaderSource[] = R"HLSL(
 cbuffer PresentCB : register(b0) {
     float2 uSrcSize;
@@ -35,24 +54,91 @@ cbuffer PresentCB : register(b0) {
     float  uScanlineStrength;
     float  uMaskStrength;
     float  uBloomStrength;
-    float2 uPad;
+    float  uLogicalH;
+    int    uIsHd4x;
+};
+
+cbuffer HdOverlayCB : register(b1) {
+    float2 uHdSrcSize;
+    float2 uQuadDstPos;
+    float2 uQuadSize;
+    float2 uQuadSrcPos;
+    float2 uPicSize;
+    float  uFadeScale;
+    float  uTolerance;
 };
 
 Texture2D    uFrameTex : register(t0);
+Texture2D    uHdTex    : register(t1);
+Texture2D    uRefTex   : register(t2);
 SamplerState uLinear   : register(s0);
+SamplerState uPoint    : register(s1);
 
 struct VSOut {
     float4 pos : SV_Position;
     float2 uv  : TEXCOORD0;
 };
 
+struct HdVSOut {
+    float4 pos      : SV_Position;
+    float2 screenUv : TEXCOORD0;
+    float2 picUv    : TEXCOORD1;
+};
+
 VSOut VSMain(uint vid : SV_VertexID) {
     VSOut o;
-    // Clockwise fullscreen triangle in D3D11 NDC: (-1,1) -> (3,1) -> (-1,-3)
     float2 pos = float2((vid == 1) ? 3.0 : -1.0, (vid == 2) ? -3.0 : 1.0);
     o.pos = float4(pos, 0.0, 1.0);
     o.uv  = float2((pos.x + 1.0) * 0.5, (1.0 - pos.y) * 0.5);
     return o;
+}
+
+HdVSOut VSHdQuadMain(uint vid : SV_VertexID) {
+    // 2 triangles covering [uQuadDstPos .. uQuadDstPos + uQuadSize] in logical screen space
+    float2 corner = float2(0.0, 0.0);
+    if (vid == 1 || vid == 3 || vid == 4) corner.x = 1.0;
+    if (vid == 2 || vid == 4 || vid == 5) corner.y = 1.0;
+
+    float2 scrPx = uQuadDstPos + corner * uQuadSize;
+    float2 scrUv = scrPx / uHdSrcSize;
+    float2 ndc = float2(scrUv.x * 2.0 - 1.0, 1.0 - scrUv.y * 2.0);
+
+    HdVSOut o;
+    o.pos = float4(ndc, 0.0, 1.0);
+    o.screenUv = scrUv;
+    o.picUv = (uQuadSrcPos + corner * uQuadSize) / uPicSize;
+    return o;
+}
+
+float4 PSHdOverlayMain(HdVSOut inp) : SV_Target {
+    if (inp.screenUv.x < 0.0 || inp.screenUv.x >= 1.0 || inp.screenUv.y < 0.0 || inp.screenUv.y >= 1.0) {
+        discard;
+    }
+    if (inp.picUv.x < 0.0 || inp.picUv.x >= 1.0 || inp.picUv.y < 0.0 || inp.picUv.y >= 1.0) {
+        discard;
+    }
+
+    float4 ref = uRefTex.Sample(uPoint, inp.picUv);
+    if (ref.a < 0.5) {
+        discard;
+    }
+
+    float3 fb = uFrameTex.Sample(uPoint, inp.screenUv).rgb;
+    float3 expected = ref.rgb * uFadeScale;
+    float3 diff = abs(fb - expected);
+    if (max(diff.r, max(diff.g, diff.b)) > uTolerance) {
+        discard;
+    }
+
+    float4 hd = uHdTex.Sample(uLinear, inp.picUv);
+    if (hd.a < 0.02) {
+        discard;
+    }
+    return float4(saturate(hd.rgb * uFadeScale), hd.a);
+}
+
+float4 PSSubtitleMain(VSOut inp) : SV_Target {
+    return uFrameTex.Sample(uLinear, inp.uv);
 }
 
 float2 SharpPixelUV(float2 uv, float2 srcSize) {
@@ -72,7 +158,7 @@ float3 ToSrgb(float3 c) {
 }
 
 float4 PSMain(VSOut inp) : SV_Target {
-    float2 uv = SharpPixelUV(inp.uv, uSrcSize);
+    float2 uv = (uIsHd4x != 0) ? inp.uv : SharpPixelUV(inp.uv, uSrcSize);
     float3 srgb = uFrameTex.Sample(uLinear, uv).rgb;
 
     if (uCrtMode == 0) {
@@ -81,15 +167,15 @@ float4 PSMain(VSOut inp) : SV_Target {
 
     float3 lin = ToLinear(srgb);
 
-    // Subtle horizontal phosphor glow in linear light (keeps pixel edges sharp).
+    // Subtle horizontal phosphor glow in linear light.
     float2 dx = float2(1.0 / uSrcSize.x, 0.0);
     float3 leftLin  = ToLinear(uFrameTex.Sample(uLinear, uv - dx).rgb);
     float3 rightLin = ToLinear(uFrameTex.Sample(uLinear, uv + dx).rgb);
     float3 glow = (leftLin + rightLin) * 0.5;
     lin = lerp(lin, max(lin, glow), uBloomStrength);
 
-    // 200-line CRT scanline beam profile: brighter texels slightly widen the beam.
-    float scanPhase = frac(inp.uv.y * uSrcSize.y) - 0.5;
+    // Authentic 200-line CRT scanline beam profile even when sampling 4x HD composite.
+    float scanPhase = frac(inp.uv.y * uLogicalH) - 0.5;
     float luma = dot(lin, float3(0.2126, 0.7152, 0.0722));
     float beamWidth = lerp(0.32, 0.46, saturate(luma));
     float dist = abs(scanPhase) / beamWidth;
@@ -104,13 +190,11 @@ float4 PSMain(VSOut inp) : SV_Target {
     float mHi  = 1.0 + uMaskStrength * 0.35;
 
     if (uCrtMode == 1) {
-        // Aperture Grille (Trinitron vertical RGB phosphor stripes)
         int col = int(px.x) % 3;
         mask = (col == 0) ? float3(mHi, mLow, mLow)
              : (col == 1) ? float3(mLow, mHi, mLow)
                           : float3(mLow, mLow, mHi);
     } else {
-        // Slot Mask (staggered RGB triad bricks)
         int rowBlock = int(px.y) / 2;
         int col = (int(px.x) + (rowBlock & 1) * 1) % 3;
         float slotGap = ((int(px.y) % 2) == 1 && ((int(px.x) / 3 + rowBlock) & 1) == 0) ? (1.0 - uMaskStrength * 0.4) : 1.0;
@@ -125,11 +209,7 @@ float4 PSMain(VSOut inp) : SV_Target {
 )HLSL";
 
 std::filesystem::path utf8_to_fs_path(const std::string& utf8) {
-    const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
-    if (needed <= 0) return std::filesystem::path(utf8);
-    std::wstring wide(static_cast<size_t>(needed), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), wide.data(), needed);
-    return std::filesystem::path(wide);
+    return std::filesystem::path(utf8_to_wstring(utf8));
 }
 
 std::string build_dump_file_path(const std::string& dirUtf8, int frameIndex) {
@@ -141,6 +221,148 @@ std::string build_dump_file_path(const std::string& dirUtf8, int frameIndex) {
     }
     out.append(name);
     return out;
+}
+
+// Rasterizes crisp high-resolution antialiased English FMV subtitles using Win32 GDI into RGBA8 (1440x240).
+bool rasterize_subtitle_rgba8(
+    const std::string& textUtf8,
+    bool maskBottomBar,
+    int width,
+    int height,
+    std::vector<uint8_t>& outRgba8) {
+    outRgba8.assign(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u, 0u);
+    if (textUtf8.empty() || width <= 0 || height <= 0) return false;
+
+    std::wstring textW = utf8_to_wstring(textUtf8);
+    HDC memDc = CreateCompatibleDC(nullptr);
+    if (!memDc) return false;
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height; // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        DeleteDC(memDc);
+        return false;
+    }
+
+    HGDIOBJ oldBmp = SelectObject(memDc, bmp);
+    std::memset(bits, 0, static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
+
+    const bool multiLine = (textW.find(L'\n') != std::wstring::npos) || (textW.size() > 52u);
+    const int fontPx = multiLine ? 36 : 44;
+    HFONT font = CreateFontW(
+        -fontPx, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+        DEFAULT_PITCH | FF_ROMAN, L"Georgia");
+    if (!font) {
+        font = CreateFontW(
+            -fontPx, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+            DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    }
+    HGDIOBJ oldFont = font ? SelectObject(memDc, font) : nullptr;
+
+    SetBkMode(memDc, TRANSPARENT);
+    SetTextColor(memDc, RGB(255, 255, 255));
+
+    RECT calcRc{40, 0, width - 40, height};
+    const int textH = DrawTextW(
+        memDc, textW.c_str(), static_cast<int>(textW.size()),
+        &calcRc, DT_CENTER | DT_WORDBREAK | DT_CALCRECT);
+    const int topY = std::max(16, (height - textH) / 2);
+    RECT drawRc{40, topY, width - 40, std::min(height - 8, topY + textH + 8)};
+    DrawTextW(
+        memDc, textW.c_str(), static_cast<int>(textW.size()),
+        &drawRc, DT_CENTER | DT_WORDBREAK);
+    GdiFlush();
+
+    // Extract glyph coverage mask + bounding box for sleek cinema pill
+    const auto* src = static_cast<const uint8_t*>(bits);
+    std::vector<uint8_t> cov(static_cast<size_t>(width) * static_cast<size_t>(height), 0u);
+    int minX = width, minY = height, maxX = -1, maxY = -1;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const size_t idx = static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x);
+            const uint8_t c = src[idx * 4u + 1u]; // G channel of white-on-black antialiased text
+            cov[idx] = c;
+            if (c > 8u) {
+                minX = std::min(minX, x);
+                minY = std::min(minY, y);
+                maxX = std::max(maxX, x);
+                maxY = std::max(maxY, y);
+            }
+        }
+    }
+
+    if (oldFont) SelectObject(memDc, oldFont);
+    if (font) DeleteObject(font);
+    SelectObject(memDc, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(memDc);
+
+    // Draw background bar (solid opaque dark band if masking burned-in ZH subtitles, else sleek translucent pill)
+    const int bgX0 = maskBottomBar ? 0 : std::max(16, minX - 36);
+    const int bgX1 = maskBottomBar ? width : std::min(width - 16, maxX + 36);
+    const int bgY0 = maskBottomBar ? 0 : std::max(4, minY - 18);
+    const int bgY1 = maskBottomBar ? height : std::min(height - 4, maxY + 18);
+    const uint8_t bgAlpha = maskBottomBar ? 245u : 196u;
+
+    for (int y = bgY0; y < bgY1; ++y) {
+        for (int x = bgX0; x < bgX1; ++x) {
+            const size_t o = (static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)) * 4u;
+            outRgba8[o + 0u] = 8u;
+            outRgba8[o + 1u] = 9u;
+            outRgba8[o + 2u] = 14u;
+            outRgba8[o + 3u] = bgAlpha;
+        }
+    }
+
+    // Composite 2px dark outline/shadow + crisp warm-ivory text
+    if (maxX >= minX && maxY >= minY) {
+        const int ry0 = std::max(0, minY - 3);
+        const int ry1 = std::min(height, maxY + 4);
+        const int rx0 = std::max(0, minX - 3);
+        const int rx1 = std::min(width, maxX + 4);
+        for (int y = ry0; y < ry1; ++y) {
+            for (int x = rx0; x < rx1; ++x) {
+                uint8_t outline = 0u;
+                for (int dy = -2; dy <= 2; ++dy) {
+                    const int ny = y + dy;
+                    if (ny < 0 || ny >= height) continue;
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        const int nx = x + dx;
+                        if (nx < 0 || nx >= width) continue;
+                        outline = std::max(outline, cov[static_cast<size_t>(ny) * static_cast<size_t>(width) + static_cast<size_t>(nx)]);
+                    }
+                }
+                const uint8_t fg = cov[static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)];
+                if (outline == 0u && fg == 0u) continue;
+
+                const size_t o = (static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)) * 4u;
+                // Blend dark outline over bar, then warm-white glyph over outline
+                const float fa = static_cast<float>(fg) / 255.0f;
+                const float oa = static_cast<float>(outline) / 255.0f;
+                const float ba = static_cast<float>(outRgba8[o + 3u]) / 255.0f;
+                const float outA = std::min(1.0f, std::max({ba, oa * 0.95f, fa}));
+                const float baseR = outRgba8[o + 0u] * (1.0f - oa * 0.9f) + 4.0f * (oa * 0.9f);
+                const float baseG = outRgba8[o + 1u] * (1.0f - oa * 0.9f) + 4.0f * (oa * 0.9f);
+                const float baseB = outRgba8[o + 2u] * (1.0f - oa * 0.9f) + 6.0f * (oa * 0.9f);
+                outRgba8[o + 0u] = static_cast<uint8_t>(std::clamp(baseR * (1.0f - fa) + 252.0f * fa, 0.0f, 255.0f));
+                outRgba8[o + 1u] = static_cast<uint8_t>(std::clamp(baseG * (1.0f - fa) + 247.0f * fa, 0.0f, 255.0f));
+                outRgba8[o + 2u] = static_cast<uint8_t>(std::clamp(baseB * (1.0f - fa) + 234.0f * fa, 0.0f, 255.0f));
+                outRgba8[o + 3u] = static_cast<uint8_t>(std::clamp(outA * 255.0f, 0.0f, 255.0f));
+            }
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -170,30 +392,35 @@ bool D3D11Presenter::create_device_and_shaders() {
         return false;
     }
 
-    Microsoft::WRL::ComPtr<ID3DBlob> vsBlob, psBlob, errBlob;
-    hr = D3DCompile(
-        kShaderSource, std::strlen(kShaderSource), "smzz_crt.hlsl",
-        nullptr, nullptr, "VSMain", "vs_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
-        &vsBlob, &errBlob);
-    if (FAILED(hr)) {
-        m_lastError = errBlob ? std::string(static_cast<const char*>(errBlob->GetBufferPointer()), errBlob->GetBufferSize())
-                              : "VS compilation failed";
-        return false;
-    }
+    auto compile_shader = [&](const char* entry, const char* target, Microsoft::WRL::ComPtr<ID3DBlob>& outBlob) -> bool {
+        Microsoft::WRL::ComPtr<ID3DBlob> errBlob;
+        HRESULT chr = D3DCompile(
+            kShaderSource, std::strlen(kShaderSource), "smzz_crt.hlsl",
+            nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+            &outBlob, &errBlob);
+        if (FAILED(chr)) {
+            m_lastError = errBlob
+                              ? std::string(static_cast<const char*>(errBlob->GetBufferPointer()), errBlob->GetBufferSize())
+                              : (std::string("Shader compilation failed: ") + entry);
+            return false;
+        }
+        return true;
+    };
 
-    errBlob.Reset();
-    hr = D3DCompile(
-        kShaderSource, std::strlen(kShaderSource), "smzz_crt.hlsl",
-        nullptr, nullptr, "PSMain", "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
-        &psBlob, &errBlob);
-    if (FAILED(hr)) {
-        m_lastError = errBlob ? std::string(static_cast<const char*>(errBlob->GetBufferPointer()), errBlob->GetBufferSize())
-                              : "PS compilation failed";
+    Microsoft::WRL::ComPtr<ID3DBlob> vsBlob, psBlob, hdVsBlob, hdPsBlob, subPsBlob;
+    if (!compile_shader("VSMain", "vs_4_0", vsBlob) ||
+        !compile_shader("PSMain", "ps_4_0", psBlob) ||
+        !compile_shader("VSHdQuadMain", "vs_4_0", hdVsBlob) ||
+        !compile_shader("PSHdOverlayMain", "ps_4_0", hdPsBlob) ||
+        !compile_shader("PSSubtitleMain", "ps_4_0", subPsBlob)) {
         return false;
     }
 
     if (FAILED(m_device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_vs)) ||
-        FAILED(m_device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_ps))) {
+        FAILED(m_device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_ps)) ||
+        FAILED(m_device->CreateVertexShader(hdVsBlob->GetBufferPointer(), hdVsBlob->GetBufferSize(), nullptr, &m_hdVs)) ||
+        FAILED(m_device->CreatePixelShader(hdPsBlob->GetBufferPointer(), hdPsBlob->GetBufferSize(), nullptr, &m_hdPs)) ||
+        FAILED(m_device->CreatePixelShader(subPsBlob->GetBufferPointer(), subPsBlob->GetBufferSize(), nullptr, &m_subPs))) {
         m_lastError = "CreateVertexShader/CreatePixelShader failed";
         return false;
     }
@@ -208,6 +435,12 @@ bool D3D11Presenter::create_device_and_shaders() {
         return false;
     }
 
+    cbDesc.ByteWidth = sizeof(HdOverlayCB);
+    if (FAILED(m_device->CreateBuffer(&cbDesc, nullptr, &m_hdCb))) {
+        m_lastError = "CreateBuffer(HdOverlayCB) failed";
+        return false;
+    }
+
     D3D11_SAMPLER_DESC sampDesc{};
     sampDesc.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
     sampDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -215,7 +448,27 @@ bool D3D11Presenter::create_device_and_shaders() {
     sampDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     sampDesc.MaxLOD = D3D11_FLOAT32_MAX;
     if (FAILED(m_device->CreateSamplerState(&sampDesc, &m_sampler))) {
-        m_lastError = "CreateSamplerState failed";
+        m_lastError = "CreateSamplerState(linear) failed";
+        return false;
+    }
+
+    sampDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    if (FAILED(m_device->CreateSamplerState(&sampDesc, &m_pointSampler))) {
+        m_lastError = "CreateSamplerState(point) failed";
+        return false;
+    }
+
+    D3D11_BLEND_DESC blendDesc{};
+    blendDesc.RenderTarget[0].BlendEnable = TRUE;
+    blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    blendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+    blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (FAILED(m_device->CreateBlendState(&blendDesc, &m_alphaBlend))) {
+        m_lastError = "CreateBlendState failed";
         return false;
     }
 
@@ -245,6 +498,35 @@ bool D3D11Presenter::ensure_source_texture(int srcW, int srcH) {
     }
     m_srcTexW = srcW;
     m_srcTexH = srcH;
+    return true;
+}
+
+bool D3D11Presenter::ensure_composite_target(int compW, int compH) {
+    if (m_compTex && m_compW == compW && m_compH == compH) return true;
+    m_compSrv.Reset();
+    m_compRtv.Reset();
+    m_compTex.Reset();
+    m_compW = 0;
+    m_compH = 0;
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(compW);
+    td.Height = static_cast<UINT>(compH);
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
+    if (FAILED(m_device->CreateTexture2D(&td, nullptr, &m_compTex)) ||
+        FAILED(m_device->CreateRenderTargetView(m_compTex.Get(), nullptr, &m_compRtv)) ||
+        FAILED(m_device->CreateShaderResourceView(m_compTex.Get(), nullptr, &m_compSrv))) {
+        m_lastError = "Failed to create 4x HD composite render target";
+        return false;
+    }
+    m_compW = compW;
+    m_compH = compH;
     return true;
 }
 
@@ -319,13 +601,209 @@ bool D3D11Presenter::create_offscreen_targets(int outW, int outH) {
     return true;
 }
 
+D3D11Presenter::CachedGpuHdPic* D3D11Presenter::get_or_upload_hd_pic(const HdPictureData& pic) {
+    if (pic.width1x <= 0 || pic.height1x <= 0 || pic.width4x <= 0 || pic.height4x <= 0) return nullptr;
+    if (pic.rgba4x.size() < static_cast<size_t>(pic.width4x) * static_cast<size_t>(pic.height4x) * 4u) return nullptr;
+    if (pic.refRgba1x.size() < static_cast<size_t>(pic.width1x) * static_cast<size_t>(pic.height1x) * 4u) return nullptr;
+
+    auto it = m_gpuHdCache.find(pic.cacheKey);
+    if (it != m_gpuHdCache.end()) {
+        return &it->second;
+    }
+    if (m_gpuHdCache.size() >= 128u) {
+        m_gpuHdCache.clear();
+    }
+
+    CachedGpuHdPic entry{};
+    D3D11_TEXTURE2D_DESC td{};
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+    td.Width = static_cast<UINT>(pic.width4x);
+    td.Height = static_cast<UINT>(pic.height4x);
+    D3D11_SUBRESOURCE_DATA init4x{};
+    init4x.pSysMem = pic.rgba4x.data();
+    init4x.SysMemPitch = static_cast<UINT>(pic.width4x * 4);
+    if (FAILED(m_device->CreateTexture2D(&td, &init4x, &entry.hdTex)) ||
+        FAILED(m_device->CreateShaderResourceView(entry.hdTex.Get(), nullptr, &entry.hdSrv))) {
+        return nullptr;
+    }
+
+    td.Width = static_cast<UINT>(pic.width1x);
+    td.Height = static_cast<UINT>(pic.height1x);
+    D3D11_SUBRESOURCE_DATA init1x{};
+    init1x.pSysMem = pic.refRgba1x.data();
+    init1x.SysMemPitch = static_cast<UINT>(pic.width1x * 4);
+    if (FAILED(m_device->CreateTexture2D(&td, &init1x, &entry.refTex)) ||
+        FAILED(m_device->CreateShaderResourceView(entry.refTex.Get(), nullptr, &entry.refSrv))) {
+        return nullptr;
+    }
+
+    auto [inserted, _] = m_gpuHdCache.emplace(pic.cacheKey, std::move(entry));
+    return &inserted->second;
+}
+
+bool D3D11Presenter::ensure_subtitle_texture(const std::string& subtitleUtf8, bool maskBottomBar) {
+    if (subtitleUtf8.empty()) return false;
+    if (m_subSrv && m_cachedSubText == subtitleUtf8 && m_cachedSubMask == maskBottomBar) {
+        return true;
+    }
+
+    constexpr int kSubW = 1440;
+    constexpr int kSubH = 240;
+    std::vector<uint8_t> rgba;
+    if (!rasterize_subtitle_rgba8(subtitleUtf8, maskBottomBar, kSubW, kSubH, rgba)) {
+        return false;
+    }
+
+    m_subSrv.Reset();
+    m_subTex.Reset();
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = kSubW;
+    td.Height = kSubH;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+    D3D11_SUBRESOURCE_DATA init{};
+    init.pSysMem = rgba.data();
+    init.SysMemPitch = kSubW * 4u;
+    if (FAILED(m_device->CreateTexture2D(&td, &init, &m_subTex)) ||
+        FAILED(m_device->CreateShaderResourceView(m_subTex.Get(), nullptr, &m_subSrv))) {
+        return false;
+    }
+
+    m_cachedSubText = subtitleUtf8;
+    m_cachedSubMask = maskBottomBar;
+    return true;
+}
+
+bool D3D11Presenter::compose_hd_quads(int srcW, int srcH, const std::vector<HdQuadDraw>& quads) {
+    if (quads.empty() || !m_srcSrv) return false;
+    const int compW = srcW * 4;
+    const int compH = srcH * 4;
+    if (!ensure_composite_target(compW, compH)) return false;
+
+    // Pass 1: Blit crisp 1x CDib16 into 4x composite target (every 1x pixel becomes an exact 4x4 block).
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(m_ctx->Map(m_cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+    auto* cb = static_cast<PresentCB*>(mapped.pData);
+    cb->srcW = static_cast<float>(srcW);
+    cb->srcH = static_cast<float>(srcH);
+    cb->crtMode = 0;
+    cb->scanlineStrength = 0.0f;
+    cb->maskStrength = 0.0f;
+    cb->bloomStrength = 0.0f;
+    cb->logicalH = static_cast<float>(srcH);
+    cb->isHd4x = 0;
+    m_ctx->Unmap(m_cb.Get(), 0);
+
+    D3D11_VIEWPORT vp{};
+    vp.TopLeftX = 0.0f;
+    vp.TopLeftY = 0.0f;
+    vp.Width = static_cast<float>(compW);
+    vp.Height = static_cast<float>(compH);
+    vp.MinDepth = 0.0f;
+    vp.MaxDepth = 1.0f;
+
+    ID3D11RenderTargetView* rtvs[1] = {m_compRtv.Get()};
+    ID3D11Buffer* cbs[1] = {m_cb.Get()};
+    ID3D11ShaderResourceView* srvs1[1] = {m_srcSrv.Get()};
+    ID3D11SamplerState* samps[2] = {m_sampler.Get(), m_pointSampler.Get()};
+
+    m_ctx->OMSetRenderTargets(1, rtvs, nullptr);
+    m_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+    m_ctx->RSSetViewports(1, &vp);
+    m_ctx->IASetInputLayout(nullptr);
+    m_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    m_ctx->VSSetShader(m_vs.Get(), nullptr, 0);
+    m_ctx->PSSetShader(m_ps.Get(), nullptr, 0);
+    m_ctx->PSSetConstantBuffers(0, 1, cbs);
+    m_ctx->PSSetShaderResources(0, 1, srvs1);
+    m_ctx->PSSetSamplers(0, 1, samps);
+    m_ctx->Draw(3, 0);
+
+    // Pass 2: Draw Bucket-B HD quads in painter's order (last-drawn wins on overlap = exact reverse-order eval)
+    // discarding any 1x logical texel overwritten by CFont VWF, menu boxes, cursors, MSG_BOX, or Bucket-C sprites.
+    const float blendFactor[4] = {0, 0, 0, 0};
+    m_ctx->OMSetBlendState(m_alphaBlend.Get(), blendFactor, 0xFFFFFFFFu);
+    m_ctx->VSSetShader(m_hdVs.Get(), nullptr, 0);
+    m_ctx->PSSetShader(m_hdPs.Get(), nullptr, 0);
+    ID3D11Buffer* hdCbs[1] = {m_hdCb.Get()};
+    m_ctx->VSSetConstantBuffers(1, 1, hdCbs);
+    m_ctx->PSSetConstantBuffers(1, 1, hdCbs);
+    m_ctx->PSSetSamplers(0, 2, samps);
+
+    bool drewAny = false;
+    for (const auto& q : quads) {
+        if (!q.pic || q.srcX < 0 || q.srcY < 0) continue;
+        CachedGpuHdPic* gpuPic = get_or_upload_hd_pic(*q.pic);
+        if (!gpuPic) continue;
+
+        const int effW = (q.clipW > 0) ? std::min(q.clipW, q.pic->width1x - q.srcX) : (q.pic->width1x - q.srcX);
+        const int effH = (q.clipH > 0) ? std::min(q.clipH, q.pic->height1x - q.srcY) : (q.pic->height1x - q.srcY);
+        if (effW <= 0 || effH <= 0) continue;
+
+        D3D11_MAPPED_SUBRESOURCE hmap{};
+        if (FAILED(m_ctx->Map(m_hdCb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &hmap))) continue;
+        auto* hcb = static_cast<HdOverlayCB*>(hmap.pData);
+        hcb->srcW = static_cast<float>(srcW);
+        hcb->srcH = static_cast<float>(srcH);
+        hcb->dstX = static_cast<float>(q.dstX);
+        hcb->dstY = static_cast<float>(q.dstY);
+        hcb->quadW = static_cast<float>(effW);
+        hcb->quadH = static_cast<float>(effH);
+        hcb->srcX = static_cast<float>(q.srcX);
+        hcb->srcY = static_cast<float>(q.srcY);
+        hcb->picW = static_cast<float>(q.pic->width1x);
+        hcb->picH = static_cast<float>(q.pic->height1x);
+        hcb->fadeScale = std::clamp(q.fadeScale, 0.0f, 1.0f);
+        hcb->tolerance = q.exactOnly ? 0.006f : 0.055f;
+        m_ctx->Unmap(m_hdCb.Get(), 0);
+
+        ID3D11ShaderResourceView* hdSrvs[3] = {m_srcSrv.Get(), gpuPic->hdSrv.Get(), gpuPic->refSrv.Get()};
+        m_ctx->PSSetShaderResources(0, 3, hdSrvs);
+        m_ctx->Draw(6, 0);
+        drewAny = true;
+    }
+
+    ID3D11ShaderResourceView* nullSrvs[3] = {nullptr, nullptr, nullptr};
+    m_ctx->PSSetShaderResources(0, 3, nullSrvs);
+    m_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+    return drewAny;
+}
+
 void D3D11Presenter::reset_gpu_objects() {
+    m_gpuHdCache.clear();
+    m_subSrv.Reset();
+    m_subTex.Reset();
+    m_cachedSubText.clear();
+    m_cachedSubMask = false;
+    m_compSrv.Reset();
+    m_compRtv.Reset();
+    m_compTex.Reset();
+    m_compW = 0;
+    m_compH = 0;
     m_srcSrv.Reset();
     m_srcTex.Reset();
     m_srcTexW = 0;
     m_srcTexH = 0;
+    m_alphaBlend.Reset();
+    m_pointSampler.Reset();
     m_sampler.Reset();
+    m_hdCb.Reset();
     m_cb.Reset();
+    m_subPs.Reset();
+    m_hdPs.Reset();
+    m_hdVs.Reset();
     m_ps.Reset();
     m_vs.Reset();
     m_stagingTex.Reset();
@@ -360,6 +838,9 @@ bool D3D11Presenter::init_window(HWND hwnd, const RuntimeConfig& cfg) {
         m_submittedCount = 0;
         m_dumpedCount = 0;
         m_pendingDumpIndex = -1;
+        m_latestHdQuads.clear();
+        m_latestSubtitle.clear();
+        m_latestSubMask = false;
     }
 
     RECT rc{};
@@ -399,7 +880,6 @@ bool D3D11Presenter::init_window(HWND hwnd, const RuntimeConfig& cfg) {
 
     HRESULT hr = factory->CreateSwapChainForHwnd(m_device.Get(), hwnd, &scDesc, nullptr, nullptr, &m_swapChain);
     if (FAILED(hr)) {
-        // Fallback for older DWM environments if FLIP_DISCARD is rejected
         scDesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
         scDesc.BufferCount = 1;
         hr = factory->CreateSwapChainForHwnd(m_device.Get(), hwnd, &scDesc, nullptr, nullptr, &m_swapChain);
@@ -453,7 +933,6 @@ void D3D11Presenter::shutdown() {
     bool threadExited = true;
     if (m_presentThread.joinable()) {
         if (m_hwndThreadId != 0 && GetCurrentThreadId() == m_hwndThreadId) {
-            // Pump cross-thread SendMessages while waiting so DXGI Present() cannot deadlock WM_DESTROY.
             HANDLE hThread = reinterpret_cast<HANDLE>(m_presentThread.native_handle());
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
             threadExited = false;
@@ -489,13 +968,31 @@ void D3D11Presenter::shutdown() {
     reset_gpu_objects();
 }
 
-void D3D11Presenter::submit_frame(const uint8_t* rgba8, int width, int height) {
+void D3D11Presenter::submit_frame(
+    const uint8_t* rgba8,
+    int width,
+    int height,
+    const std::vector<HdQuadDraw>* hdQuads,
+    const std::string* subtitleUtf8,
+    bool maskSubtitleBar) {
     if (!rgba8 || width <= 0 || height <= 0) return;
 
     std::lock_guard<std::mutex> lock(m_frameMutex);
     const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
     m_latestRgba.resize(bytes);
     std::memcpy(m_latestRgba.data(), rgba8, bytes);
+    if (hdQuads) {
+        m_latestHdQuads = *hdQuads;
+    } else {
+        m_latestHdQuads.clear();
+    }
+    if (subtitleUtf8) {
+        m_latestSubtitle = *subtitleUtf8;
+        m_latestSubMask = maskSubtitleBar;
+    } else {
+        m_latestSubtitle.clear();
+        m_latestSubMask = false;
+    }
     m_latestW.store(width, std::memory_order_relaxed);
     m_latestH.store(height, std::memory_order_relaxed);
     m_frameDirty = true;
@@ -583,8 +1080,17 @@ bool D3D11Presenter::draw_current_frame(
     int outH,
     int srcW,
     int srcH,
-    CrtMode mode) {
+    CrtMode mode,
+    const std::vector<HdQuadDraw>& quads,
+    const std::string& subtitleUtf8,
+    bool maskSubtitleBar) {
     if (!rtv || !m_srcSrv) return false;
+
+    // Optional 4x HD Bucket-B composition pass (only when active quads exist)
+    const bool useHdComposite = !quads.empty() && compose_hd_quads(srcW, srcH, quads);
+    ID3D11ShaderResourceView* activeSrv = useHdComposite ? m_compSrv.Get() : m_srcSrv.Get();
+    const float sampleW = useHdComposite ? static_cast<float>(srcW * 4) : static_cast<float>(srcW);
+    const float sampleH = useHdComposite ? static_cast<float>(srcH * 4) : static_cast<float>(srcH);
 
     const float clearColor[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     m_ctx->ClearRenderTargetView(rtv, clearColor);
@@ -594,14 +1100,14 @@ bool D3D11Presenter::draw_current_frame(
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(m_ctx->Map(m_cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
     auto* cb = static_cast<PresentCB*>(mapped.pData);
-    cb->srcW = static_cast<float>(srcW);
-    cb->srcH = static_cast<float>(srcH);
+    cb->srcW = sampleW;
+    cb->srcH = sampleH;
     cb->crtMode = static_cast<int32_t>(mode);
     cb->scanlineStrength = m_cfg.scanlineStrength;
     cb->maskStrength = m_cfg.maskStrength;
     cb->bloomStrength = m_cfg.bloomStrength;
-    cb->pad0 = 0.0f;
-    cb->pad1 = 0.0f;
+    cb->logicalH = static_cast<float>(srcH);
+    cb->isHd4x = useHdComposite ? 1 : 0;
     m_ctx->Unmap(m_cb.Get(), 0);
 
     D3D11_VIEWPORT d3dVp{};
@@ -614,10 +1120,11 @@ bool D3D11Presenter::draw_current_frame(
 
     ID3D11RenderTargetView* rtvs[1] = {rtv};
     ID3D11Buffer* cbs[1] = {m_cb.Get()};
-    ID3D11ShaderResourceView* srvs[1] = {m_srcSrv.Get()};
+    ID3D11ShaderResourceView* srvs[1] = {activeSrv};
     ID3D11SamplerState* samps[1] = {m_sampler.Get()};
 
     m_ctx->OMSetRenderTargets(1, rtvs, nullptr);
+    m_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
     m_ctx->RSSetViewports(1, &d3dVp);
     m_ctx->IASetInputLayout(nullptr);
     m_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -626,8 +1133,31 @@ bool D3D11Presenter::draw_current_frame(
     m_ctx->PSSetConstantBuffers(0, 1, cbs);
     m_ctx->PSSetShaderResources(0, 1, srvs);
     m_ctx->PSSetSamplers(0, 1, samps);
-
     m_ctx->Draw(3, 0);
+
+    // Optional high-resolution English FMV subtitle pass over lower safe zone of viewport
+    if (!subtitleUtf8.empty() && ensure_subtitle_texture(subtitleUtf8, maskSubtitleBar)) {
+        const float barFrac = maskSubtitleBar ? 0.22f : 0.20f;
+        constexpr float topFrac = 0.78f;
+        D3D11_VIEWPORT subVp{};
+        subVp.TopLeftX = static_cast<float>(vp.x);
+        subVp.TopLeftY = static_cast<float>(vp.y) + static_cast<float>(vp.h) * topFrac;
+        subVp.Width = static_cast<float>(vp.w);
+        subVp.Height = static_cast<float>(vp.h) * barFrac;
+        subVp.MinDepth = 0.0f;
+        subVp.MaxDepth = 1.0f;
+
+        const float blendFactor[4] = {0, 0, 0, 0};
+        ID3D11ShaderResourceView* subSrvs[1] = {m_subSrv.Get()};
+        m_ctx->OMSetBlendState(m_alphaBlend.Get(), blendFactor, 0xFFFFFFFFu);
+        m_ctx->RSSetViewports(1, &subVp);
+        m_ctx->VSSetShader(m_vs.Get(), nullptr, 0);
+        m_ctx->PSSetShader(m_subPs.Get(), nullptr, 0);
+        m_ctx->PSSetShaderResources(0, 1, subSrvs);
+        m_ctx->PSSetSamplers(0, 1, samps);
+        m_ctx->Draw(3, 0);
+        m_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+    }
 
     ID3D11ShaderResourceView* nullSrv[1] = {nullptr};
     m_ctx->PSSetShaderResources(0, 1, nullSrv);
@@ -638,6 +1168,9 @@ void D3D11Presenter::present_thread_main() {
     timeBeginPeriod(1);
     const auto framePeriod = std::chrono::microseconds(1000000 / std::max(25, m_cfg.targetPresentHz));
     std::vector<uint8_t> uploadBuf;
+    std::vector<HdQuadDraw> frameQuads;
+    std::string frameSubtitle;
+    bool frameSubMask = false;
     std::vector<uint8_t> dumpRgba;
     int curOutW = m_outW.load(std::memory_order_relaxed);
     int curOutH = m_outH.load(std::memory_order_relaxed);
@@ -667,6 +1200,9 @@ void D3D11Presenter::present_thread_main() {
             srcH = m_latestH.load(std::memory_order_relaxed);
             if (m_frameDirty && hasFrame) {
                 uploadBuf = m_latestRgba;
+                frameQuads = m_latestHdQuads;
+                frameSubtitle = m_latestSubtitle;
+                frameSubMask = m_latestSubMask;
                 m_frameDirty = false;
                 dirty = true;
             }
@@ -692,7 +1228,9 @@ void D3D11Presenter::present_thread_main() {
                 }
             }
             if (m_srcSrv) {
-                draw_current_frame(m_rtv.Get(), curOutW, curOutH, srcW, srcH, crt_mode());
+                draw_current_frame(
+                    m_rtv.Get(), curOutW, curOutH, srcW, srcH, crt_mode(),
+                    frameQuads, frameSubtitle, frameSubMask);
                 if (dumpIndex >= 0) {
                     capture_backbuffer_rgba8(curOutW, curOutH, dumpRgba);
                 }
@@ -733,7 +1271,10 @@ bool D3D11Presenter::render_offscreen(
     int srcW,
     int srcH,
     CrtMode mode,
-    std::vector<uint8_t>& outRgba8) {
+    std::vector<uint8_t>& outRgba8,
+    const std::vector<HdQuadDraw>* hdQuads,
+    const std::string* subtitleUtf8,
+    bool maskSubtitleBar) {
     if (!srcRgba8 || srcW <= 0 || srcH <= 0) return false;
     std::lock_guard<std::mutex> lock(m_gpuMutex);
     if (!m_device || !m_rtv || !m_offscreenTex || !m_stagingTex) {
@@ -756,9 +1297,15 @@ bool D3D11Presenter::render_offscreen(
     }
     m_ctx->Unmap(m_srcTex.Get(), 0);
 
+    const std::vector<HdQuadDraw> emptyQuads;
+    const std::string emptySub;
     const int outW = m_outW.load(std::memory_order_relaxed);
     const int outH = m_outH.load(std::memory_order_relaxed);
-    if (!draw_current_frame(m_rtv.Get(), outW, outH, srcW, srcH, mode)) {
+    if (!draw_current_frame(
+            m_rtv.Get(), outW, outH, srcW, srcH, mode,
+            hdQuads ? *hdQuads : emptyQuads,
+            subtitleUtf8 ? *subtitleUtf8 : emptySub,
+            maskSubtitleBar)) {
         m_lastError = "draw_current_frame failed";
         return false;
     }

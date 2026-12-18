@@ -66,6 +66,10 @@ void set_active_vwf_enabled(bool enabled);
 // Measures rendered pixel width of a CP950/ASCII string using the active VWF table (12 px for Big5).
 uint32_t measure_smzz_string_px(const char* text);
 
+// Formats a battle turn number (1..999) into base-10 digit slots for en/Misc/Cha_tur.saf
+// (slot 0..8 -> '1'..'9' frames 1..9; slot 9 -> '0' frame 10; -1 -> unused).
+void __fastcall format_cha_tur_decimal_digits(int32_t turn, int32_t* outSlots3);
+
 // Returns the verified VWF patch sites in Sm_win2.exe (.text).
 const VwfPatchSite* smzz_win2_vwf_sites(size_t* outCount);
 

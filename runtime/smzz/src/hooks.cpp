@@ -2,6 +2,7 @@
 
 #include "config.h"
 #include "d3d11_presenter.h"
+#include "hd_2d.h"
 #include "iat_hook.h"
 #include "l10n_hook.h"
 #include "pixel_math.h"
@@ -59,6 +60,8 @@ std::atomic<D3D11Presenter*> g_presenter{nullptr};
 std::atomic<bool> g_presenterActive{false};
 std::atomic<bool> g_widescreenApplied{false};
 std::atomic<bool> g_l10nApplied{false};
+std::atomic<bool> g_hd2dApplied{false};
+FmvSubtitleCatalog g_fmvSubtitles;
 HWND g_gameHwnd = nullptr;
 WNDPROC g_origWndProc = nullptr;
 std::atomic<int> g_baseEngineScaleX{2};
@@ -72,6 +75,25 @@ std::vector<uint8_t> g_rgbaScratch;
 std::mutex g_binkMutex;
 std::vector<VirtualBinkBuffer*> g_virtualBinkBuffers;
 std::atomic<uint64_t> g_lastBinkBlitTickMs{0};
+void* g_activeBinkHandle = nullptr;
+std::string g_activeBinkMovie;
+int g_binkFallbackFrame = 0;
+
+int read_active_bink_frame_locked() {
+    ++g_binkFallbackFrame;
+    if (!g_activeBinkHandle) return g_binkFallbackFrame;
+    __try {
+        // Verified from CBinkPlayer @ 0x00403925..0x0040392E: +0x10 = Frames, +0x14 = FrameNum (1-based)
+        const auto* raw = static_cast<const uint8_t*>(g_activeBinkHandle);
+        const uint32_t totalFrames = *reinterpret_cast<const uint32_t*>(raw + 0x10u);
+        const uint32_t frameNum = *reinterpret_cast<const uint32_t*>(raw + 0x14u);
+        if (frameNum > 0u && totalFrames > 0u && frameNum <= totalFrames + 4u) {
+            return static_cast<int>(frameNum);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return g_binkFallbackFrame;
+}
 
 bool is_bink_actively_blitting() {
     const uint64_t lastMs = g_lastBinkBlitTickMs.load(std::memory_order_acquire);
@@ -564,7 +586,14 @@ HWND WINAPI Hook_CreateWindowExA(
             apply_smzz_win2_vwf_patches(g_mainExe, enableEn, &l10nErr);
             if (enableEn && !g_exeDirA.empty()) {
                 apply_smzz_win2_exe_strings_from_file(g_mainExe, g_exeDirA + "\\en\\smzz_exe_strings.json", &l10nErr);
+                std::string subErr;
+                load_fmv_subtitles_from_file(g_exeDirA + "\\en\\smzz_fmv_subtitles.json", g_fmvSubtitles, &subErr);
             }
+        }
+        // Install 4x HD Bucket-B CSaf/blitter hooks when hd_2d=1.
+        if (g_cfg.hd2d && !g_hd2dApplied.exchange(true, std::memory_order_acq_rel) && !g_exeDirA.empty()) {
+            std::string hdErr;
+            install_smzz_win2_hd2d_hooks(g_mainExe, g_exeDirA, &hdErr);
         }
         if (g_cfg.lang == "en" && !localized_window_title_utf16().empty()) {
             titleW = localized_window_title_utf16();
@@ -708,7 +737,11 @@ int WINAPI Hook_StretchDIBits(
 
         g_rgbaScratch.resize(static_cast<size_t>(submitW) * static_cast<size_t>(h) * 4u);
         rgb555_to_rgba8(static_cast<const uint8_t*>(lpBits), stride, submitW, h, topDown, g_rgbaScratch.data());
-        get_presenter().submit_frame(g_rgbaScratch.data(), submitW, h);
+        std::vector<HdQuadDraw> hdQuads;
+        if (g_cfg.hd2d) {
+            consume_active_hd_quads(static_cast<const uint8_t*>(lpBits), stride, submitW, h, topDown, hdQuads);
+        }
+        get_presenter().submit_frame(g_rgbaScratch.data(), submitW, h, hdQuads.empty() ? nullptr : &hdQuads);
         return SrcHeight;
     }
 
@@ -782,6 +815,8 @@ void WINAPI Hook_BinkBufferBlit(void* buf, const void* rects, uint32_t numRects)
     bool shouldSubmit = false;
     int submitW = 0;
     int submitH = 0;
+    int curFrame = 0;
+    std::string movieName;
     thread_local std::vector<uint8_t> submitRgba;
 
     if (buf) {
@@ -803,6 +838,8 @@ void WINAPI Hook_BinkBufferBlit(void* buf, const void* rects, uint32_t numRects)
                     vb->submittedOnce = true;
                     submitW = w;
                     submitH = h;
+                    curFrame = read_active_bink_frame_locked();
+                    movieName = g_activeBinkMovie;
                     shouldSubmit = true;
                 }
             }
@@ -817,7 +854,14 @@ void WINAPI Hook_BinkBufferBlit(void* buf, const void* rects, uint32_t numRects)
             g_activeEngineClientH.store(submitH * scaleY, std::memory_order_release);
             // Lock-order safe: g_binkMutex is released before acquiring D3D11Presenter::m_frameMutex.
             g_lastBinkBlitTickMs.store(GetTickCount64(), std::memory_order_release);
-            get_presenter().submit_frame(submitRgba.data(), submitW, submitH);
+            std::string subText;
+            bool maskBottomBar = false;
+            if (g_cfg.lang == "en" && !movieName.empty()) {
+                lookup_fmv_subtitle(g_fmvSubtitles, movieName, curFrame, subText, maskBottomBar);
+            }
+            get_presenter().submit_frame(
+                submitRgba.data(), submitW, submitH, nullptr,
+                subText.empty() ? nullptr : &subText, maskBottomBar);
         }
         return;
     }
@@ -855,12 +899,26 @@ int32_t WINAPI Hook_BinkSetSoundSystem(void* openFn, uint32_t param) {
 }
 
 void* WINAPI Hook_BinkOpen(const char* name, uint32_t flags) {
-    return g_origBinkOpen ? g_origBinkOpen(name, flags) : nullptr;
+    void* handle = g_origBinkOpen ? g_origBinkOpen(name, flags) : nullptr;
+    if (handle) {
+        clear_active_hd_quads();
+        std::lock_guard<std::mutex> lk(g_binkMutex);
+        g_activeBinkHandle = handle;
+        g_activeBinkMovie = name ? std::string(name) : std::string{};
+        g_binkFallbackFrame = 0;
+    }
+    return handle;
 }
 
 void WINAPI Hook_BinkClose(void* handle) {
     if (handle) {
         g_lastBinkBlitTickMs.store(0u, std::memory_order_release);
+        std::lock_guard<std::mutex> lk(g_binkMutex);
+        if (g_activeBinkHandle == handle) {
+            g_activeBinkHandle = nullptr;
+            g_activeBinkMovie.clear();
+            g_binkFallbackFrame = 0;
+        }
     }
     if (g_origBinkClose) {
         g_origBinkClose(handle);

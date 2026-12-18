@@ -1,5 +1,6 @@
 #include "config.h"
 #include "d3d11_presenter.h"
+#include "hd_2d.h"
 #include "iat_hook.h"
 #include "l10n_hook.h"
 #include "pixel_math.h"
@@ -1036,7 +1037,7 @@ void test_fixed43_vs_widescreen_ui_layout_non_clipping() {
 void test_l10n_vwf_and_exe_strings_disk_verification() {
     size_t vwfCount = 0;
     const smzz::VwfPatchSite* vwfSites = smzz::smzz_win2_vwf_sites(&vwfCount);
-    EXPECT(vwfSites != nullptr && vwfCount == 4u, "VWF table contains 4 verified Sm_win2.exe sites");
+    EXPECT(vwfSites != nullptr && vwfCount == 6u, "VWF/L10N table contains 6 verified Sm_win2.exe sites (4 VWF + 2 CChaTur)");
 
     size_t strCount = 0;
     const smzz::ExeStringSite* strSites = smzz::smzz_win2_exe_string_sites(&strCount);
@@ -1091,7 +1092,7 @@ void test_l10n_vwf_and_exe_strings_disk_verification() {
     EXPECT(!smzz::verify_smzz_win2_exe_string_sites(mutPtr.data(), mutPtr.size(), true, &reason),
            "Mutated .data string pointer slot rejected");
 
-    std::printf("[PASS] test_l10n_vwf_and_exe_strings_disk_verification (4 VWF + 47 EXE string sites verified)\n");
+    std::printf("[PASS] test_l10n_vwf_and_exe_strings_disk_verification (6 VWF/CChaTur + 47 EXE string sites verified)\n");
 }
 
 void test_vwf_table_parity_with_font_widths_json() {
@@ -1243,6 +1244,334 @@ void test_l10n_overlay_resolution_and_json_config() {
     std::printf("[PASS] test_l10n_overlay_resolution_and_json_config\n");
 }
 
+void test_cha_tur_decimal_and_hd2d_disk_verification() {
+    // 1. CChaTur decimal formatting for turns 1..999 (slot 0..8 => '1'..'9', slot 9 => '0')
+    auto decode_slots = [](int32_t turn) -> std::string {
+        int32_t s[3] = {99, 99, 99};
+        smzz::format_cha_tur_decimal_digits(turn, s);
+        std::string out;
+        for (int i = 0; i < 3; ++i) {
+            if (s[i] == -1) break;
+            out.push_back((s[i] == 9) ? '0' : static_cast<char>('1' + s[i]));
+        }
+        return out;
+    };
+    EXPECT(decode_slots(1) == "1", "CChaTur turn 1 -> '1'");
+    EXPECT(decode_slots(9) == "9", "CChaTur turn 9 -> '9'");
+    EXPECT(decode_slots(10) == "10", "CChaTur turn 10 -> '10'");
+    EXPECT(decode_slots(11) == "11", "CChaTur turn 11 -> '11' (not multiplicative '10 1')");
+    EXPECT(decode_slots(19) == "19", "CChaTur turn 19 -> '19'");
+    EXPECT(decode_slots(20) == "20", "CChaTur turn 20 -> '20'");
+    EXPECT(decode_slots(47) == "47", "CChaTur turn 47 -> '47'");
+    EXPECT(decode_slots(99) == "99", "CChaTur turn 99 -> '99'");
+    EXPECT(decode_slots(105) == "105", "CChaTur turn 105 -> '105'");
+
+    // 2. hd_2d config INI / CLI / ENV parsing
+    SetEnvironmentVariableW(L"SMZZ_HD_2D", nullptr);
+    const auto iniHdOff = smzz::parse_config_text("[video]\nhd_2d=0\n");
+    EXPECT(!iniHdOff.hd2d, "INI hd_2d=0 parsed");
+    const auto cliHd0 = smzz::load_runtime_config(L"", L"Sm_win2.exe --hd-2d=0");
+    EXPECT(!cliHd0.hd2d, "CLI --hd-2d=0 parsed");
+    const auto cliHd1 = smzz::load_runtime_config(L"", L"Sm_win2.exe --hd-2d=0 --hd-2d=1");
+    EXPECT(cliHd1.hd2d, "CLI --hd-2d=1 overrides earlier --hd-2d=0");
+    SetEnvironmentVariableW(L"SMZZ_HD_2D", L"0");
+    const auto envHd0 = smzz::load_runtime_config(L"", L"Sm_win2.exe");
+    EXPECT(!envHd0.hd2d, "SMZZ_HD_2D=0 honored");
+    SetEnvironmentVariableW(L"SMZZ_HD_2D", nullptr);
+
+    // 3. Verify all 6 HD2D CSaf/blitter prologues against work/smzz/game/Sm_win2.exe on disk
+    size_t hdCount = 0;
+    const smzz::HdHookSite* hdSites = smzz::smzz_win2_hd2d_sites(&hdCount);
+    EXPECT(hdSites != nullptr && hdCount == 6u, "HD2D hook table contains 6 verified CSaf/blitter sites");
+
+    // Ensure zero overlap with widescreen or VWF/CChaTur patch sites
+    size_t wsCount = 0, vwfCount = 0;
+    const smzz::PatchSite* wsSites = smzz::smzz_win2_patch_sites(&wsCount);
+    const smzz::VwfPatchSite* vwfSites = smzz::smzz_win2_vwf_sites(&vwfCount);
+    for (size_t i = 0; i < hdCount; ++i) {
+        const uint32_t h0 = hdSites[i].rva, h1 = h0 + hdSites[i].size;
+        for (size_t j = 0; j < wsCount; ++j) {
+            EXPECT(h1 <= wsSites[j].rva || wsSites[j].rva + wsSites[j].size <= h0, "HD2D site disjoint from widescreen");
+        }
+        for (size_t j = 0; j < vwfCount; ++j) {
+            EXPECT(h1 <= vwfSites[j].rva || vwfSites[j].rva + vwfSites[j].size <= h0, "HD2D site disjoint from VWF/CChaTur");
+        }
+    }
+
+    std::filesystem::path exePath = "work\\smzz\\game\\Sm_win2.exe";
+    if (!std::filesystem::exists(exePath)) {
+        exePath = "..\\..\\work\\smzz\\game\\Sm_win2.exe";
+    }
+    EXPECT(std::filesystem::exists(exePath), "Sm_win2.exe present for HD2D prologue verification");
+    if (std::filesystem::exists(exePath)) {
+        std::ifstream ifs(exePath, std::ios::binary | std::ios::ate);
+        const std::streamsize sz = ifs.tellg();
+        ifs.seekg(0, std::ios::beg);
+        std::vector<uint8_t> exeBytes(static_cast<size_t>(sz));
+        ifs.read(reinterpret_cast<char*>(exeBytes.data()), sz);
+
+        std::string reason;
+        EXPECT(smzz::verify_smzz_win2_hd2d_sites(exeBytes.data(), exeBytes.size(), true, &reason),
+               reason.empty() ? "All 6 CSaf/blitter prologues match Sm_win2.exe byte-for-byte" : reason.c_str());
+
+        std::vector<uint8_t> mut = exeBytes;
+        mut[0x03C310u] ^= 0xFFu;
+        EXPECT(!smzz::verify_smzz_win2_hd2d_sites(mut.data(), mut.size(), true, &reason),
+               "Mutated CSaf::Init prologue rejected transactionally");
+    }
+
+    // 4. Verify SAF\x05 fingerprint + 1x RGB555 decode on real Misc/Title.saf
+    std::filesystem::path titlePath = "work\\smzz\\game\\Misc\\Title.saf";
+    if (!std::filesystem::exists(titlePath)) {
+        titlePath = "..\\..\\work\\smzz\\game\\Misc\\Title.saf";
+    }
+    if (std::filesystem::exists(titlePath)) {
+        std::ifstream ifs(titlePath, std::ios::binary | std::ios::ate);
+        const std::streamsize sz = ifs.tellg();
+        ifs.seekg(0, std::ios::beg);
+        std::vector<uint8_t> raw(static_cast<size_t>(sz));
+        ifs.read(reinterpret_cast<char*>(raw.data()), sz);
+
+        smzz::SafFingerprint fp{};
+        EXPECT(smzz::compute_saf_fingerprint(raw.data(), raw.size(), fp) && fp.spanSize > 1000u,
+               "compute_saf_fingerprint succeeded on Misc/Title.saf");
+
+        int w = 0, h = 0;
+        std::vector<uint16_t> rgb555;
+        std::vector<uint8_t> opaque, rgba;
+        EXPECT(smzz::decode_saf_picture_1x(raw.data(), raw.size(), 0u, w, h, rgb555, opaque, rgba),
+               "decode_saf_picture_1x decoded Title.saf p0");
+        EXPECT(w == 330 && h == 192 && rgb555.size() == 330u * 192u, "Title.saf p0 dims 330x192");
+    }
+
+    // 5. Overflow-safe bounds checks in decode_saf_picture_1x (32-bit size_t wrap rejection)
+    {
+        std::vector<uint8_t> badSaf(128u, 0u);
+        badSaf[0] = 'S'; badSaf[1] = 'A'; badSaf[2] = 'F'; badSaf[3] = 0x05u;
+        const uint16_t tw = 30u, th = 24u, cnt = 1u;
+        const uint32_t wrapOff = 0xFFFFFFFEu;
+        std::memcpy(badSaf.data() + 7, &tw, 2u);
+        std::memcpy(badSaf.data() + 9, &th, 2u);
+        std::memcpy(badSaf.data() + 0x16u, &cnt, 2u);
+        std::memcpy(badSaf.data() + 0x18u, &wrapOff, 4u);
+        std::memcpy(badSaf.data() + 0x20u, &cnt, 2u);
+        std::memcpy(badSaf.data() + 0x22u, &wrapOff, 4u);
+        int bw = 0, bh = 0;
+        std::vector<uint16_t> b555;
+        std::vector<uint8_t> bop, brgba;
+        EXPECT(!smzz::decode_saf_picture_1x(badSaf.data(), badSaf.size(), 0u, bw, bh, b555, bop, brgba),
+               "decode_saf_picture_1x rejects 32-bit wrap picTblOff=0xFFFFFFFE");
+    }
+
+    // 6. Malformed JSON with empty unknown value rejected by shared JsonCursor::skip_value
+    {
+        smzz::FmvSubtitleCatalog badCat;
+        std::string badErr;
+        EXPECT(!smzz::parse_fmv_subtitles_json("{\"extra\":, \"movies\": {}}", badCat, &badErr),
+               "JsonCursor::skip_value rejects empty value before comma");
+    }
+
+    std::printf("[PASS] test_cha_tur_decimal_and_hd2d_disk_verification\n");
+}
+
+void test_hd2d_rgb555_occlusion_reverse_order_fade_and_fmv_subtitles() {
+    constexpr int W = 320, H = 200;
+    const uint16_t bgCol555 = pack_rgb555(10, 12, 18);     // -> (82, 99, 148)
+    const uint16_t quadBCol555 = pack_rgb555(18, 10, 12);  // -> (148, 82, 99)
+    const uint16_t uiTextCol555 = pack_rgb555(31, 30, 4);  // bright yellow 1x VWF/menu text
+
+    // Build 1x CDib16 framebuffer:
+    //   - Background everywhere = bgCol555 (drawn by Quad A)
+    //   - Center portrait rect [120..199, 60..139] = quadBCol555 (drawn by Quad B over Quad A)
+    //   - Top UI menu box [140..179, 80..119] = uiTextCol555 (1x UI drawn on top of BOTH Quad A & Quad B)
+    std::vector<uint16_t> fb555(W * H, bgCol555);
+    for (int y = 60; y < 140; ++y) {
+        for (int x = 120; x < 200; ++x) {
+            fb555[static_cast<size_t>(y) * W + x] = quadBCol555;
+        }
+    }
+    for (int y = 80; y < 120; ++y) {
+        for (int x = 140; x < 180; ++x) {
+            fb555[static_cast<size_t>(y) * W + x] = uiTextCol555;
+        }
+    }
+
+    std::vector<uint8_t> fbRgba(W * H * 4u, 0u);
+    smzz::rgb555_to_rgba8(reinterpret_cast<const uint8_t*>(fb555.data()), W * 2, W, H, true, fbRgba.data());
+
+    // Quad A (full 320x200): 4x HD texture is vivid BLUE-CYAN (20, 210, 240), ref = bgCol555
+    auto picA = std::make_shared<smzz::HdPictureData>();
+    picA->cacheKey = 0xAA0001ull;
+    picA->width1x = W;
+    picA->height1x = H;
+    picA->width4x = W * 4;
+    picA->height4x = H * 4;
+    picA->refRgb555.assign(W * H, bgCol555);
+    picA->refOpaque.assign(W * H, 1u);
+    picA->refRgba1x.resize(W * H * 4u);
+    smzz::rgb555_to_rgba8(reinterpret_cast<const uint8_t*>(picA->refRgb555.data()), W * 2, W, H, true, picA->refRgba1x.data());
+    picA->rgba4x.resize(static_cast<size_t>(W * 4) * static_cast<size_t>(H * 4) * 4u);
+    for (size_t i = 0; i < picA->rgba4x.size(); i += 4) {
+        picA->rgba4x[i + 0] = 20u;
+        picA->rgba4x[i + 1] = 210u;
+        picA->rgba4x[i + 2] = 240u;
+        picA->rgba4x[i + 3] = 255u;
+    }
+
+    // Quad B (80x80 at (120,60)): 4x HD texture is vivid MAGENTA (230, 40, 210), ref = quadBCol555
+    auto picB = std::make_shared<smzz::HdPictureData>();
+    picB->cacheKey = 0xBB0002ull;
+    picB->width1x = 80;
+    picB->height1x = 80;
+    picB->width4x = 320;
+    picB->height4x = 320;
+    picB->refRgb555.assign(80 * 80, quadBCol555);
+    picB->refOpaque.assign(80 * 80, 1u);
+    picB->refRgba1x.resize(80 * 80 * 4u);
+    smzz::rgb555_to_rgba8(reinterpret_cast<const uint8_t*>(picB->refRgb555.data()), 80 * 2, 80, 80, true, picB->refRgba1x.data());
+    picB->rgba4x.resize(320u * 320u * 4u);
+    for (size_t i = 0; i < picB->rgba4x.size(); i += 4) {
+        picB->rgba4x[i + 0] = 230u;
+        picB->rgba4x[i + 1] = 40u;
+        picB->rgba4x[i + 2] = 210u;
+        picB->rgba4x[i + 3] = 255u;
+    }
+
+    smzz::HdQuadDraw qA{};
+    qA.pic = picA;
+    qA.dstX = 0;
+    qA.dstY = 0;
+    smzz::HdQuadDraw qB{};
+    qB.pic = picB;
+    qB.dstX = 120;
+    qB.dstY = 60;
+
+    EXPECT(smzz::evaluate_quad_visibility_and_fade(qA, reinterpret_cast<const uint8_t*>(fb555.data()), W * 2, W, H, true),
+           "Quad A detected visible (full-bright)");
+    EXPECT(qA.exactOnly && std::abs(qA.fadeScale - 1.0f) < 1e-4f, "Quad A fadeScale == 1.0 exact");
+    EXPECT(smzz::evaluate_quad_visibility_and_fade(qB, reinterpret_cast<const uint8_t*>(fb555.data()), W * 2, W, H, true),
+           "Quad B detected visible (full-bright)");
+
+    // Reject negative srcX/srcY and undersized stride safely
+    {
+        smzz::HdQuadDraw qBad = qA;
+        qBad.srcX = -1;
+        EXPECT(!smzz::evaluate_quad_visibility_and_fade(qBad, reinterpret_cast<const uint8_t*>(fb555.data()), W * 2, W, H, true),
+               "Negative srcX rejected");
+        qBad.srcX = 0;
+        qBad.srcY = -2;
+        EXPECT(!smzz::evaluate_quad_visibility_and_fade(qBad, reinterpret_cast<const uint8_t*>(fb555.data()), W * 2, W, H, true),
+               "Negative srcY rejected");
+        EXPECT(!smzz::evaluate_quad_visibility_and_fade(qA, reinterpret_cast<const uint8_t*>(fb555.data()), W, W, H, true),
+               "Undersized fbStrideBytes rejected");
+    }
+
+    // Test uniform 50% fade detection (16/32)
+    std::vector<uint16_t> fadedFb(W * H, pack_rgb555(5, 6, 9));
+    smzz::HdQuadDraw qFade{};
+    qFade.pic = picA;
+    EXPECT(smzz::evaluate_quad_visibility_and_fade(qFade, reinterpret_cast<const uint8_t*>(fadedFb.data()), W * 2, W, H, true),
+           "Uniform 50% faded quad detected");
+    EXPECT(!qFade.exactOnly && qFade.fadeScale > 0.40f && qFade.fadeScale < 0.60f,
+           "Uniform 50% fadeScale within [0.40..0.60]");
+
+    // Render 1920x1080 offscreen with both quads (qA then qB) and verify exact RGB555 occlusion!
+    smzz::RuntimeConfig cfg;
+    cfg.windowWidth = 1920;
+    cfg.windowHeight = 1080;
+    smzz::D3D11Presenter presenter;
+    EXPECT(presenter.init_offscreen(1920, 1080, cfg), "HD2D offscreen init");
+
+    std::vector<smzz::HdQuadDraw> quads = {qA, qB};
+    std::vector<uint8_t> outOff, outCrt;
+    EXPECT(presenter.render_offscreen(fbRgba.data(), W, H, smzz::CrtMode::Off, outOff, &quads),
+           "HD2D render_offscreen (Off)");
+    EXPECT(presenter.render_offscreen(fbRgba.data(), W, H, smzz::CrtMode::ApertureGrille, outCrt, &quads),
+           "HD2D render_offscreen (ApertureGrille)");
+
+    // Map logical 320x200 coordinate (lx, ly) to 1080p 4:3 viewport [240..1680, 0..1080]
+    auto sample_logical = [&](const std::vector<uint8_t>& img, int lx, int ly) -> const uint8_t* {
+        const int ox = 240 + (lx * 1440) / 320 + 2;
+        const int oy = (ly * 1080) / 200 + 2;
+        return img.data() + (static_cast<size_t>(oy) * 1920u + static_cast<size_t>(ox)) * 4u;
+    };
+
+    // 1. Background (40, 40): unoccluded -> must display Quad A's 4x HD BLUE-CYAN (20, 210, 240)
+    const uint8_t* pBg = sample_logical(outOff, 40, 40);
+    EXPECT(pBg[0] < 40 && pBg[1] > 190 && pBg[2] > 220, "Unoccluded background shows Quad A 4x HD cyan");
+
+    // 2. Portrait overlap (130, 70): Quad B drawn after Quad A -> must display Quad B's 4x HD MAGENTA (230, 40, 210)
+    const uint8_t* pPort = sample_logical(outOff, 130, 70);
+    EXPECT(pPort[0] > 210 && pPort[1] < 60 && pPort[2] > 190, "Overlapping Quad B (last drawn) wins over Quad A");
+
+    // 3. Top 1x UI text/menu box (160, 100): fb != refA && fb != refB -> must preserve crisp 1x YELLOW (255, 247, 33)
+    const uint8_t* pUi = sample_logical(outOff, 160, 100);
+    EXPECT(pUi[0] > 235 && pUi[1] > 225 && pUi[2] < 55, "1x UI/VWF text remains 100% visible over both 4x HD quads");
+
+    // 4. Reverse-order tiebreaker: two quads with IDENTICAL ref color (bgCol555) -> last drawn wins!
+    auto picTopTie = std::make_shared<smzz::HdPictureData>(*picA);
+    picTopTie->cacheKey = 0xCC0003ull;
+    for (size_t i = 0; i < picTopTie->rgba4x.size(); i += 4) {
+        picTopTie->rgba4x[i + 0] = 30u;
+        picTopTie->rgba4x[i + 1] = 240u;
+        picTopTie->rgba4x[i + 2] = 40u; // bright green
+        picTopTie->rgba4x[i + 3] = 255u;
+    }
+    smzz::HdQuadDraw qTie{};
+    qTie.pic = picTopTie;
+    std::vector<smzz::HdQuadDraw> tieQuads = {qA, qTie};
+    std::vector<uint8_t> outTie;
+    EXPECT(presenter.render_offscreen(fbRgba.data(), W, H, smzz::CrtMode::Off, outTie, &tieQuads),
+           "Reverse-order tiebreak render");
+    const uint8_t* pTie = sample_logical(outTie, 40, 40);
+    EXPECT(pTie[0] < 50 && pTie[1] > 220 && pTie[2] < 60, "Last-drawn matching quad wins on identical RGB555 ref");
+
+    // 5. FMV Subtitle JSON parser + frame lookup + D3D11 subtitle rendering
+    const std::string subJson =
+        "{\n"
+        "  \"version\": 1,\n"
+        "  \"movies\": {\n"
+        "    \"Movie_00.mov\": [\n"
+        "      {\"start_frame\": 61, \"end_frame\": 541, \"en\": \"Mount Tai, Shuowang Peak.\", \"mask_bottom_bar\": false}\n"
+        "    ],\n"
+        "    \"Movie_09.mov\": [\n"
+        "      {\"start_frame\": 1351, \"end_frame\": 1410, \"en\": \"Yue'er...\", \"mask_bottom_bar\": true}\n"
+        "    ]\n"
+        "  }\n"
+        "}\n";
+    smzz::FmvSubtitleCatalog cat;
+    std::string subErr;
+    EXPECT(smzz::parse_fmv_subtitles_json(subJson, cat, &subErr), subErr.empty() ? "parse_fmv_subtitles_json ok" : subErr.c_str());
+
+    std::string subText;
+    bool maskBar = false;
+    EXPECT(smzz::lookup_fmv_subtitle(cat, "Y:\\SWORDMAN\\MOVIE\\Movie_00.mov", 120, subText, maskBar),
+           "lookup_fmv_subtitle matches full CD path case-insensitively");
+    EXPECT(subText == "Mount Tai, Shuowang Peak." && !maskBar, "Movie_00 cue text & mask flag exact");
+    EXPECT(!smzz::lookup_fmv_subtitle(cat, "Movie_00.mov", 10, subText, maskBar),
+           "Frame before cue start returns no subtitle");
+    EXPECT(smzz::lookup_fmv_subtitle(cat, "Movie_09.mov", 1380, subText, maskBar) && maskBar,
+           "Movie_09 cue returns mask_bottom_bar=true");
+
+    // Render black 320x200 Bink frame with English subtitle overlay -> verify bright text pixels appear in bottom band
+    std::vector<uint8_t> blackFrame(W * H * 4u, 0u);
+    for (size_t i = 3; i < blackFrame.size(); i += 4) blackFrame[i] = 255u;
+    std::vector<uint8_t> outSub;
+    const std::string testSub = "Mount Tai, Shuowang Peak — shrouded in mist the whole year round.";
+    EXPECT(presenter.render_offscreen(blackFrame.data(), W, H, smzz::CrtMode::Off, outSub, nullptr, &testSub, false),
+           "FMV subtitle overlay render_offscreen");
+    int brightSubPx = 0;
+    for (int y = 840; y < 1070; ++y) {
+        for (int x = 260; x < 1660; ++x) {
+            const uint8_t* p = outSub.data() + (static_cast<size_t>(y) * 1920u + static_cast<size_t>(x)) * 4u;
+            if (p[0] > 180 && p[1] > 180 && p[2] > 170) ++brightSubPx;
+        }
+    }
+    EXPECT(brightSubPx > 1500, "FMV subtitle overlay renders crisp high-resolution text pixels in bottom band");
+
+    std::printf("[PASS] test_hd2d_rgb555_occlusion_reverse_order_fade_and_fmv_subtitles (subPx=%d)\n", brightSubPx);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1269,6 +1598,8 @@ int main(int argc, char** argv) {
     test_l10n_vwf_and_exe_strings_disk_verification();
     test_vwf_table_parity_with_font_widths_json();
     test_l10n_overlay_resolution_and_json_config();
+    test_cha_tur_decimal_and_hd2d_disk_verification();
+    test_hd2d_rgb555_occlusion_reverse_order_fade_and_fmv_subtitles();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "TOTAL FAILURES: %d\n", g_failures);

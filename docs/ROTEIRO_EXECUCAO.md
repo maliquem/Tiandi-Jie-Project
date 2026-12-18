@@ -1,9 +1,9 @@
 # Roteiro Completo de Execução e Handoff — Tiandi Jie Project
 
 > **Atualizado em:** `2026-12-18`
-> **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`, commit base Fase 3B.2 `1ebd019`)
+> **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`, commit base Fase 4A `73b1f3b`)
 > **Jogo Ativo:** `1/3 — smzz` (*Tiandi Jie: Shenmo Zhizun Zhuan* / `天地劫：神魔至尊傳`, 1999)
-> **Fase Atual:** **Fase 4A concluída** (codec lossless `SAF\x05`, auditoria determinística de `1.456` `.SAF` + `25` `.MOV`, `51/51` texturas Bucket A traduzidas `ZH -> EN` em `work/smzz/game/en/` e validadas no `agy-vision` + smoke headless `Title.saf`) → **Próxima ação imediata: Fase 4B (upscale HD `4×` exclusivo das `92` artes 2D ilustradas do Bucket B composto no `D3D11Presenter` + legendas EN sobre os `11` `.MOV` com texto)**
+> **Fase Atual:** **Fase 4B concluída** (upscale HD `4×` exclusivo das `92` artes 2D do Bucket B composto no `D3D11Presenter` com oclusão exata `RGB555` + fade, correção decimal `CChaTur::DrawTurnNumber`, e `118` legendas literárias EN em runtime sobre os `10` `.MOV` com texto; `18/18` C++ + `29/29` Python testes verdes) → **Próxima ação imediata: Fase 5 (QA determinístico completo `agy-vision` + fechamento Win11 local de `smzz`)**
 
 ## 1. Escopo Fechado e Regras Inegociáveis
 
@@ -70,15 +70,17 @@
 - **Fase 4A — Codec Loss-less `.SAF`, Auditoria OCR (`1.456` `.SAF` / `25` `.MOV`) e Tradução Gráfica Bucket A (`51/51`) ([docs/smzz_textures.md](./smzz_textures.md), `tools/smzz/`):**
   - Disassembly verificado de `CSaf` (`0x0043C280..0x0043D400`) e `BlitTileRleRgb555` (`0x004015CF`) em `Sm_win2.exe`; implementado codec lossless `tools/smzz/saf_codec.py` + subcomandos `cli.py` (`inspect-saf`, `unpack-saf`, `pack-saf`, `verify-saf-roundtrip`, `localize-saf`) + testes `test_smzz_saf_codec.py` provando **`264/264` round-trips 100% lossless** em `RGB555` (`Misc/Camp/Shop/Face/Stage/Rpg`).
   - Auditoria determinística de **1.456 `.SAF`** (`1.455` `SAF\x05` + `1` resíduo `SAP\x05` `Rpg/rpg24/太虛金仙版.SAF`) e **25 `.MOV`** (`21` `Movie/` + `4` `Magic/`, mapeando os `11` `.MOV` com texto/narração): **Bucket A = `51`** (`15` `Misc/` incl. `2` A+B `Title.saf`/`GAMEOVER.SAF` + `36` `Stage/*/TANM_00..35.SAF`), **Bucket B = `92`** (`50` `Face/` + `32` `Camp/Image/` + `7` `Shop/` + `1` `Misc/MAP_VIE.SAF` + `2` A+B, com call sites `CSaf::DrawFrame`/`RenderFullToBuf` mapeados para a Fase 4B), **Bucket C = `1.315`** (`0×` intocados).
-  - **100% do Bucket A (`51/51` `.SAF`)** traduzido `ZH -> EN` via `tools/smzz/localize_saf.py` (alinhado aos `147` termos de `series.redb`, incluindo reconstrução limpa dos 36 fundos `TANM`, `Title.saf`, `GAMEOVER.SAF`, `Cha_tur.saf`, 7 placas de pergaminho e 18 tiras numéricas `0..9`), empacotado em `work/smzz/game/en/`, validado no `agy-vision` (`av_check_l10n` com PaddleOCR v4 ONNX) e confirmado em smoke silencioso `Sm_win2.exe --headless --lang=en --qa-dump` (`Title.saf` + menu VWF sem glitches RLE).
+  - **100% do Bucket A (`51/51` `.SAF`)** traduzido `ZH -> EN` via `tools/smzz/localize_saf.py` (alinhado aos `147` termos de `series.redb`, incluindo reconstrução limpa dos 36 fundos `TANM`, `Title.saf`, `GAMEOVER.SAF`, `Cha_tur.saf`, 7 placas de pergaminho e 18 tiras numéricas `0..9`), empacotado em `work/smzz/game/en/`, validado no `agy-vision` (`av_check_l10n` com PaddleOCR v4 ONNX) e confirmado em smoke silencioso `Sm_win2.exe --headless --lang=en --qa-dump` (`Title.saf` + menu VWF sem glitches RLE). Commit local `73b1f3b`.
+- **Fase 4B — Upscale HD `4×` Exclusivo Bucket B (`92` `.SAF`) no `D3D11Presenter` + Legendas FMV `.MOV` + Turnos Decimais `Cha_tur` ([docs/smzz_textures.md](./smzz_textures.md), `runtime/smzz/src/hd_2d.{h,cpp}`, `tools/smzz/`):**
+  - Pipeline determinístico `tools/smzz/upscale_bucket_b.py` (`cli.py upscale-hd`) gerando `1.717` PNGs `4×` (`1.127` únicos) EXCLUSIVAMENTE para a whitelist exata das `92` artes 2D ilustradas do Bucket B (`50` `Face/` + `32` `Camp/Image/` + `7` `Shop/` + `1` `Misc/MAP_VIE.SAF` + variantes `zh`/`en` de `Title.saf` e `GAMEOVER.SAF` com tipografia vetorial renderizada nativamente em `4×`), com **`0` arquivos do Bucket C e `0` mapas tocados** e `0` colisões de fingerprint `CRC32` contra todos os `1.315` `.SAF` do Bucket C (`work/smzz/game/hd/bucket_b_manifest.json`). Pranchas comparativas `1× vs 4×` validadas visualmente em `work/smzz/_diag/qa_hd_bucket_b/`.
+  - Composição HD `4×` nativa em `1080p`/`4K` no `D3D11Presenter` (`runtime/smzz/src/hd_2d.{h,cpp}` + `d3d11_presenter.{h,cpp}` + `hooks.cpp`, controlada por `hd_2d=1` / `--hd-2d=0|1`): `6` hooks verificados em `Sm_win2.exe` (`CSaf::Init`/`Dtor`/`DrawPicture`/`RenderFullToBuf` + `Blit_401BE6`/`Blit_401C7B`), oclusão exata `1× RGB555` em ordem reversa de desenho (mantendo `CFont` VWF, menus, cursores, `MSG_BOX` e sprites Bucket C `1×` 100% visíveis por cima) + detecção automática de fade uniforme, com CRT `200` scanlines intacto.
+  - Correção decimal em `CChaTur::DrawTurnNumber` (`RVA 0x0054B8` e `0x0055B1` verificados em `l10n_hook.cpp`, pareados com `p38 -> '0'` e `offset_y=0` em `en/Misc/Cha_tur.saf`) exibindo turnos `1..999` em base 10 (`T. 10`, `T. 11`, `T. 20`, `T. 99`) quando `lang=en`.
+  - Transcrição completa e tradução literária `ZH -> EN` (revisada contra os `147` termos de `series.redb`) de todos os `10` vídeos `.MOV` com texto/narração (`Title`, `Movie_00`, `Movie_09` com tarja inferior mascarada, `Movie_10`, `Movie_11`, `Movie_12`, `Movie_13`, `Movie_15`, `Movie_16`, `Movie_17` — `118` cues em `tools/smzz/fmv_subtitles.py` -> `work/smzz/game/en/smzz_fmv_subtitles.json`), sincronizados por `BINK->FrameNum` (`+0x14`) em `Hook_BinkOpen`/`Hook_BinkBufferBlit`/`Hook_BinkClose` e renderizados em alta resolução no `D3D11Presenter`.
+  - Build Win32 x86 Release `0` erros / `0` warnings `/W4` instalado em `work/smzz/game/`, **`18/18` C++** e **`29/29` Python** testes verdes, e smoke silencioso `--headless --lang=en --hd-2d=1 --qa-dump` em `work/smzz/_diag/qa_phase4b_smoke/` validando `Movie_00.mov` com legenda EN e `Title.saf` `4×` com menu VWF sobreposto sem oclusão indevida.
 
 ## 3. Próximas Fases de `smzz` (Passo a Passo)
 
-### Fase 4B — Upscale HD `4×` Exclusivo de Arte 2D (Bucket B) no `D3D11Presenter` + Legendas FMV (`smzz`) (PRÓXIMA AÇÃO IMEDIATA)
-1. **Upscale `4×` APENAS nas `92` texturas ilustradas 2D do Bucket B (`docs/smzz_textures.md` §4):** retratos `Face/` (`50`), cenários pintados `Camp/Image/` (`32`), `Shop/` (`7`), `Misc/MAP_VIE.SAF` (`1`), `Title.saf` e `GAMEOVER.SAF` (`2`) — **PROIBIDO** tocar nos `1.315` `.SAF` do Bucket C (`Sprite/`, `Magic/`, `Eanm_*`, `FLOOR_*`, `Rpg/`) e nos `254` mapas `.FB2`/`.MPL`/`.DTL`.
-2. **Overlay HD nativo em `1080p`/`4K` no `D3D11Presenter`:** hookar `CSaf::CtorFromBuf`/`DrawFrame`/`RenderFullToBuf` (`0x0043C2D0`/`0x0043CEF0`/`0x0043CB50`) para compor quads `4×` nativos sem re-comprimir para `320×200`, mais overlay de legendas EN sobre os `11` `.MOV` com texto/narração (`docs/smzz_textures.md` §5).
-
-### Fase 5 — QA Determinístico (`agy-vision`) e Sequência da Trilogia
+### Fase 5 — QA Determinístico (`agy-vision`) e Sequência da Trilogia (PRÓXIMA AÇÃO IMEDIATA)
 1. Rodar `--qa-dump` + `av_plan_l10n` + `av_check_l10n` + `insert_qa_vision` até **zero erros bloqueantes** em `smzz`.
 2. Fechar release local Win11 de `smzz` e só então iniciar a **Fase 1 de `ychjl` (`天地劫序傳：幽城幻劍錄`, 2001)**, seguida por **`hsj` (`天地劫外傳：寰神結`, 2002)** reutilizando `traducao/serie/series.redb`.
 
@@ -86,4 +88,4 @@
 
 1. Confirme que o **Antigravity** está aberto no Windows.
 2. Ative o conector **Agy Gemini Orchestrator** no chat e envie:
-   > `@Agy Gemini Orchestrator continuar Tiandi Jie Project seguindo docs/ROTEIRO_EXECUCAO.md (iniciar Fase 4B de smzz)`
+   > `@Agy Gemini Orchestrator continuar Tiandi Jie Project seguindo docs/ROTEIRO_EXECUCAO.md (iniciar Fase 5 QA determinístico de smzz)`

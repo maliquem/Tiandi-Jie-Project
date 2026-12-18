@@ -698,7 +698,6 @@ def localize_cha_tur_saf(arch: SafArchive) -> SafArchive:
     f_banner = _load_serif_font(13, bold=True)
     f_iso = _load_serif_font(13, bold=True)
     f_turn = _load_serif_font(17, bold=True)
-    f_turn10 = _load_serif_font(15, bold=True)
 
     # Ally Phase animated banners p0..p12 ('陽之陣' -> 'ALLY PHASE')
     for pid in range(0, 13):
@@ -805,18 +804,19 @@ def localize_cha_tur_saf(arch: SafArchive) -> SafArchive:
     )
     pics[53] = p53
 
-    # Turn counter prefix + numbers p28..p38 ('其, 一..十' -> 'T.', '1'..'10')
-    turn_labels = ["T.", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
+    # Turn counter prefix + decimal digits p28..p38 ('其, 一..九, 十' -> 'T.', '1'..'9', '0')
+    # Paired with the CChaTur::DrawTurnNumber (0x004054A0) decimal patch in l10n_hook.cpp so turns 1..99
+    # render cleanly in base-10 ("T. 1".."T. 10", "T. 11", "T. 20", "T. 99") on a level baseline.
+    turn_labels = ["T.", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
     for offset, lbl in enumerate(turn_labels):
         pid = 28 + offset
         canvas = np.zeros_like(pics[pid])
-        fnt = f_turn10 if lbl == "10" else f_turn
         canvas = _draw_styled_text(
             canvas,
             lbl,
             cx=11,
             cy=11,
-            font=fnt,
+            font=f_turn,
             fill=(255, 255, 255, 255),
             outline=(16, 16, 16, 255),
             outline_px=1,
@@ -825,7 +825,12 @@ def localize_cha_tur_saf(arch: SafArchive) -> SafArchive:
         )
         pics[pid] = canvas
 
-    return rebuild_pictures_from_rgba(arch, pics, deduplicate_tiles=True)
+    rebuilt = rebuild_pictures_from_rgba(arch, pics, deduplicate_tiles=True)
+    # Normalize vertical baseline offset_y=0 on frames 0..10 (original Chinese '一' had offset_y=+8).
+    for fidx in range(min(11, len(rebuilt.frames))):
+        for lyr in rebuilt.frames[fidx].layers:
+            lyr.offset_y = 0
+    return rebuilt
 
 
 # ---------------------------------------------------------------------------

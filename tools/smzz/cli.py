@@ -40,6 +40,8 @@ from .saf_codec import (
     verify_saf_roundtrip_bytes,
 )
 from .localize_saf import localize_all_bucket_a
+from .upscale_bucket_b import upscale_all_bucket_b
+from .fmv_subtitles import export_fmv_subtitles_json
 from .wordwrap import validate_entry_budget, wrap_english_msg, wrap_fixed_column_dat
 
 
@@ -617,6 +619,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_lsaf.add_argument("--out-dir", type=Path, required=True)
     p_lsaf.add_argument("--qa-dir", type=Path, default=None)
 
+    p_uhd = sub.add_parser("upscale-hd", help="Generate deterministic 4x HD textures exclusively for the 92 Bucket-B .SAF files")
+    p_uhd.add_argument("--game-dir", type=Path, required=True)
+    p_uhd.add_argument("--qa-dir", type=Path, default=None)
+
+    p_fmv = sub.add_parser("export-fmv-subtitles", help="Export timed ZH->EN FMV subtitle JSON for runtime Bink playback")
+    p_fmv.add_argument("--out", type=Path, required=True)
+
     args = parser.parse_args(argv)
 
     if args.cmd == "extract":
@@ -737,6 +746,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                 indent=2,
             )
         )
+        return 0
+
+    if args.cmd == "upscale-hd":
+        summary = upscale_all_bucket_b(args.game_dir, qa_dir=args.qa_dir)
+        print(json.dumps(summary, indent=2))
+        return 0
+
+    if args.cmd == "export-fmv-subtitles":
+        summary = export_fmv_subtitles_json(args.out)
+        print(json.dumps(summary, indent=2))
         return 0
 
     return 2

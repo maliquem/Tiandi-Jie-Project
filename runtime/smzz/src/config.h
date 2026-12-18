@@ -17,6 +17,7 @@ struct RuntimeConfig {
     bool vsync = true;
     int targetPresentHz = 60;
     bool widescreen = true;
+    bool hd2d = true;
     bool headless = false;
 
     CrtMode crtMode = CrtMode::ApertureGrille;

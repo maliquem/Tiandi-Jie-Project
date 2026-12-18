@@ -12,6 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(smzz_core STATIC
     src/config.h
     src/config.cpp
+    src/runtime_util.h
     src/pixel_math.h
     src/pixel_math.cpp
     src/png_writer.h
@@ -24,6 +25,8 @@ add_library(smzz_core STATIC
     src/widescreen_patch.cpp
     src/l10n_hook.h
     src/l10n_hook.cpp
+    src/hd_2d.h
+    src/hd_2d.cpp
     src/hooks.h
     src/hooks.cpp
 )
@@ -42,6 +45,8 @@ target_link_libraries(smzz_core PUBLIC
     gdi32
     advapi32
     winmm
+    ole32
+    windowscodecs
 )
 
 add_library(ddraw SHARED

@@ -1,5 +1,6 @@
 #include "l10n_hook.h"
 
+#include "runtime_util.h"
 #include "widescreen_patch.h"
 
 #include <algorithm>
@@ -107,6 +108,23 @@ const VwfPatchSite kSmzzWin2VwfSites[] = {
         {0xE8u, 0xACu, 0x87u, 0xFCu, 0xFFu},
         "CTitle::DrawMenuLoop VWF horizontal centering",
     },
+    {
+        // CChaTur::DrawTurnNumber (0x004054B8): replaces multiplicative Chinese '十' decomposition with base-10 decimal.
+        0x0054B8u,
+        16u,
+        {
+            0x83u, 0xF9u, 0x0Au, 0x89u, 0x44u, 0x24u, 0x18u, 0x7Fu,
+            0x07u, 0x49u, 0x89u, 0x4Cu, 0x24u, 0x10u, 0xEBu, 0x48u,
+        },
+        "CChaTur::DrawTurnNumber decimal base-10 decomposition",
+    },
+    {
+        // CChaTur::DrawTurnNumber (0x004055B1): tightens digit-to-digit advance from 22 px (0x16) to 14 px (0x0E).
+        0x0055B1u,
+        3u,
+        {0x83u, 0xC6u, 0x16u},
+        "CChaTur::DrawTurnNumber decimal digit spacing",
+    },
 };
 
 // Complete verified catalog of all 47 user-facing Big5 strings in Sm_win2.exe (mirrors tools/smzz/exe_strings.py).
@@ -160,74 +178,6 @@ const ExeStringSite kSmzzWin2ExeStringSites[] = {
     {"exe_postgame_serial", 0x0045E7E4u, 1, {0x00408F29u}, 0, {}},
 };
 
-bool map_rva_to_offset(
-    const IMAGE_NT_HEADERS32* nt,
-    size_t imageSize,
-    uint32_t rva,
-    size_t len,
-    bool isDiskLayout,
-    size_t& outOffset) {
-    if (!isDiskLayout) {
-        if (static_cast<size_t>(rva) + len > imageSize) return false;
-        outOffset = rva;
-        return true;
-    }
-    const auto* sec = IMAGE_FIRST_SECTION(nt);
-    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
-        const uint32_t secStart = sec[i].VirtualAddress;
-        const uint32_t secSpan = std::max(sec[i].Misc.VirtualSize, sec[i].SizeOfRawData);
-        if (rva >= secStart && (rva - secStart) + len <= secSpan) {
-            const uint32_t delta = rva - secStart;
-            if (delta + len > sec[i].SizeOfRawData) return false;
-            const size_t fileOff = static_cast<size_t>(sec[i].PointerToRawData) + delta;
-            if (fileOff + len > imageSize) return false;
-            outOffset = fileOff;
-            return true;
-        }
-    }
-    return false;
-}
-
-bool validate_pe32_header(
-    const uint8_t* imageBase,
-    size_t imageSize,
-    const IMAGE_NT_HEADERS32*& outNt,
-    std::string* outReason) {
-    if (!imageBase || imageSize < sizeof(IMAGE_DOS_HEADER)) {
-        if (outReason) *outReason = "Invalid PE image buffer";
-        return false;
-    }
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(imageBase);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 ||
-        static_cast<size_t>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS32) > imageSize) {
-        if (outReason) *outReason = "Invalid DOS/PE header";
-        return false;
-    }
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(imageBase + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_I386) {
-        if (outReason) *outReason = "Binary is not PE32 x86";
-        return false;
-    }
-    outNt = nt;
-    return true;
-}
-
-std::wstring utf8_to_utf16(const std::string& utf8) {
-    if (utf8.empty()) return {};
-    const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
-    if (needed <= 0) return {};
-    std::wstring out(static_cast<size_t>(needed), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), out.data(), needed);
-    return out;
-}
-
-std::string lower_ascii_copy(std::string s) {
-    for (char& c : s) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return s;
-}
-
 std::string normalize_slashes(std::string s) {
     for (char& c : s) {
         if (c == '/') c = '\\';
@@ -239,123 +189,6 @@ bool default_file_exists(const char* path) {
     if (!path || path[0] == '\0') return false;
     const DWORD attrs = GetFileAttributesA(path);
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
-}
-
-// Minimal strict JSON reader tailored for smzz_exe_strings.json (handles objects, arrays, strings, hex u32).
-struct JsonCursor {
-    const std::string& src;
-    size_t pos = 0;
-
-    void skip_ws() {
-        while (pos < src.size() && std::isspace(static_cast<unsigned char>(src[pos]))) {
-            ++pos;
-        }
-    }
-
-    bool consume(char ch) {
-        skip_ws();
-        if (pos < src.size() && src[pos] == ch) {
-            ++pos;
-            return true;
-        }
-        return false;
-    }
-
-    bool parse_string(std::string& out) {
-        skip_ws();
-        if (pos >= src.size() || src[pos] != '"') return false;
-        ++pos;
-        out.clear();
-        while (pos < src.size()) {
-            const char c = src[pos++];
-            if (c == '"') return true;
-            if (c == '\\') {
-                if (pos >= src.size()) return false;
-                const char esc = src[pos++];
-                switch (esc) {
-                    case '"': out.push_back('"'); break;
-                    case '\\': out.push_back('\\'); break;
-                    case '/': out.push_back('/'); break;
-                    case 'b': out.push_back('\b'); break;
-                    case 'f': out.push_back('\f'); break;
-                    case 'n': out.push_back('\n'); break;
-                    case 'r': out.push_back('\r'); break;
-                    case 't': out.push_back('\t'); break;
-                    case 'u': {
-                        if (pos + 4 > src.size()) return false;
-                        unsigned int cp = 0;
-                        for (int i = 0; i < 4; ++i) {
-                            const char h = src[pos++];
-                            cp <<= 4;
-                            if (h >= '0' && h <= '9') cp |= static_cast<unsigned int>(h - '0');
-                            else if (h >= 'a' && h <= 'f') cp |= static_cast<unsigned int>(h - 'a' + 10);
-                            else if (h >= 'A' && h <= 'F') cp |= static_cast<unsigned int>(h - 'A' + 10);
-                            else return false;
-                        }
-                        if (cp < 0x80u) {
-                            out.push_back(static_cast<char>(cp));
-                        } else if (cp < 0x800u) {
-                            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-                            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-                        } else {
-                            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-                            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-                            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-                        }
-                        break;
-                    }
-                    default:
-                        return false;
-                }
-            } else {
-                out.push_back(c);
-            }
-        }
-        return false;
-    }
-
-    bool skip_value() {
-        skip_ws();
-        if (pos >= src.size()) return false;
-        const char c = src[pos];
-        if (c == '"') {
-            std::string dummy;
-            return parse_string(dummy);
-        }
-        if (c == '{') {
-            ++pos;
-            if (consume('}')) return true;
-            while (true) {
-                std::string k;
-                if (!parse_string(k) || !consume(':') || !skip_value()) return false;
-                if (consume('}')) return true;
-                if (!consume(',')) return false;
-            }
-        }
-        if (c == '[') {
-            ++pos;
-            if (consume(']')) return true;
-            while (true) {
-                if (!skip_value()) return false;
-                if (consume(']')) return true;
-                if (!consume(',')) return false;
-            }
-        }
-        while (pos < src.size() && !std::isspace(static_cast<unsigned char>(src[pos])) &&
-               src[pos] != ',' && src[pos] != '}' && src[pos] != ']') {
-            ++pos;
-        }
-        return true;
-    }
-};
-
-bool parse_hex_u32(const std::string& s, uint32_t& out) {
-    if (s.empty()) return false;
-    char* end = nullptr;
-    const unsigned long val = std::strtoul(s.c_str(), &end, 0);
-    if (end == s.c_str() || *end != '\0') return false;
-    out = static_cast<uint32_t>(val);
-    return true;
 }
 
 bool parse_hex_u32_array(JsonCursor& cur, std::vector<uint32_t>& out) {
@@ -404,6 +237,26 @@ uint32_t measure_smzz_string_px(const char* text) {
         }
     }
     return total;
+}
+
+void __fastcall format_cha_tur_decimal_digits(int32_t turn, int32_t* outSlots3) {
+    if (!outSlots3) return;
+    outSlots3[0] = -1;
+    outSlots3[1] = -1;
+    outSlots3[2] = -1;
+    if (turn <= 0) return;
+    if (turn > 999) turn = 999;
+    auto digit_slot = [](int32_t d) -> int32_t { return (d == 0) ? 9 : (d - 1); };
+    if (turn < 10) {
+        outSlots3[0] = digit_slot(turn);
+    } else if (turn < 100) {
+        outSlots3[0] = digit_slot(turn / 10);
+        outSlots3[1] = digit_slot(turn % 10);
+    } else {
+        outSlots3[0] = digit_slot(turn / 100);
+        outSlots3[1] = digit_slot((turn / 10) % 10);
+        outSlots3[2] = digit_slot(turn % 10);
+    }
 }
 
 const VwfPatchSite* smzz_win2_vwf_sites(size_t* outCount) {
@@ -585,7 +438,26 @@ bool apply_smzz_win2_vwf_patches(HMODULE mainExe, bool enableVwf, std::string* o
     uint8_t patch3[5] = {0xE8u, 0, 0, 0, 0};
     std::memcpy(patch3 + 1, &relTitleCall, 4u);
 
-    const uint8_t* payloads[4] = {patch0, patch1, patch2, patch3};
+    // Site 4: CChaTur::DrawTurnNumber @ 0x004054B8 (16 B):
+    //   lea edx, [esp+10h]                      ; 8D 54 24 10
+    //   call format_cha_tur_decimal_digits      ; E8 rel32 (ecx=turnNum, edx=&slots[0])
+    //   jmp short 0x00405510 (+0x4D)            ; EB 4D
+    //   nop x5                                  ; 90 90 90 90 90
+    const uintptr_t site4Addr = reinterpret_cast<uintptr_t>(base + kSmzzWin2VwfSites[4].rva);
+    const int32_t relChaTurCall = static_cast<int32_t>(
+        reinterpret_cast<uintptr_t>(&format_cha_tur_decimal_digits) - (site4Addr + 4u + 5u));
+    uint8_t patch4[16] = {
+        0x8Du, 0x54u, 0x24u, 0x10u,
+        0xE8u, 0, 0, 0, 0,
+        0xEBu, 0x4Du,
+        0x90u, 0x90u, 0x90u, 0x90u, 0x90u,
+    };
+    std::memcpy(patch4 + 5, &relChaTurCall, 4u);
+
+    // Site 5: CChaTur::DrawTurnNumber @ 0x004055B1 (3 B): add esi, 0Eh (14 px digit spacing).
+    uint8_t patch5[3] = {0x83u, 0xC6u, 0x0Eu};
+
+    const uint8_t* payloads[6] = {patch0, patch1, patch2, patch3, patch4, patch5};
 
     // Transactional Phase 2: patch with rollback on failure.
     size_t applied = 0;
@@ -831,7 +703,7 @@ bool apply_smzz_win2_exe_strings(
         auto strObj = std::make_unique<std::string>(overrides[idx].target);
         newPtrs[idx] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(strObj->c_str()));
         if (overrides[idx].entryId == "exe_win_title" || overrides[idx].va == 0x0046A654u) {
-            pendingTitleW = utf8_to_utf16(overrides[idx].target);
+            pendingTitleW = utf8_to_wstring(overrides[idx].target);
         }
         g_immortalExeStrings->push_back(std::move(strObj));
     }
@@ -895,7 +767,7 @@ const std::wstring& localized_window_title_utf16() {
 }
 
 bool is_non_overlay_filename(const std::string& relPath) {
-    const std::string norm = lower_ascii_copy(normalize_slashes(relPath));
+    const std::string norm = lower_ascii(normalize_slashes(relPath));
     const size_t slash = norm.find_last_of('\\');
     const std::string base = (slash == std::string::npos) ? norm : norm.substr(slash + 1);
     if (base.empty()) return true;
@@ -921,7 +793,7 @@ bool resolve_localized_overlay_path(
     if (!path || path[0] == '\0' || exeDir.empty() || isWriteOperation) {
         return false;
     }
-    const std::string langLower = lower_ascii_copy(lang);
+    const std::string langLower = lower_ascii(lang);
     if (langLower != "en") {
         return false;
     }
@@ -937,8 +809,8 @@ bool resolve_localized_overlay_path(
 
     // Case 1: Absolute path inside exeDir -> extract relative tail.
     if (normPath.size() >= 2 && normPath[1] == ':') {
-        const std::string prefix = lower_ascii_copy(normExeDir) + "\\";
-        const std::string lowerPath = lower_ascii_copy(normPath);
+        const std::string prefix = lower_ascii(normExeDir) + "\\";
+        const std::string lowerPath = lower_ascii(normPath);
         if (lowerPath.rfind(prefix, 0) != 0) {
             return false;
         }
@@ -958,7 +830,7 @@ bool resolve_localized_overlay_path(
     }
 
     // Avoid recursive redirection if already targeting en\.
-    const std::string lowerRel = lower_ascii_copy(relPath);
+    const std::string lowerRel = lower_ascii(relPath);
     if (lowerRel == "en" || lowerRel.rfind("en\\", 0) == 0) {
         return false;
     }

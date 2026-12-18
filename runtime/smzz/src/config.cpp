@@ -201,6 +201,8 @@ RuntimeConfig parse_config_text(const std::string& iniText) {
             cfg.targetPresentHz = parse_int_clamped(val, cfg.targetPresentHz, 25, 240);
         } else if (key == "widescreen") {
             cfg.widescreen = parse_int_clamped(val, 1, 0, 1) != 0;
+        } else if (key == "hd_2d") {
+            cfg.hd2d = parse_int_clamped(val, 1, 0, 1) != 0;
         } else if (key == "headless") {
             cfg.headless = parse_int_clamped(val, 0, 0, 1) != 0;
         } else if (key == "crt_mode") {
@@ -261,6 +263,13 @@ RuntimeConfig load_runtime_config(const std::wstring& iniPath, const std::wstrin
         cfg.widescreen = (wsFlag != 0);
     } else if (noWsFlag >= 0) {
         cfg.widescreen = false;
+    }
+
+    if (std::string hdEnv = read_env_utf8(L"SMZZ_HD_2D"); !hdEnv.empty()) {
+        cfg.hd2d = parse_int_clamped(hdEnv, cfg.hd2d ? 1 : 0, 0, 1) != 0;
+    }
+    if (const int hdFlag = parse_tribool_flag_from_cmdline(cmdLine, L"--hd-2d"); hdFlag >= 0) {
+        cfg.hd2d = (hdFlag != 0);
     }
 
     if (std::string hlEnv = read_env_utf8(L"SMZZ_HEADLESS"); !hlEnv.empty()) {
