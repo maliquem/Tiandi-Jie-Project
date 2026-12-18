@@ -183,6 +183,10 @@ RuntimeConfig parse_config_text(const std::string& iniText) {
             cfg.language = normalize_lang(val, cfg.language);
         } else if (key == "vwf") {
             cfg.vwf = parse_int_clamped(val, 1, 0, 1) != 0;
+        } else if (key == "widescreen") {
+            cfg.widescreen = parse_int_clamped(val, 1, 0, 1) != 0;
+        } else if (key == "fmv_subtitles") {
+            cfg.fmvSubtitles = parse_int_clamped(val, 1, 0, 1) != 0;
         } else if (key == "headless") {
             cfg.headless = parse_int_clamped(val, 0, 0, 1) != 0;
         } else if (key == "qa_dump_dir") {
@@ -243,6 +247,15 @@ RuntimeConfig load_runtime_config(const std::wstring& iniPath, const std::wstrin
     }
     if (const int vwfFlag = parse_tribool_flag_from_cmdline(cmdLine, L"--vwf"); vwfFlag >= 0) {
         cfg.vwf = (vwfFlag != 0);
+    }
+    if (std::string v = read_env_utf8(L"YCHJL_WIDESCREEN"); !v.empty()) {
+        cfg.widescreen = parse_int_clamped(v, cfg.widescreen ? 1 : 0, 0, 1) != 0;
+    }
+    if (const int wsFlag = parse_tribool_flag_from_cmdline(cmdLine, L"--widescreen"); wsFlag >= 0) {
+        cfg.widescreen = (wsFlag != 0);
+    }
+    if (const int subFlag = parse_tribool_flag_from_cmdline(cmdLine, L"--fmv-subtitles"); subFlag >= 0) {
+        cfg.fmvSubtitles = (subFlag != 0);
     }
     if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-dump-every"); !v.empty()) {
         cfg.qaDumpEveryN = parse_int_clamped(v, cfg.qaDumpEveryN, 1, 10000);

@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
+#include <climits>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -235,6 +237,45 @@ struct JsonCursor {
             ++pos;
         }
         return pos > start;
+    }
+
+    bool parse_int(int& out) {
+        skip_ws();
+        if (pos >= src.size()) return false;
+        const size_t start = pos;
+        if (src[pos] == '-' || src[pos] == '+') ++pos;
+        const size_t digitsStart = pos;
+        while (pos < src.size() && std::isdigit(static_cast<unsigned char>(src[pos]))) {
+            ++pos;
+        }
+        if (pos == digitsStart) {
+            pos = start;
+            return false;
+        }
+        char* end = nullptr;
+        errno = 0;
+        const std::string token = src.substr(start, pos - start);
+        const long val = std::strtol(token.c_str(), &end, 10);
+        if (errno == ERANGE || end == token.c_str() || *end != '\0' || val < INT_MIN || val > INT_MAX) {
+            return false;
+        }
+        out = static_cast<int>(val);
+        return true;
+    }
+
+    bool parse_bool(bool& out) {
+        skip_ws();
+        if (src.compare(pos, 4, "true") == 0) {
+            pos += 4;
+            out = true;
+            return true;
+        }
+        if (src.compare(pos, 5, "false") == 0) {
+            pos += 5;
+            out = false;
+            return true;
+        }
+        return false;
     }
 };
 

@@ -32,6 +32,8 @@ struct RuntimeConfig {
 
     std::string language = "en";
     bool vwf = true;
+    bool widescreen = true;
+    bool fmvSubtitles = true;
 
     bool headless = false;
     std::string qaDumpDir;

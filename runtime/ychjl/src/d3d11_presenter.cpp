@@ -1,5 +1,6 @@
 #include "d3d11_presenter.h"
 
+#include "fmv_subtitles.h"
 #include "runtime_util.h"
 
 #include <d3dcompiler.h>
@@ -116,6 +117,10 @@ float4 PSMain(VSOut inp) : SV_Target {
     lin *= mask;
     return float4(saturate(ToSrgb(lin)), 1.0);
 }
+
+float4 PSSubtitleMain(VSOut inp) : SV_Target {
+    return uFrameTex.Sample(uLinear, inp.uv);
+}
 )HLSL";
 
 std::string join_path(const std::string& dirUtf8, const std::string& fileName) {
@@ -169,14 +174,31 @@ bool D3D11Presenter::create_device_and_shaders() {
         return true;
     };
 
-    Microsoft::WRL::ComPtr<ID3DBlob> vsBlob, psBlob;
-    if (!compile_shader("VSMain", "vs_4_0", vsBlob) || !compile_shader("PSMain", "ps_4_0", psBlob)) {
+    Microsoft::WRL::ComPtr<ID3DBlob> vsBlob, psBlob, subPsBlob;
+    if (!compile_shader("VSMain", "vs_4_0", vsBlob) ||
+        !compile_shader("PSMain", "ps_4_0", psBlob) ||
+        !compile_shader("PSSubtitleMain", "ps_4_0", subPsBlob)) {
         return false;
     }
 
     if (FAILED(m_device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_vs)) ||
-        FAILED(m_device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_ps))) {
+        FAILED(m_device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_ps)) ||
+        FAILED(m_device->CreatePixelShader(subPsBlob->GetBufferPointer(), subPsBlob->GetBufferSize(), nullptr, &m_subPs))) {
         m_lastError = "CreateVertexShader/CreatePixelShader failed";
+        return false;
+    }
+
+    D3D11_BLEND_DESC blendDesc{};
+    blendDesc.RenderTarget[0].BlendEnable = TRUE;
+    blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    blendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+    blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (FAILED(m_device->CreateBlendState(&blendDesc, &m_alphaBlend))) {
+        m_lastError = "CreateBlendState failed";
         return false;
     }
 
@@ -227,6 +249,45 @@ bool D3D11Presenter::ensure_source_texture(int srcW, int srcH) {
     }
     m_srcTexW = srcW;
     m_srcTexH = srcH;
+    return true;
+}
+
+bool D3D11Presenter::ensure_subtitle_texture(const std::string& subtitleUtf8, bool maskBottomBar) {
+    if (subtitleUtf8.empty()) return false;
+    if (m_subSrv && m_cachedSubText == subtitleUtf8 && m_cachedSubMask == maskBottomBar) {
+        return true;
+    }
+
+    constexpr int kSubW = 1440;
+    const int kSubH = maskBottomBar ? 302 : 216; // Matches barFrac 0.28 / 0.20 at 1440x1080 -> 1:1 pixel aspect
+    std::vector<uint8_t> rgba;
+    if (!rasterize_subtitle_rgba8(subtitleUtf8, maskBottomBar, kSubW, kSubH, rgba)) {
+        return false;
+    }
+
+    m_subSrv.Reset();
+    m_subTex.Reset();
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = kSubW;
+    td.Height = kSubH;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+    D3D11_SUBRESOURCE_DATA init{};
+    init.pSysMem = rgba.data();
+    init.SysMemPitch = kSubW * 4u;
+    if (FAILED(m_device->CreateTexture2D(&td, &init, &m_subTex)) ||
+        FAILED(m_device->CreateShaderResourceView(m_subTex.Get(), nullptr, &m_subSrv))) {
+        return false;
+    }
+
+    m_cachedSubText = subtitleUtf8;
+    m_cachedSubMask = maskBottomBar;
     return true;
 }
 
@@ -300,12 +361,18 @@ bool D3D11Presenter::create_offscreen_targets(int outW, int outH) {
 }
 
 void D3D11Presenter::reset_gpu_objects() {
+    m_subSrv.Reset();
+    m_subTex.Reset();
+    m_cachedSubText.clear();
+    m_cachedSubMask = false;
     m_srcSrv.Reset();
     m_srcTex.Reset();
     m_srcTexW = 0;
     m_srcTexH = 0;
+    m_alphaBlend.Reset();
     m_sampler.Reset();
     m_cb.Reset();
+    m_subPs.Reset();
     m_ps.Reset();
     m_vs.Reset();
     m_stagingTex.Reset();
@@ -346,6 +413,8 @@ bool D3D11Presenter::init_window(HWND hwnd, const RuntimeConfig& cfg, std::funct
         m_nextDumpIndex = 0;
         m_writtenDumps.store(0, std::memory_order_relaxed);
         m_manifestFrames.clear();
+        m_latestSubtitle.clear();
+        m_latestSubMask = false;
     }
 
     int initW = std::max(640, cfg.windowWidth);
@@ -486,7 +555,12 @@ void D3D11Presenter::shutdown() {
     reset_gpu_objects();
 }
 
-void D3D11Presenter::submit_frame_bgra8(const uint8_t* bgra8, int width, int height) {
+void D3D11Presenter::submit_frame_bgra8(
+    const uint8_t* bgra8,
+    int width,
+    int height,
+    const std::string* subtitleUtf8,
+    bool maskSubtitleBar) {
     if (!bgra8 || width <= 0 || height <= 0) return;
 
     std::lock_guard<std::mutex> lock(m_frameMutex);
@@ -495,6 +569,13 @@ void D3D11Presenter::submit_frame_bgra8(const uint8_t* bgra8, int width, int hei
     std::memcpy(m_latestBgra.data(), bgra8, bytes);
     m_latestW.store(width, std::memory_order_relaxed);
     m_latestH.store(height, std::memory_order_relaxed);
+    if (subtitleUtf8) {
+        m_latestSubtitle = *subtitleUtf8;
+        m_latestSubMask = maskSubtitleBar;
+    } else {
+        m_latestSubtitle.clear();
+        m_latestSubMask = false;
+    }
     m_frameDirty = true;
     m_hasFrame = true;
     ++m_submittedCount;
@@ -567,9 +648,18 @@ CrtMode D3D11Presenter::crt_mode() const {
 }
 
 ViewportRect D3D11Presenter::active_viewport() const {
-    return compute_viewport(
-        m_latestW.load(std::memory_order_relaxed),
-        m_latestH.load(std::memory_order_relaxed),
+    ViewportRect vp{};
+    int logW = 640, logH = 480;
+    active_geometry(vp, logW, logH);
+    return vp;
+}
+
+void D3D11Presenter::active_geometry(ViewportRect& outVp, int& outLogW, int& outLogH) const {
+    outLogW = m_latestW.load(std::memory_order_relaxed);
+    outLogH = m_latestH.load(std::memory_order_relaxed);
+    outVp = compute_viewport(
+        outLogW,
+        outLogH,
         m_outW.load(std::memory_order_relaxed),
         m_outH.load(std::memory_order_relaxed),
         1.0f);
@@ -581,7 +671,9 @@ bool D3D11Presenter::draw_current_frame(
     int outH,
     int srcW,
     int srcH,
-    CrtMode mode) {
+    CrtMode mode,
+    const std::string& subtitleUtf8,
+    bool maskSubtitleBar) {
     if (!rtv || !m_srcSrv) return false;
 
     const float clearColor[4] = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -627,6 +719,30 @@ bool D3D11Presenter::draw_current_frame(
     m_ctx->PSSetSamplers(0, 1, samps);
     m_ctx->Draw(3, 0);
 
+    // Optional high-resolution English FMV subtitle pass over lower safe zone of viewport
+    if (!subtitleUtf8.empty() && m_subPs && m_alphaBlend && ensure_subtitle_texture(subtitleUtf8, maskSubtitleBar)) {
+        const float topFrac = maskSubtitleBar ? 0.72f : 0.78f;
+        const float barFrac = maskSubtitleBar ? 0.28f : 0.20f;
+        D3D11_VIEWPORT subVp{};
+        subVp.TopLeftX = static_cast<float>(vp.x);
+        subVp.TopLeftY = static_cast<float>(vp.y) + static_cast<float>(vp.h) * topFrac;
+        subVp.Width = static_cast<float>(vp.w);
+        subVp.Height = static_cast<float>(vp.h) * barFrac;
+        subVp.MinDepth = 0.0f;
+        subVp.MaxDepth = 1.0f;
+
+        const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        ID3D11ShaderResourceView* subSrvs[1] = {m_subSrv.Get()};
+        m_ctx->OMSetBlendState(m_alphaBlend.Get(), blendFactor, 0xFFFFFFFFu);
+        m_ctx->RSSetViewports(1, &subVp);
+        m_ctx->VSSetShader(m_vs.Get(), nullptr, 0);
+        m_ctx->PSSetShader(m_subPs.Get(), nullptr, 0);
+        m_ctx->PSSetShaderResources(0, 1, subSrvs);
+        m_ctx->PSSetSamplers(0, 1, samps);
+        m_ctx->Draw(3, 0);
+        m_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+    }
+
     ID3D11ShaderResourceView* nullSrv[1] = {nullptr};
     m_ctx->PSSetShaderResources(0, 1, nullSrv);
     return true;
@@ -636,6 +752,8 @@ void D3D11Presenter::present_thread_main() {
     timeBeginPeriod(1);
     const auto framePeriod = std::chrono::microseconds(1000000 / std::max(20, m_cfg.targetPresentHz));
     std::vector<uint8_t> uploadBuf;
+    std::string frameSubtitle;
+    bool frameSubMask = false;
     std::vector<uint8_t> dumpBgra;
     int curOutW = m_outW.load(std::memory_order_relaxed);
     int curOutH = m_outH.load(std::memory_order_relaxed);
@@ -666,6 +784,8 @@ void D3D11Presenter::present_thread_main() {
             srcH = m_latestH.load(std::memory_order_relaxed);
             if (m_frameDirty && hasFrame) {
                 uploadBuf = m_latestBgra;
+                frameSubtitle = m_latestSubtitle;
+                frameSubMask = m_latestSubMask;
                 m_frameDirty = false;
                 dirty = true;
             }
@@ -691,7 +811,7 @@ void D3D11Presenter::present_thread_main() {
                 }
             }
             if (m_srcSrv) {
-                draw_current_frame(m_rtv.Get(), curOutW, curOutH, srcW, srcH, crt_mode());
+                draw_current_frame(m_rtv.Get(), curOutW, curOutH, srcW, srcH, crt_mode(), frameSubtitle, frameSubMask);
                 if (dumpIndex >= 0) {
                     if (m_headlessOffscreen && m_offscreenTex) {
                         capture_target_bgra8(m_offscreenTex.Get(), curOutW, curOutH, dumpBgra);
@@ -720,19 +840,43 @@ void D3D11Presenter::present_thread_main() {
             std::snprintf(nativeRqaName, sizeof(nativeRqaName), "frame_%05d_native_1x.rqabuf", dumpIndex);
 
             const bool pngOk = write_bgra8_png(join_path(m_cfg.qaDumpDir, pngName), curOutW, curOutH, dumpBgra.data());
-            const float scaleF = (srcH > 0) ? (static_cast<float>(curOutH) / static_cast<float>(srcH)) : 1.0f;
+            const ViewportRect activeVp = compute_viewport(srcW, srcH, curOutW, curOutH, 1.0f);
+            const float scaleF = (srcH > 0) ? (static_cast<float>(activeVp.h) / static_cast<float>(srcH)) : 1.0f;
+            const uint8_t* finalPtr = dumpBgra.data();
+            size_t finalSize = dumpBgra.size();
+            int finalW = curOutW;
+            int finalH = curOutH;
+            std::vector<uint8_t> finalCropBgra;
+            if (activeVp.w > 0 && activeVp.h > 0 &&
+                activeVp.x >= 0 && activeVp.y >= 0 &&
+                activeVp.x + activeVp.w <= curOutW && activeVp.y + activeVp.h <= curOutH &&
+                (activeVp.w < curOutW || activeVp.h < curOutH)) {
+                finalW = activeVp.w;
+                finalH = activeVp.h;
+                const size_t fullRow = static_cast<size_t>(curOutW) * 4u;
+                const size_t cropRow = static_cast<size_t>(finalW) * 4u;
+                finalCropBgra.resize(cropRow * static_cast<size_t>(finalH));
+                for (int y = 0; y < finalH; ++y) {
+                    std::memcpy(
+                        finalCropBgra.data() + static_cast<size_t>(y) * cropRow,
+                        dumpBgra.data() + static_cast<size_t>(activeVp.y + y) * fullRow + static_cast<size_t>(activeVp.x) * 4u,
+                        cropRow);
+                }
+                finalPtr = finalCropBgra.data();
+                finalSize = finalCropBgra.size();
+            }
             const bool finalOk = write_rqabuf(
                 join_path(m_cfg.qaDumpDir, finalRqaName),
-                static_cast<uint32_t>(curOutW),
-                static_cast<uint32_t>(curOutH),
-                static_cast<uint32_t>(curOutW) * 4u,
+                static_cast<uint32_t>(finalW),
+                static_cast<uint32_t>(finalH),
+                static_cast<uint32_t>(finalW) * 4u,
                 RqaPixelFormat::Bgra8Unorm,
                 RqaSemantic::Final,
                 static_cast<uint32_t>(dumpIndex),
                 scaleF,
                 kRqaFlagTopLeftOrigin | kRqaFlagSrgb,
-                dumpBgra.data(),
-                dumpBgra.size());
+                finalPtr,
+                finalSize);
             const bool nativeOk = !uploadBuf.empty() && write_rqabuf(
                 join_path(m_cfg.qaDumpDir, nativeRqaName),
                 static_cast<uint32_t>(srcW),
@@ -797,7 +941,9 @@ bool D3D11Presenter::render_offscreen_bgra8(
     int srcW,
     int srcH,
     CrtMode mode,
-    std::vector<uint8_t>& outBgra8) {
+    std::vector<uint8_t>& outBgra8,
+    const std::string* subtitleUtf8,
+    bool maskSubtitleBar) {
     if (!srcBgra8 || srcW <= 0 || srcH <= 0) return false;
     std::lock_guard<std::mutex> lock(m_gpuMutex);
     if (!m_device || !m_rtv || !m_offscreenTex || !m_stagingTex) {
@@ -822,7 +968,8 @@ bool D3D11Presenter::render_offscreen_bgra8(
 
     const int outW = m_outW.load(std::memory_order_relaxed);
     const int outH = m_outH.load(std::memory_order_relaxed);
-    if (!draw_current_frame(m_rtv.Get(), outW, outH, srcW, srcH, mode)) {
+    const std::string sub = subtitleUtf8 ? *subtitleUtf8 : std::string{};
+    if (!draw_current_frame(m_rtv.Get(), outW, outH, srcW, srcH, mode, sub, maskSubtitleBar)) {
         m_lastError = "draw_current_frame failed";
         return false;
     }

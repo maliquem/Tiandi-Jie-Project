@@ -25,6 +25,10 @@ add_library(ychjl_core STATIC
     src/iat_hook.cpp
     src/l10n_hook.h
     src/l10n_hook.cpp
+    src/widescreen_patch.h
+    src/widescreen_patch.cpp
+    src/fmv_subtitles.h
+    src/fmv_subtitles.cpp
     src/ddraw_com.h
     src/ddraw_com.cpp
     src/hooks.h

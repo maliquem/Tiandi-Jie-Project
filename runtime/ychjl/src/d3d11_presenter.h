@@ -39,7 +39,12 @@ public:
     void request_stop();
 
     // Thread-safe BGRA8 frame submission (called from IDirectDrawSurface4 Flip / Blt / Unlock).
-    void submit_frame_bgra8(const uint8_t* bgra8, int width, int height);
+    void submit_frame_bgra8(
+        const uint8_t* bgra8,
+        int width,
+        int height,
+        const std::string* subtitleUtf8 = nullptr,
+        bool maskSubtitleBar = false);
 
     void resize(int outW, int outH);
 
@@ -48,6 +53,9 @@ public:
     CrtMode crt_mode() const;
 
     ViewportRect active_viewport() const;
+    void active_geometry(ViewportRect& outVp, int& outLogW, int& outLogH) const;
+    int active_logical_width() const { return m_latestW.load(std::memory_order_relaxed); }
+    int active_logical_height() const { return m_latestH.load(std::memory_order_relaxed); }
 
     // Headless offscreen render + readback (returns top-down BGRA8 of size outW * outH * 4).
     bool render_offscreen_bgra8(
@@ -55,7 +63,9 @@ public:
         int srcW,
         int srcH,
         CrtMode mode,
-        std::vector<uint8_t>& outBgra8);
+        std::vector<uint8_t>& outBgra8,
+        const std::string* subtitleUtf8 = nullptr,
+        bool maskSubtitleBar = false);
 
     std::string last_error() const { return m_lastError; }
     bool is_warp() const { return m_isWarp; }
@@ -64,12 +74,21 @@ public:
 private:
     bool create_device_and_shaders();
     bool ensure_source_texture(int srcW, int srcH);
+    bool ensure_subtitle_texture(const std::string& subtitleUtf8, bool maskBottomBar);
     bool ensure_staging_texture(int outW, int outH);
     bool create_swapchain_rtv();
     bool create_offscreen_targets(int outW, int outH);
     void apply_swapchain_resize(int outW, int outH);
     bool capture_target_bgra8(ID3D11Texture2D* tex, int outW, int outH, std::vector<uint8_t>& outBgra8);
-    bool draw_current_frame(ID3D11RenderTargetView* rtv, int outW, int outH, int srcW, int srcH, CrtMode mode);
+    bool draw_current_frame(
+        ID3D11RenderTargetView* rtv,
+        int outW,
+        int outH,
+        int srcW,
+        int srcH,
+        CrtMode mode,
+        const std::string& subtitleUtf8,
+        bool maskSubtitleBar);
     void reset_gpu_objects();
     void present_thread_main();
 
@@ -93,16 +112,25 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D11VertexShader> m_vs;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_ps;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_subPs;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_cb;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> m_sampler;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> m_alphaBlend;
 
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_srcTex;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_srcSrv;
     int m_srcTexW = 0;
     int m_srcTexH = 0;
 
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_subTex;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_subSrv;
+    std::string m_cachedSubText;
+    bool m_cachedSubMask = false;
+
     mutable std::mutex m_frameMutex;
     std::vector<uint8_t> m_latestBgra;
+    std::string m_latestSubtitle;
+    bool m_latestSubMask = false;
     std::atomic<int> m_latestW{640};
     std::atomic<int> m_latestH{480};
     bool m_frameDirty = false;

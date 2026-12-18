@@ -2,10 +2,12 @@
 
 #include "config.h"
 #include "d3d11_presenter.h"
+#include "fmv_subtitles.h"
 #include "iat_hook.h"
 #include "l10n_hook.h"
 #include "pixel_math.h"
 #include "runtime_util.h"
+#include "widescreen_patch.h"
 
 #include <windowsx.h>
 
@@ -42,9 +44,34 @@ std::atomic<HWND> g_gameHwnd{nullptr};
 std::mutex g_presenterInitMutex;
 WNDPROC g_origWndProc = nullptr;
 bool g_isFullscreen = false;
+std::atomic<bool> g_widescreenApplied{false};
 WINDOWPLACEMENT g_savedPlacement{sizeof(WINDOWPLACEMENT)};
 thread_local HHOOK g_cbtCreateHook = nullptr;
 thread_local bool g_capturingMainWindow = false;
+
+// Bink FMV playback state & English subtitle catalog
+std::mutex g_binkMutex;
+FmvSubtitleCatalog g_fmvSubtitles;
+void* g_activeBinkHandle = nullptr;
+std::string g_activeBinkMovie;
+std::atomic<bool> g_binkActive{false};
+std::atomic<int> g_binkFrameNum{0};
+std::vector<uint8_t> g_cropScratchBgra;
+
+int read_bink_frame_num_seh(void* hBink, int fallbackFrame) {
+    if (!hBink) return fallbackFrame;
+    __try {
+        // Verified in RPG.exe @ 0x00401C28..0x00401C2E: HBINK+0x08 = Frames, HBINK+0x0C = FrameNum (1-based).
+        const auto* raw = static_cast<const uint8_t*>(hBink);
+        const uint32_t totalFrames = *reinterpret_cast<const uint32_t*>(raw + 0x08);
+        const uint32_t frameNum = *reinterpret_cast<const uint32_t*>(raw + 0x0C);
+        if (frameNum > 0u && (totalFrames == 0u || frameNum <= totalFrames + 4u)) {
+            return static_cast<int>(frameNum);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return fallbackFrame;
+}
 
 LRESULT CALLBACK Hook_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -108,9 +135,12 @@ using FnBassSetVolume = BOOL(WINAPI*)(DWORD);
 using FnBassSetGlobalVolumes = BOOL(WINAPI*)(int, int, int);
 using FnBassSlideVolume = BOOL(WINAPI*)(int, int, int);
 
-// Bink 1.x exact x86 __stdcall signatures verified in RPG.exe (0x00401C7A, 0x00401CAB).
+// Bink 1.x exact x86 __stdcall signatures verified in RPG.exe (0x00401BC7, 0x00401C11, 0x00401C7A, 0x00401CAB, 0x00401D1B).
 using FnBinkSetSoundSystem = int32_t(WINAPI*)(void*, uint32_t);
 using FnBinkOpen = void*(WINAPI*)(const char*, uint32_t);
+using FnBinkClose = void(WINAPI*)(void*);
+using FnBinkDoFrame = int32_t(WINAPI*)(void*);
+using FnBinkCopyToBuffer = int32_t(WINAPI*)(void*, void*, int32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 using FnBinkSetSoundOnOff = int32_t(WINAPI*)(void*, int32_t);
 
 FnGetDriveTypeA g_origGetDriveTypeA = nullptr;
@@ -144,6 +174,9 @@ FnBassSlideVolume g_origBassSlideVolume = nullptr;
 
 FnBinkSetSoundSystem g_origBinkSetSoundSystem = nullptr;
 FnBinkOpen g_origBinkOpen = nullptr;
+FnBinkClose g_origBinkClose = nullptr;
+FnBinkDoFrame g_origBinkDoFrame = nullptr;
+FnBinkCopyToBuffer g_origBinkCopyToBuffer = nullptr;
 
 bool raw_file_exists_no_hook(const char* path) {
     if (!path || path[0] == '\0') return false;
@@ -166,9 +199,10 @@ void ensure_config_loaded() {
             RuntimeLogger::instance().set_log_path(logPath);
         }
         RuntimeLogger::instance().logf(
-            "Config loaded: %dx%d %s crt=%s lang=%s vwf=%d headless=%d qa_dump='%s' exit_after=%d",
+            "Config loaded: %dx%d %s crt=%s lang=%s vwf=%d widescreen=%d fmv_subs=%d headless=%d qa_dump='%s' exit_after=%d",
             g_cfg.windowWidth, g_cfg.windowHeight, pixel_format_name(g_cfg.pixelFormat),
             crt_mode_name(g_cfg.crtMode), g_cfg.language.c_str(), g_cfg.vwf ? 1 : 0,
+            g_cfg.widescreen ? 1 : 0, g_cfg.fmvSubtitles ? 1 : 0,
             g_cfg.headless ? 1 : 0, g_cfg.qaDumpDir.c_str(), g_cfg.qaExitAfterDumps);
     });
 }
@@ -186,6 +220,16 @@ void ensure_l10n_and_vwf_applied() {
             RuntimeLogger::instance().logf("Font24 VWF hooks skipped: %s", reason.c_str());
         }
 
+        if (g_cfg.widescreen) {
+            std::string wsReason;
+            if (apply_ychjl_widescreen_patches(g_mainExe, &wsReason)) {
+                g_widescreenApplied.store(true, std::memory_order_release);
+                RuntimeLogger::instance().logf("Widescreen 16:9 (%dx%d) patches applied cleanly", kWidescreenWidth, kWidescreenHeight);
+            } else {
+                RuntimeLogger::instance().logf("Widescreen patches skipped: %s", wsReason.c_str());
+            }
+        }
+
         if (isEn && !g_gameRootA.empty()) {
             const std::string cand1 = g_gameRootA + "\\en\\ychjl_exe_strings.json";
             const std::string cand2 = g_gameRootA + "\\en\\exe\\ychjl_exe_strings.json";
@@ -199,6 +243,24 @@ void ensure_l10n_and_vwf_applied() {
                 }
             } else {
                 RuntimeLogger::instance().logf("No ychjl_exe_strings.json found under %s\\en\\", g_gameRootA.c_str());
+            }
+
+            if (g_cfg.fmvSubtitles) {
+                const std::string sub1 = g_gameRootA + "\\en\\ychjl_fmv_subtitles.json";
+                const std::string sub2 = g_gameRootA + "\\en\\mov\\ychjl_fmv_subtitles.json";
+                const std::string& subChosen = raw_file_exists_no_hook(sub1.c_str()) ? sub1 : sub2;
+                if (raw_file_exists_no_hook(subChosen.c_str())) {
+                    std::string subErr;
+                    FmvSubtitleCatalog loaded;
+                    if (load_fmv_subtitles_from_file(subChosen, loaded, &subErr)) {
+                        std::lock_guard<std::mutex> blk(g_binkMutex);
+                        g_fmvSubtitles = std::move(loaded);
+                        RuntimeLogger::instance().logf("Loaded FMV subtitles from %s (%u movies)",
+                            subChosen.c_str(), static_cast<unsigned>(g_fmvSubtitles.movies.size()));
+                    } else {
+                        RuntimeLogger::instance().logf("FMV subtitles load failed (%s): %s", subChosen.c_str(), subErr.c_str());
+                    }
+                }
             }
         }
     });
@@ -359,7 +421,10 @@ LRESULT CALLBACK Hook_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             if (g_presenterActive.load(std::memory_order_acquire)) {
                 const int wx = GET_X_LPARAM(lParam);
                 const int wy = GET_Y_LPARAM(lParam);
-                const Point2i pt = remap_mouse_to_engine(wx, wy, get_presenter().active_viewport(), 640, 480);
+                ViewportRect vp{};
+                int logW = kOriginalWidth, logH = kOriginalHeight;
+                get_presenter().active_geometry(vp, logW, logH);
+                const Point2i pt = remap_mouse_to_engine(wx, wy, vp, logW, logH);
                 lParam = MAKELPARAM(pt.x, pt.y);
             }
             break;
@@ -695,10 +760,13 @@ BOOL WINAPI Hook_MoveWindow(HWND hWnd, int X, int Y, int nWidth, int nHeight, BO
 
 BOOL WINAPI Hook_GetClientRect(HWND hWnd, LPRECT lpRect) {
     if (lpRect && hWnd && hWnd == g_gameHwnd.load(std::memory_order_acquire)) {
+        // C_DDW_PRO::Present (0x00406525) uses GetClientRect as Primary->Blt dstRect in windowed mode;
+        // must always match the DirectDraw surface dimensions (856x480 when widescreen, else 640x480),
+        // never the dynamically cropped presenter viewport width, to prevent horizontal squashing.
         lpRect->left = 0;
         lpRect->top = 0;
-        lpRect->right = 640;
-        lpRect->bottom = 480;
+        lpRect->right = g_widescreenApplied.load(std::memory_order_acquire) ? kWidescreenWidth : kOriginalWidth;
+        lpRect->bottom = kOriginalHeight;
         return TRUE;
     }
     return g_origGetClientRect ? g_origGetClientRect(hWnd, lpRect) : GetClientRect(hWnd, lpRect);
@@ -724,7 +792,10 @@ BOOL WINAPI Hook_GetCursorPos(LPPOINT lpPoint) {
     if (ok && hwnd && g_presenterActive.load(std::memory_order_acquire)) {
         POINT clientPt = *lpPoint;
         if (ScreenToClient(hwnd, &clientPt)) {
-            const Point2i eng = remap_mouse_to_engine(clientPt.x, clientPt.y, get_presenter().active_viewport(), 640, 480);
+            ViewportRect vp{};
+            int logW = kOriginalWidth, logH = kOriginalHeight;
+            get_presenter().active_geometry(vp, logW, logH);
+            const Point2i eng = remap_mouse_to_engine(clientPt.x, clientPt.y, vp, logW, logH);
             lpPoint->x = eng.x;
             lpPoint->y = eng.y;
         }
@@ -739,7 +810,10 @@ BOOL WINAPI Hook_SetCursorPos(int X, int Y) {
     int screenY = Y;
     HWND hwnd = g_gameHwnd.load(std::memory_order_acquire);
     if (hwnd && g_presenterActive.load(std::memory_order_acquire)) {
-        const Point2i clientPt = remap_engine_to_mouse(X, Y, get_presenter().active_viewport(), 640, 480);
+        ViewportRect vp{};
+        int logW = kOriginalWidth, logH = kOriginalHeight;
+        get_presenter().active_geometry(vp, logW, logH);
+        const Point2i clientPt = remap_engine_to_mouse(X, Y, vp, logW, logH);
         POINT pt{clientPt.x, clientPt.y};
         const BOOL mapped = g_origClientToScreen ? g_origClientToScreen(hwnd, &pt) : ClientToScreen(hwnd, &pt);
         if (mapped) {
@@ -827,6 +901,13 @@ void* WINAPI Hook_BinkOpen(const char* name, uint32_t flags) {
     void* hBink = g_origBinkOpen ? g_origBinkOpen(effective, flags) : nullptr;
     if (hBink) {
         RuntimeLogger::instance().logf("_BinkOpen@8 '%s' -> %p", effective ? effective : "", hBink);
+        {
+            std::lock_guard<std::mutex> blk(g_binkMutex);
+            g_activeBinkHandle = hBink;
+            g_activeBinkMovie = effective ? std::string(effective) : std::string{};
+            g_binkFrameNum.store(0, std::memory_order_relaxed);
+            g_binkActive.store(true, std::memory_order_release);
+        }
         if (g_cfg.headless) {
             if (HMODULE binkMod = GetModuleHandleA("binkw32.dll")) {
                 auto pSetSound = reinterpret_cast<FnBinkSetSoundOnOff>(GetProcAddress(binkMod, "_BinkSetSoundOnOff@8"));
@@ -837,6 +918,55 @@ void* WINAPI Hook_BinkOpen(const char* name, uint32_t flags) {
         }
     }
     return hBink;
+}
+
+void WINAPI Hook_BinkClose(void* hBink) {
+    if (hBink) {
+        std::lock_guard<std::mutex> blk(g_binkMutex);
+        if (hBink == g_activeBinkHandle) {
+            g_activeBinkHandle = nullptr;
+            g_activeBinkMovie.clear();
+            g_binkActive.store(false, std::memory_order_release);
+            g_binkFrameNum.store(0, std::memory_order_relaxed);
+        }
+    }
+    if (g_origBinkClose) g_origBinkClose(hBink);
+}
+
+int32_t WINAPI Hook_BinkDoFrame(void* hBink) {
+    const int32_t res = g_origBinkDoFrame ? g_origBinkDoFrame(hBink) : 0;
+    if (hBink) {
+        std::lock_guard<std::mutex> blk(g_binkMutex);
+        if (hBink == g_activeBinkHandle) {
+            const int nextFallback = g_binkFrameNum.load(std::memory_order_relaxed) + 1;
+            const int fn = read_bink_frame_num_seh(hBink, nextFallback);
+            g_binkFrameNum.store(fn, std::memory_order_relaxed);
+            g_binkActive.store(true, std::memory_order_release);
+        }
+    }
+    return res;
+}
+
+int32_t WINAPI Hook_BinkCopyToBuffer(
+    void* hBink,
+    void* dest,
+    int32_t destPitch,
+    uint32_t destHeight,
+    uint32_t destX,
+    uint32_t destY,
+    uint32_t flags) {
+    if (hBink) {
+        std::lock_guard<std::mutex> blk(g_binkMutex);
+        if (hBink == g_activeBinkHandle) {
+            const int cur = g_binkFrameNum.load(std::memory_order_relaxed);
+            const int fn = read_bink_frame_num_seh(hBink, std::max(1, cur));
+            g_binkFrameNum.store(fn, std::memory_order_relaxed);
+            g_binkActive.store(true, std::memory_order_release);
+        }
+    }
+    return g_origBinkCopyToBuffer
+               ? g_origBinkCopyToBuffer(hBink, dest, destPitch, destHeight, destX, destY, flags)
+               : 0;
 }
 
 } // namespace
@@ -902,6 +1032,9 @@ void install_runtime_hooks(HMODULE selfDll) {
 
     patch_module_iat(g_mainExe, "binkw32.dll", "_BinkSetSoundSystem@8", reinterpret_cast<void*>(&Hook_BinkSetSoundSystem), reinterpret_cast<void**>(&g_origBinkSetSoundSystem));
     patch_module_iat(g_mainExe, "binkw32.dll", "_BinkOpen@8", reinterpret_cast<void*>(&Hook_BinkOpen), reinterpret_cast<void**>(&g_origBinkOpen));
+    patch_module_iat(g_mainExe, "binkw32.dll", "_BinkClose@4", reinterpret_cast<void*>(&Hook_BinkClose), reinterpret_cast<void**>(&g_origBinkClose));
+    patch_module_iat(g_mainExe, "binkw32.dll", "_BinkDoFrame@4", reinterpret_cast<void*>(&Hook_BinkDoFrame), reinterpret_cast<void**>(&g_origBinkDoFrame));
+    patch_module_iat(g_mainExe, "binkw32.dll", "_BinkCopyToBuffer@28", reinterpret_cast<void*>(&Hook_BinkCopyToBuffer), reinterpret_cast<void**>(&g_origBinkCopyToBuffer));
 }
 
 DirectDrawCallbacks get_ddraw_callbacks() {
@@ -913,9 +1046,55 @@ DirectDrawCallbacks get_ddraw_callbacks() {
     };
     cb.onPresentFrame = [](const uint8_t* bgra8, int width, int height) {
         ensure_presenter_initialized(g_gameHwnd.load(std::memory_order_acquire));
-        if (g_presenterActive.load(std::memory_order_acquire)) {
-            get_presenter().submit_frame_bgra8(bgra8, width, height);
+        if (!g_presenterActive.load(std::memory_order_acquire) || !bgra8 || width <= 0 || height <= 0) {
+            return;
         }
+
+        const bool binkActive = g_binkActive.load(std::memory_order_acquire);
+        const SceneGeometry geom = detect_active_scene_geometry(
+            g_mainExe, g_widescreenApplied.load(std::memory_order_acquire), width, height, binkActive);
+
+        static int s_lastLoggedCropW = -1;
+        static int s_lastLoggedMode = -1;
+        if (geom.cropW != s_lastLoggedCropW || static_cast<int>(geom.mode) != s_lastLoggedMode) {
+            s_lastLoggedCropW = geom.cropW;
+            s_lastLoggedMode = static_cast<int>(geom.mode);
+            RuntimeLogger::instance().logf(
+                "Scene geometry: mode=%d crop=%dx%d surf=%dx%d bink=%d mapW=%d",
+                s_lastLoggedMode, geom.cropW, geom.cropH, width, height, binkActive ? 1 : 0, geom.mapWidth);
+        }
+
+        const uint8_t* submitPtr = bgra8;
+        int submitW = width;
+        int submitH = height;
+        if (geom.cropW > 0 && geom.cropW < width) {
+            submitW = geom.cropW;
+            const size_t srcStride = static_cast<size_t>(width) * 4u;
+            const size_t dstStride = static_cast<size_t>(submitW) * 4u;
+            g_cropScratchBgra.resize(dstStride * static_cast<size_t>(submitH));
+            for (int y = 0; y < submitH; ++y) {
+                std::memcpy(
+                    g_cropScratchBgra.data() + static_cast<size_t>(y) * dstStride,
+                    bgra8 + static_cast<size_t>(y) * srcStride,
+                    dstStride);
+            }
+            submitPtr = g_cropScratchBgra.data();
+        }
+
+        std::string subText;
+        bool subMask = false;
+        if (binkActive && g_cfg.fmvSubtitles && g_cfg.language == "en") {
+            std::lock_guard<std::mutex> blk(g_binkMutex);
+            const int frameNum = g_binkFrameNum.load(std::memory_order_relaxed);
+            if (!g_activeBinkMovie.empty() && frameNum > 0) {
+                lookup_fmv_subtitle(g_fmvSubtitles, g_activeBinkMovie, frameNum, subText, subMask);
+            }
+        }
+
+        get_presenter().submit_frame_bgra8(
+            submitPtr, submitW, submitH,
+            subText.empty() ? nullptr : &subText,
+            subMask);
     };
     return cb;
 }

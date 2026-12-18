@@ -1,11 +1,13 @@
 #include "config.h"
 #include "d3d11_presenter.h"
 #include "ddraw_com.h"
+#include "fmv_subtitles.h"
 #include "iat_hook.h"
 #include "l10n_hook.h"
 #include "pixel_math.h"
 #include "png_writer.h"
 #include "runtime_util.h"
+#include "widescreen_patch.h"
 
 #include <atomic>
 #include <cassert>
@@ -459,6 +461,196 @@ void test_d3d11_offscreen_and_rqabuf() {
     std::filesystem::remove_all(tmpDir, ec);
 }
 
+void test_widescreen_patch_and_geometry() {
+    // Verify config parsing for widescreen & fmv_subtitles
+    const auto cfg = ychjl::parse_config_text("[l10n]\nwidescreen=0\nfmv_subtitles=0\n");
+    CHECK(!cfg.widescreen);
+    CHECK(!cfg.fmvSubtitles);
+    const auto cfgCli = ychjl::load_runtime_config(L"nonexistent.ini", L"RPG.exe --widescreen=1 --fmv-subtitles=1");
+    CHECK(cfgCli.widescreen);
+    CHECK(cfgCli.fmvSubtitles);
+
+    // Verify camera X clamp on wide maps (>= 856) and narrow maps (< 856)
+    CHECK(ychjl::clamp_ychjl_camera_x(-50, 0, 1920, 856) == 0);
+    CHECK(ychjl::clamp_ychjl_camera_x(500, 0, 1920, 856) == 500);
+    CHECK(ychjl::clamp_ychjl_camera_x(1500, 0, 1920, 856) == 1064);
+    // Narrow 640px map must clamp to mapMinX (0), never underflow to -216!
+    CHECK(ychjl::clamp_ychjl_camera_x(0, 0, 640, 856) == 0);
+    CHECK(ychjl::clamp_ychjl_camera_x(100, 0, 640, 856) == 0);
+    CHECK(ychjl::clamp_ychjl_camera_x(-20, 32, 640, 856) == 32);
+
+    // Verify scene geometry transitions (16:9 wide map vs mid map vs 4:3 pillarbox FMV/menu/narrow map)
+    const auto gWide = ychjl::compute_scene_geometry(true, 856, 480, false, false, true, 1920);
+    CHECK(gWide.mode == ychjl::ActiveSceneMode::Widescreen_856 && gWide.cropW == 856 && gWide.cropH == 480);
+    const auto gMid = ychjl::compute_scene_geometry(true, 856, 480, false, false, true, 768);
+    CHECK(gMid.mode == ychjl::ActiveSceneMode::NarrowMap && gMid.cropW == 768 && gMid.cropH == 480);
+    const auto gNarrow = ychjl::compute_scene_geometry(true, 856, 480, false, false, true, 640);
+    CHECK(gNarrow.mode == ychjl::ActiveSceneMode::Fixed43_640 && gNarrow.cropW == 640 && gNarrow.cropH == 480);
+    const auto gFmv = ychjl::compute_scene_geometry(true, 856, 480, true, false, true, 1920);
+    CHECK(gFmv.mode == ychjl::ActiveSceneMode::Fixed43_640 && gFmv.cropW == 640 && gFmv.cropH == 480);
+    const auto gMenu = ychjl::compute_scene_geometry(true, 856, 480, false, true, true, 1920);
+    CHECK(gMenu.mode == ychjl::ActiveSceneMode::Fixed43_640 && gMenu.cropW == 640 && gMenu.cropH == 480);
+
+    // Verify 16:9 viewport PAR 1:1 (856x480 -> ~1920x1080, never stretched vertically)
+    const auto vpWide = ychjl::compute_viewport(856, 480, 1920, 1080, 1.0f);
+    CHECK(vpWide.w == 1920 && vpWide.h <= 1080 && vpWide.h >= 1074);
+    // Verify mouse remapping in 856x480 widescreen (x=1800 -> ~802, never clamped to 600)
+    const auto ptWide = ychjl::remap_mouse_to_engine(1800, 540, vpWide, 856, 480);
+    CHECK(ptWide.x >= 800 && ptWide.x <= 804 && ptWide.y >= 238 && ptWide.y <= 242);
+    // Verify 4:3 pillarbox viewport PAR 1:1 (640x480 -> exact 1440x1080 centered at x=240)
+    const auto vp43 = ychjl::compute_viewport(640, 480, 1920, 1080, 1.0f);
+    CHECK(vp43.x == 240 && vp43.y == 0 && vp43.w == 1440 && vp43.h == 1080);
+
+    // Verify patch site count & real on-disk RPG.exe byte-for-byte validation (when present in workspace)
+    size_t siteCount = 0;
+    const auto* sites = ychjl::ychjl_widescreen_patch_sites(&siteCount);
+    CHECK(sites != nullptr && siteCount == 25u);
+
+    const std::filesystem::path candidates[] = {
+        L"C:\\src\\Tiandi Jie Project-ychjl\\work\\ychjl\\game\\exe\\RPG.exe",
+        L"C:\\src\\Tiandi Jie Project\\work\\ychjl\\game\\exe\\RPG.exe",
+    };
+    bool verifiedOnDiskExe = false;
+    for (const auto& exePath : candidates) {
+        if (std::filesystem::exists(exePath)) {
+            std::ifstream ifs(exePath, std::ios::binary);
+            std::vector<uint8_t> exeBytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            std::string reason;
+            CHECK(ychjl::verify_ychjl_widescreen_patches(exeBytes.data(), exeBytes.size(), true, &reason));
+            verifiedOnDiskExe = true;
+            break;
+        }
+    }
+    if (!verifiedOnDiskExe) {
+        std::fprintf(stderr, "NOTE: SKIPPED on-disk RPG.exe widescreen opcode check (binary not present)\n");
+    }
+}
+
+void test_fmv_subtitles_and_overlay() {
+    const std::string sampleJson = R"JSON({
+        "version": 1,
+        "fps": 30,
+        "movies": {
+            "3.Dat": [
+                {"start_frame": 1, "end_frame": 120, "zh": "我為何來到這裡？", "en": "...Why have I come to this place?", "mask_bottom_bar": false}
+            ],
+            "7.Dat": [
+                {"start_frame": 100, "end_frame": 250, "zh": "冰璃……", "en": "Bingli...", "mask_bottom_bar": true}
+            ]
+        }
+    })JSON";
+
+    ychjl::FmvSubtitleCatalog cat;
+    std::string err;
+    CHECK(ychjl::parse_fmv_subtitles_json(sampleJson, cat, &err));
+    CHECK(cat.movies.size() == 2u);
+
+    std::string text;
+    bool mask = false;
+    CHECK(ychjl::lookup_fmv_subtitle(cat, "..\\MultiMedia\\Mov\\3.DAT", 60, text, mask));
+    CHECK(text == "...Why have I come to this place?" && !mask);
+    CHECK(!ychjl::lookup_fmv_subtitle(cat, "3.Dat", 121, text, mask));
+    CHECK(ychjl::lookup_fmv_subtitle(cat, "Y:\\MultiMedia\\Mov\\7.dat", 150, text, mask));
+    CHECK(text == "Bingli..." && mask);
+
+    // Verify malformed cue / invalid dimension regression guards
+    ychjl::FmvSubtitleCatalog badCat;
+    std::string badErr;
+    CHECK(!ychjl::parse_fmv_subtitles_json(R"({"movies":{"1.Dat":[{"start_frame":0,"end_frame":10,"en":"x"}]}})", badCat, &badErr));
+    CHECK(!badErr.empty());
+    std::vector<uint8_t> badRgba;
+    CHECK(!ychjl::rasterize_subtitle_rgba8("Hi", false, -16, 120, badRgba) && badRgba.empty());
+    CHECK(!ychjl::rasterize_subtitle_rgba8("Hi", false, 0, 0, badRgba) && badRgba.empty());
+
+    // Verify GDI subtitle rasterizer produces visible ivory text + opaque dark mask when requested
+    std::vector<uint8_t> subRgba;
+    CHECK(ychjl::rasterize_subtitle_rgba8("Bingli...", true, 640, 120, subRgba));
+    CHECK(subRgba.size() == 640u * 120u * 4u);
+    CHECK(subRgba[3] == 255u); // mask_bottom_bar fills full rect opaque
+
+    int brightPixels = 0;
+    for (size_t i = 0; i < subRgba.size(); i += 4u) {
+        if (subRgba[i] > 200u && subRgba[i + 1u] > 200u && subRgba[i + 2u] > 180u) {
+            ++brightPixels;
+        }
+    }
+    CHECK(brightPixels > 80);
+
+    // Verify windowed-mode 856x480 Primary->Blt 1:1 copy preserves un-squashed pixels across full 856px width
+    {
+        int wsPresents = 0;
+        int wsLastW = 0, wsLastH = 0;
+        uint8_t wsPix639R = 0, wsPix640R = 0;
+        ychjl::DirectDrawCallbacks wsCb;
+        wsCb.pixelFormat = ychjl::SurfacePixelFormat::Rgb565;
+        wsCb.onPresentFrame = [&](const uint8_t* bgra8, int w, int h) {
+            ++wsPresents;
+            wsLastW = w;
+            wsLastH = h;
+            wsPix639R = bgra8[639 * 4 + 2];
+            wsPix640R = bgra8[640 * 4 + 2];
+        };
+        void* wsRawDD = nullptr;
+        CHECK(SUCCEEDED(ychjl::create_ddraw_proxy(wsCb, &wsRawDD)) && wsRawDD != nullptr);
+        auto* wsDd1 = static_cast<IDirectDraw*>(wsRawDD);
+        static constexpr GUID kIID_DD4_WS =
+            {0x9C59509Au, 0x39BDu, 0x11D1u, {0x8Cu, 0x4Au, 0x00u, 0xC0u, 0x4Fu, 0xD9u, 0x30u, 0xC5u}};
+        IDirectDraw4* wsDd4 = nullptr;
+        CHECK(SUCCEEDED(wsDd1->QueryInterface(kIID_DD4_WS, reinterpret_cast<void**>(&wsDd4))) && wsDd4 != nullptr);
+        wsDd1->Release();
+        CHECK(SUCCEEDED(wsDd4->SetCooperativeLevel(nullptr, DDSCL_NORMAL)));
+        CHECK(SUCCEEDED(wsDd4->SetDisplayMode(ychjl::kWidescreenWidth, ychjl::kWidescreenHeight, 16, 0, 0)));
+
+        DDSURFACEDESC2 wsDesc{};
+        wsDesc.dwSize = sizeof(DDSURFACEDESC2);
+        wsDesc.dwFlags = DDSD_CAPS | DDSD_BACKBUFFERCOUNT;
+        wsDesc.dwBackBufferCount = 1;
+        wsDesc.ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE | DDSCAPS_FLIP | DDSCAPS_COMPLEX;
+        LPDIRECTDRAWSURFACE4 wsPri = nullptr;
+        CHECK(SUCCEEDED(wsDd4->CreateSurface(&wsDesc, &wsPri, nullptr)) && wsPri != nullptr);
+        DDSCAPS2 wsBc{};
+        wsBc.dwCaps = DDSCAPS_BACKBUFFER;
+        LPDIRECTDRAWSURFACE4 wsBack = nullptr;
+        CHECK(SUCCEEDED(wsPri->GetAttachedSurface(&wsBc, &wsBack)) && wsBack != nullptr);
+
+        DDSURFACEDESC2 wsLock{};
+        wsLock.dwSize = sizeof(DDSURFACEDESC2);
+        CHECK(SUCCEEDED(wsBack->Lock(nullptr, &wsLock, 0, nullptr)));
+        auto* row0 = static_cast<uint16_t*>(wsLock.lpSurface);
+        row0[639] = 0xF800u; // red at column 639
+        row0[640] = 0x0000u; // black at column 640
+        CHECK(SUCCEEDED(wsBack->Unlock(nullptr)));
+
+        RECT fullWs{0, 0, ychjl::kWidescreenWidth, ychjl::kWidescreenHeight};
+        CHECK(SUCCEEDED(wsPri->Blt(&fullWs, wsBack, &fullWs, 0, nullptr)));
+        CHECK(wsPresents == 1 && wsLastW == ychjl::kWidescreenWidth && wsLastH == ychjl::kWidescreenHeight);
+        CHECK(wsPix639R == 255u && wsPix640R == 0u);
+
+        wsBack->Release();
+        wsPri->Release();
+        wsDd4->Release();
+    }
+
+    // Verify offscreen D3D11Presenter renders subtitle overlay cleanly without crashing
+    ychjl::RuntimeConfig cfg;
+    cfg.crtMode = ychjl::CrtMode::Off;
+    ychjl::D3D11Presenter presenter;
+    CHECK(presenter.init_offscreen(640, 360, cfg));
+    std::vector<uint8_t> blueFrame(640u * 480u * 4u, 0u);
+    for (size_t i = 0; i < blueFrame.size(); i += 4u) {
+        blueFrame[i + 0u] = 200u; // B
+        blueFrame[i + 3u] = 255u;
+    }
+    std::vector<uint8_t> outNoSub, outWithSub;
+    const std::string sub = "Bingli...";
+    CHECK(presenter.render_offscreen_bgra8(blueFrame.data(), 640, 480, ychjl::CrtMode::Off, outNoSub));
+    CHECK(presenter.render_offscreen_bgra8(blueFrame.data(), 640, 480, ychjl::CrtMode::Off, outWithSub, &sub, true));
+    CHECK(outNoSub != outWithSub);
+    // Left pillarbox remains pure black even with subtitle overlay active
+    CHECK(outWithSub[0] == 0u && outWithSub[1] == 0u && outWithSub[2] == 0u);
+    presenter.shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -468,6 +660,8 @@ int main() {
     test_config_and_vwf();
     test_ddraw4_com_proxy();
     test_d3d11_offscreen_and_rqabuf();
+    test_widescreen_patch_and_geometry();
+    test_fmv_subtitles_and_overlay();
 
     if (g_failed != 0) {
         std::fprintf(stderr, "ychjl_runtime_tests: %d assertion(s) FAILED\n", g_failed);
