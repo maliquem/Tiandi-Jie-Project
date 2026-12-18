@@ -6,6 +6,7 @@ Usage:
   python -m tools.ychjl.cli export-font      --game-dir work/ychjl/game --out-dir traducao/ychjl
   python -m tools.ychjl.cli extract          --game-dir work/ychjl/game --out-dir traducao/ychjl/extracted
   python -m tools.ychjl.cli validate         --corpus traducao/ychjl/extracted/corpus.jsonl [--widths traducao/ychjl/font_widths.json]
+  python -m tools.ychjl.cli merge-export     --export <gametrans ychjl_en.json> --out work/ychjl/ychjl_en_corpus.jsonl
   python -m tools.ychjl.cli repack           --game-dir work/ychjl/game --translations <json_or_jsonl> --out-dir <staging_dir>
 """
 
@@ -15,6 +16,7 @@ import argparse
 import hashlib
 import json
 import sys
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -504,6 +506,51 @@ def _resolve_row_target(row: Dict) -> Tuple[str, str]:
     return str(rel).replace("\\", "/"), str(key)
 
 
+def cmd_merge_export(export_path: Path, corpus_path: Path, out_path: Path) -> Dict:
+    """Join a gametrans export ({scene_id: {line_id: text}}) onto corpus rows as 'target' (JSONL for validate/repack)."""
+    by_id = {r["id"]: r for r in _load_rows(corpus_path)}
+    export = json.loads(export_path.read_text(encoding="utf-8"))
+    merged: List[Dict] = []
+    unknown: List[str] = []
+    seen: set[str] = set()
+    duplicates: List[str] = []
+    for lines in export.values():
+        for line_id, text in lines.items():
+            if line_id in seen:
+                duplicates.append(line_id)
+                continue
+            seen.add(line_id)
+            row = by_id.get(line_id)
+            if row is None:
+                unknown.append(line_id)
+                continue
+            merged.append({**row, "target": text})
+    if duplicates:
+        raise ValueError(f"{len(duplicates)} duplicate exported line_ids across scenes, e.g. {duplicates[:3]}")
+    if unknown:
+        raise ValueError(f"{len(unknown)} exported line_ids missing from corpus, e.g. {unknown[:3]}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=out_path.parent,
+            prefix=f".{out_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fp:
+            tmp_path = Path(fp.name)
+            for row in merged:
+                fp.write(json.dumps(row, ensure_ascii=False) + "\n")
+        tmp_path.replace(out_path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return {"scenes": len(export), "rows": len(merged), "out": str(out_path)}
+
+
 def cmd_validate(corpus_path: Path, widths_path: Optional[Path] = None, field: str = "target") -> List[Dict]:
     """Validate translated (or source) corpus entries against physical pixel/line/byte budgets."""
     widths = _load_widths(widths_path)
@@ -736,6 +783,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_val.add_argument("--widths", type=Path, default=None)
     p_val.add_argument("--field", default="target", choices=["source", "target"])
 
+    p_me = sub.add_parser("merge-export", help="Join gametrans export_translation_pack JSON onto corpus rows (target)")
+    p_me.add_argument("--export", type=Path, required=True)
+    p_me.add_argument("--corpus", type=Path, default=REPO_ROOT / "traducao" / "ychjl" / "extracted" / "corpus.jsonl")
+    p_me.add_argument("--out", type=Path, required=True)
+
     p_rep = sub.add_parser("repack", help="Repack localized .MSG/.LIS/.ENC/.DAT + runtime .EXE strings into staging dir")
     p_rep.add_argument("--game-dir", type=Path, default=DEFAULT_GAME_DIR)
     p_rep.add_argument("--translations", type=Path, required=True)
@@ -794,6 +846,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         for iss in issues[:25]:
             print(f"  [{iss['kind']}] {iss['id']}: {iss['message']}")
         return 1 if issues else 0
+
+    if args.cmd == "merge-export":
+        print(json.dumps(cmd_merge_export(args.export, args.corpus, args.out), indent=2))
+        return 0
 
     if args.cmd == "repack":
         summary = cmd_repack(

@@ -1,8 +1,8 @@
 # `ychjl` — Localização, Codecs Loss-less e Corpus `gametrans`
 
 Finalidade: especificação das superfícies de texto, formatos binários, métricas `Font24.Fnt`, `RPG.exe` e projeto `gametrans` de `ychjl` V2.0.
-Estado atual: `100%` extração + round-trip SHA-256 validados; `13.031` linhas ZH indexadas em `traducao/ychjl/` (`0` traduzidas).
-Próximo passo: equipe Claude Opus/Sonnet traduzir as `530` cenas em `traducao/ychjl/` mantendo tags (`=0`, `=b`, `=r`, `/z`, `/t`, `/q`), limites de bytes/px e `series.redb`.
+Estado atual: `100%` extração + round-trip SHA-256 validados; **Fase 3B.1 (Onda 1) concluída**: Bíblia dedicada + `127` termos do jogo / `188` travados na série (`tiandi-jie`); **`66/530` cenas (`2.026/13.031` linhas — `15,5%`)** aprovadas (`revisado`, `0` hard errors Rust lint, `0` violações `validate`) e reempacotadas em `work/ychjl/game/en/`.
+Próximo passo: Fase 3B.2 (Ondas 2+ — `464` cenas `.MSG` restantes) e proxy runtime `ddraw.dll` para VWF `Font24.Fnt` + injeção RAM de `ychjl_exe_strings.json`.
 Especificação de mídia, disco e PE32: `docs/ychjl.md`.
 
 ---
@@ -76,9 +76,14 @@ Cifra exata medida em todos os `13` `.ENC`: **`byte[i] ^= (i % 255)`** (período
 | `.ENC` user-facing (`5` arqs.) | 1.411 entradas (`16.178` CJK) | `traducao/ychjl/extracted/enc/` |
 | `RPG.exe` user-facing | 20 entradas (`96` CJK) | `traducao/ychjl/extracted/exe/RPG_strings.json` |
 | **Total no Corpus** | **13.031** entradas (`377.240` CJK) | `traducao/ychjl/extracted/corpus.jsonl` (`0` erros, `0` vazamentos `.sf2/.wav/.mp3`) |
-| **Projeto `gametrans`** | **530** cenas, **13.031** linhas, **500.608** chars | `traducao/ychjl/.gametrans/project.redb` (`0` traduzidas) |
-| **Glossário da Série** | **147** termos travados (`tiandi-jie`) | `traducao/serie/series.redb` |
+| **Projeto `gametrans`** | **530** cenas, **13.031** linhas, **500.608** chars | `traducao/ychjl/.gametrans/project.redb` (**66** `revisado` / **2.026** linhas) |
+| **Glossário da Série / Jogo** | **188** série (`+41` promovidos) / **127** jogo / **10** perfis de voz | `traducao/serie/series.redb`, `traducao/ychjl/docs/traducao/{biblia,glossario}.md` |
 
-- Comandos CLI (`tools/ychjl/cli.py`): `extract-discs`, `verify-roundtrip`, `export-font`, `extract`, `validate`, `repack`.
+- Comandos CLI (`tools/ychjl/cli.py`): `extract-discs`, `verify-roundtrip`, `export-font`, `extract`, `merge-export`, `validate`, `repack`.
+- **Progresso Onda 1 (`revisado`, `0` hard errors Rust lint, `0` CJK residual, `0` erros `validate`, `0` erros tags/ASCII):**
+  - `RPG.exe` UI: **`1/1`** cena (`20/20` strings) -> `work/ychjl/game/en/ychjl_exe_strings.json`.
+  - `Namelist.lis`: **`3/3`** cenas (`116/116` falantes, `<= 144 px` VWF) -> `work/ychjl/game/en/multimedia/Sys/Namelist.lis`.
+  - Tabelas `.ENC` user-facing: **`38/38`** cenas (`1.411/1.411` entradas em `Ail2.ENC`, `Api.enc`, `Firttech.enc`, `Magiccon.enc`, `Battlegb.enc`; `<= 19/31/107/299 B`) -> `work/ychjl/game/en/multimedia/public/`.
+  - Abertura + Capítulo 1 (`.MSG` + `.DAT`): **`24/24`** cenas (`479/479` linhas em `Mp0000`, `mp0101_p001..p005`, `mp0102a..e`, `mp0104`, `mp0104a`, `mp0105`, `mp0105a`, `mp0106`, `mp0107a..e`, `mp0209.DAT`, `mp0301a.DAT`, `mp14065.DAT`) -> `work/ychjl/game/en/multimedia/Map/` (`17` `.MSG` soltos + `3` `.DAT`).
 - Round-trip SHA-256 `100%` idêntico (`failures_count = 0`): `317` `.MSG` soltos, `325` `.MSG` em `.DAT`, `2` `.LIS`, `348` `.DAT` VFS, `13` `.ENC` XOR, `7` `.ENC` schema.
-- Suíte de testes: `python -m unittest discover -s tools/ychjl -p "test_*.py" -v` (`tools/ychjl/test_ychjl_pipeline.py`).
+- Suíte de testes: `python -m unittest discover -s tools/ychjl -p "test_*.py" -v` (`tools/ychjl/test_ychjl_pipeline.py`, `16/16 OK`).

@@ -194,6 +194,7 @@ def export_font_assets(
             "%d": 48,
             "%s": 120,
             "#c%x": 0,
+            "%x": 0,  # gametrans tokenizes '#c%x' as '%x'; it is a colour argument, never printed
             "<VAR:0>": 120,
         },
         "glyph_count": audit["glyph_count"],

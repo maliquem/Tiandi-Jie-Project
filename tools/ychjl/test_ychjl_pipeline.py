@@ -18,7 +18,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from tools.ychjl.cli import cmd_repack, cmd_validate, cmd_verify_roundtrip
+from tools.ychjl.cli import cmd_merge_export, cmd_repack, cmd_validate, cmd_verify_roundtrip
 from tools.ychjl.dat_codec import discover_vfs_dat_files, pack_dat_bytes, parse_dat_bytes
 from tools.ychjl.enc_codec import (
     ENC_SCHEMAS,
@@ -52,6 +52,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 GAME_DIR = REPO_ROOT / "work" / "ychjl" / "game"
 MANIFEST_PATH = REPO_ROOT / "work" / "ychjl" / "extract_manifest.json"
 WIDTHS_PATH = REPO_ROOT / "traducao" / "ychjl" / "font_widths.json"
+GAMETRANS_WIDTHS_PATH = REPO_ROOT / "traducao" / "ychjl" / ".gametrans" / "font_widths.json"
 ATLAS_PATH = REPO_ROOT / "traducao" / "ychjl" / "font_atlas.png"
 CORPUS_PATH = REPO_ROOT / "traducao" / "ychjl" / "extracted" / "corpus.jsonl"
 
@@ -135,6 +136,34 @@ class SyntheticCodecTests(unittest.TestCase):
             self.assertLessEqual(measure_line_px(line), 240)
         self.assertEqual(validate_entry_budget("t1", wrapped, max_width_px=240, is_msg=True), [])
 
+    def test_merge_export_joins_targets_and_rejects_unknown_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            corpus = tdp / "corpus.jsonl"
+            corpus.write_text(
+                json.dumps({"id": "enc::multimedia/public/Ail2.ENC::r001_name", "source": "護身匕首", "target": "", "max_bytes": 19})
+                + "\n",
+                encoding="utf-8",
+            )
+            export = tdp / "ychjl_en.json"
+            export.write_text(json.dumps({"enc_ail2_p001": {"enc::multimedia/public/Ail2.ENC::r001_name": "Guardian Dagger"}}), encoding="utf-8")
+            out = tdp / "merged.jsonl"
+            self.assertEqual(cmd_merge_export(export, corpus, out)["rows"], 1)
+            row = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual((row["target"], row["max_bytes"]), ("Guardian Dagger", 19))
+            self.assertEqual(cmd_validate(out), [])
+            export.write_text(json.dumps({"s": {"enc::nope::r9_name": "X"}}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                cmd_merge_export(export, corpus, out)
+            dup = {
+                "s1": {"enc::multimedia/public/Ail2.ENC::r001_name": "Guardian Dagger"},
+                "s2": {"enc::multimedia/public/Ail2.ENC::r001_name": "Duplicate Dagger"},
+            }
+            export.write_text(json.dumps(dup), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                cmd_merge_export(export, corpus, out)
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["target"], "Guardian Dagger")
+
 
 @unittest.skipUnless(GAME_DIR.exists(), "work/ychjl/game not extracted")
 class LiveGamePipelineTests(unittest.TestCase):
@@ -199,8 +228,10 @@ class LiveGamePipelineTests(unittest.TestCase):
         self.assertEqual(widths_doc["glyph_count"], 13791)
         self.assertEqual(widths_doc["line_step_px"], 22)
         self.assertEqual(len(widths_doc["widths"]), 95)
-        for tag in ("=0", "=b", "=r", "/z", "/t", "/q"):
+        for tag in ("=0", "=b", "=r", "/z", "/t", "/q", "#c%x", "%x"):
             self.assertEqual(widths_doc["tag_widths_px"][tag], 0)
+        self.assertTrue(GAMETRANS_WIDTHS_PATH.exists(), ".gametrans/font_widths.json missing")
+        self.assertEqual(GAMETRANS_WIDTHS_PATH.read_bytes(), WIDTHS_PATH.read_bytes())
 
     def test_exe_strings_verified_against_rpg_exe(self) -> None:
         exe_path = GAME_DIR / "exe" / "RPG.exe"
