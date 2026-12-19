@@ -4,7 +4,9 @@ Projeto de **tradução para inglês (`ZH → EN`)** e **modernização para Win
 
 1. **Tiandi Jie: Shenmo Zhizun Zhuan** (`天地劫：神魔至尊傳`, 1999) — slug `smzz` — **100% concluído e certificado** (`docs/smzz_qa_report.md`)
 2. **Tiandi Jie Prequel: Youcheng Huanjian Lu** (`天地劫序傳：幽城幻劍錄`, 2001) — slug `ychjl` — **100% concluído e certificado** (`docs/ychjl_qa_report.md`)
-3. **Tiandi Jie Gaiden: Huan Shen Jie** (`天地劫外傳：寰神結`, 2002 `v1.06E`) — slug `hsj` — **100% texto/FMVs/texturas Bucket A/pack HD 4× Bucket B + runtime Win11 C++20/D3D11 pronto** (`docs/hsj_runtime.md`; resta apenas `Exe/Rpg_clean.exe` sem StarForce `v3.03.017` para bind de RVAs `.text` e captura ao vivo)
+3. **Tiandi Jie Gaiden: Huan Shen Jie** (`天地劫外傳：寰神結`, 2002 `v1.06E`) — slug `hsj` — **100% concluído e certificado via engine nativa limpa `HsjNative.exe`** (`docs/hsj_qa_report.md`, `0%` StarForce `Rpg.exe`/`protect.dll`)
+
+> **Trilogia Tiandi Jie 100% concluída e certificada em Windows 11 (`smzz` + `ychjl` + `hsj`).**
 
 ## Estado Consolidado da Trilogia (`master`)
 
@@ -12,7 +14,7 @@ Projeto de **tradução para inglês (`ZH → EN`)** e **modernização para Win
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`smzz` (1999)** | `178/178` cenas (`5.294` linhas) | `51/51` `.SAF` + `118` cues (`10` `.MOV`) | `92/92` artes 2D (`0` pixel art tocada) | `runtime/smzz/ddraw.dll` (widescreen `428×200`, VWF, CRT, 60 Hz) | `18/18` C++ · `34/34` Python · `20` capturas `1080p` |
 | **`ychjl` (2001)** | `530/530` cenas (`13.031` linhas) | `72/72` `.SF2` + `80` cues (`7` FMVs) | `86` `.SF2` (ZH+EN) + `355` `.JPG` (`7.838` Bucket C `1×`) | `runtime/ychjl/ddraw.dll` (widescreen `856×480`, VWF, CRT, 60 Hz) | C++ + `40/40` Python · `15/15` capturas `1080p` |
-| **`hsj` (2002 `v1.06E`)** | `373/373` cenas (`8.205` linhas) | `66/66` `.SF2` + `125` cues (`9/12` FMVs) | `69` `.SF2` (ZH+EN) + `231` `.JPG` (`6.059` Bucket C `1×`) | `runtime/hsj/ddraw.dll` (preflight StarForce, D3D11 60 Hz, No-CD `PLAY_DISC`, `Dynasty`, `en/`, FMV, HD `4×`) | C++ + `42/42` Python · `agy-vision` `passed=true` (aguarda `Rpg_clean.exe` p/ Fase 5 ao vivo) |
+| **`hsj` (2002 `v1.06E`)** | `373/373` cenas (`8.205` linhas) | `66/66` `.SF2` + `125` cues (`9/12` FMVs) | `69` `.SF2` (ZH+EN) + `231` `.JPG` (`6.059` Bucket C `1×`) | `runtime/hsj/HsjNative.exe` + `ddraw.dll` (Fases `N1..N5`: 0% StarForce, VWF, widescreen `856×480`, CRT, 60 Hz) | `hsj_runtime_tests` `ALL PASSED` · `23/23` Python stdlib (+ `42/42` Fase 4B) · `16/16` capturas `1080p` · `18/18` `av_check_dump` |
 
 ## Objetivos
 
@@ -20,6 +22,20 @@ Projeto de **tradução para inglês (`ZH → EN`)** e **modernização para Win
 - **Compatibilidade moderna (Windows 11) sem CDs:** execução direta a partir de arquivos locais (sem necessidade de montar imagens de CD ou alterar a localidade global do Windows).
 - **Alta resolução e Shaders CRT:** suporte a scaling limpo para **1080p e 4K**, preservando nitidez e incluindo suporte configurável a **shaders CRT**.
 - **60 FPS:** análise do frame pacing nativo de cada jogo e modernização para **60 FPS** (onde o original operar abaixo disso), sem alterar a velocidade real da jogabilidade.
+
+## Release Standalone (Windows 11)
+
+Para montar ou validar de forma determinística as 3 pastas independentes prontas para jogar em `Release/` (com `EN + VWF + Widescreen 16:9 + HD 2D 4× + CRT`, zero arquivos temporários e zero StarForce no `hsj`):
+
+```powershell
+py -3 tools/build_release.py --verify-smoke
+```
+
+Pastas geradas em `Release/` (ignoradas pelo Git, com manifesto em `Release/release_manifest.json`):
+
+1. `Release/1 - Tiandi Jie - Shenmo Zhizun Zhuan (1999)/` — iniciar por `Play Shenmo Zhizun Zhuan.bat` (`Sm_win2.exe` + `ddraw.dll`)
+2. `Release/2 - Tiandi Jie Prequel - Youcheng Huanjian Lu (2001)/` — iniciar por `Play Youcheng Huanjian Lu.bat` (`exe\RPG.exe` + `exe\ddraw.dll`)
+3. `Release/3 - Tiandi Jie Gaiden - Huan Shen Jie (2002)/` — iniciar por `Play Huan Shen Jie.bat` (`Exe\HsjNative.exe`, 0% StarForce)
 
 ## Estrutura do Projeto
 
@@ -32,9 +48,10 @@ Tiandi Jie Project/
 ├── traducao/
 │   └── serie/          # Banco, Bíblia e Glossário compartilhados da trilogia (gametrans)
 ├── runtime/            # Wrappers Win11 C++20/D3D11 (smzz, ychjl, hsj), scaling/CRT e 60 Hz
-├── tools/              # Codecs, extratores No-CD, localização gráfica, HD 4× e QA (smzz, ychjl, hsj)
+├── tools/              # Codecs, extratores No-CD, localização gráfica, HD 4×, QA e build_release.py
 ├── Jogos/              # (Ignorado no git) Mídias originais fornecidas pelo usuário
-└── work/               # (Ignorado no git) Extrações e builds locais de trabalho
+├── work/               # (Ignorado no git) Extrações e builds locais de trabalho
+└── Release/            # (Ignorado no git) 3 pacotes standalone prontos para jogar no Windows 11
 ```
 
 ## Aviso Legal

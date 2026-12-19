@@ -235,6 +235,15 @@ std::wstring big5_to_utf16(const char* big5) {
     return out;
 }
 
+std::string read_cstr_cp950_span(const uint8_t* ptr, size_t maxBytes) {
+    if (!ptr || maxBytes == 0u) return {};
+    size_t len = 0;
+    while (len < maxBytes && ptr[len] != 0u) ++len;
+    if (len == 0u) return {};
+    const std::string raw(reinterpret_cast<const char*>(ptr), len);
+    return wide_to_utf8(big5_to_utf16(raw.c_str()));
+}
+
 bool rewrite_nocd_path(
     const char* inPath,
     const std::string& gameRootDir,
@@ -413,6 +422,38 @@ bool resolve_hsj_overlay_path(
         return true;
     }
     return try_resolve(collapse_dot_segments(cleanRoot + "\\" + normIn));
+}
+
+void toggle_borderless_fullscreen(
+    HWND hwnd,
+    bool headless,
+    bool& isFullscreen,
+    WINDOWPLACEMENT& savedPlacement) {
+    if (!hwnd || headless) return;
+    if (!isFullscreen) {
+        savedPlacement.length = sizeof(WINDOWPLACEMENT);
+        GetWindowPlacement(hwnd, &savedPlacement);
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(MONITORINFO);
+        if (GetMonitorInfoW(mon, &mi)) {
+            SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+            SetWindowPos(
+                hwnd, HWND_TOP,
+                mi.rcMonitor.left, mi.rcMonitor.top,
+                mi.rcMonitor.right - mi.rcMonitor.left,
+                mi.rcMonitor.bottom - mi.rcMonitor.top,
+                SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            isFullscreen = true;
+        }
+    } else {
+        SetWindowLongW(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+        SetWindowPlacement(hwnd, &savedPlacement);
+        SetWindowPos(
+            hwnd, nullptr, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        isFullscreen = false;
+    }
 }
 
 } // namespace hsj

@@ -217,6 +217,31 @@ bool load_bucket_b_manifest_file(
 // Decodes a PNG file into top-down RGBA8 via WIC, enforcing w,h <= kMaxHdTileDim4x (4096 <= 16384).
 bool load_png_rgba8_wic(const std::wstring& path, int& outW, int& outH, std::vector<uint8_t>& outRgba8);
 
+// Decodes an in-memory JPEG backdrop via WIC into 1x RGB555/RGB565 pixels (enforcing w,h <= kMaxD3D11TextureDim).
+bool decode_jpg_memory_1x_wic(
+    const uint8_t* jpgBytes,
+    size_t jpgSize,
+    SurfacePixelFormat fmt,
+    int& outW,
+    int& outH,
+    std::vector<uint16_t>& outPixels16);
+
+// Builds an HdPictureData pairing one 1x backdrop tile slice with its 4x HD tile PNG (`t_<tx>_<ty>.png`).
+std::shared_ptr<HdPictureData> load_jpg_hd_tile(
+    const BucketBManifest& manifest,
+    const std::string& gameRootDir,
+    uint32_t assetId,
+    int tx,
+    int ty,
+    int tileX1x,
+    int tileY1x,
+    int tileW1x,
+    int tileH1x,
+    const uint16_t* fullPixels16,
+    int fullW,
+    int fullH,
+    SurfacePixelFormat fmt);
+
 // Builds an HdPictureData pairing an SF2\x05 frame's exact 1x reference with its 4x HD PNG on disk.
 std::shared_ptr<HdPictureData> load_sf2_hd_picture(
     const BucketBManifest& manifest,

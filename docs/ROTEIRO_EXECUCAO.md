@@ -1,16 +1,16 @@
 # Roteiro Completo de Execução e Handoff — Tiandi Jie Project
 
-> **Atualizado em:** `2026-12-18`
-> **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`, commit base Fase 4B `a970755`)
-> **Jogo Ativo:** `2/3 — ychjl` (*Tiandi Jie Prequel: Youcheng Huanjian Lu* / `天地劫序傳：幽城幻劍錄`, 2001) — `smzz` (1999) concluído!
-> **Fase Atual:** **`smzz` (1999) Fases 0..5 concluídas** (`docs/smzz_qa_report.md`: `20` capturas headless `1920×1080` nas 7 famílias visuais, `insert_prepare` `5.294/5.294` linhas `0` bloqueantes, `agy-vision` `plan`/`check`, `18/18` C++ + `34/34` Python testes verdes, fechamento local Win11 validado) → **Próxima ação imediata: iniciar Fase 1 de `ychjl` (2001)**
+> **Atualizado em:** `2026-12-19`
+> **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`)
+> **Status da Trilogia:** **3/3 JOGOS 100% CONCLUÍDOS E CERTIFICADOS EM WINDOWS 11 (`smzz` 1999 + `ychjl` 2001 + `hsj` 2002 `v1.06E`)**
+> **Última Entrega:** **`hsj` (2002 `v1.06E`) Fases N1..N5 concluídas via `HsjNative.exe`** (`docs/hsj_qa_report.md`: `16/16` capturas headless `1920×1080` nas 6 famílias visuais + `2/2` presets CRT, `18/18` `av_check_dump` verdes, `insert_prepare` `8.205/8.205` linhas `0` bloqueantes, `hsj_runtime_tests.exe` `ALL PASSED`, `23/23` Python stdlib + `42/42` Fase 4B)
 
 ## 1. Escopo Fechado e Regras Inegociáveis
 
 1. **Ordem Cronológica Estrita (um jogo completo por vez):**
-   - `1. smzz` — *Tiandi Jie: Shenmo Zhizun Zhuan* (`天地劫：神魔至尊傳`, 1999) — **CONCLUÍDO (Fases 0..5)**
-   - `2. ychjl` — *Tiandi Jie Prequel: Youcheng Huanjian Lu* (`天地劫序傳：幽城幻劍錄`, 2001) — **PRÓXIMO (Fase 1)**
-   - `3. hsj` — *Tiandi Jie Gaiden: Huan Shen Jie* (`天地劫外傳：寰神結`, 2002)
+   - `1. smzz` — *Tiandi Jie: Shenmo Zhizun Zhuan* (`天地劫：神魔至尊傳`, 1999) — **CONCLUÍDO E CERTIFICADO (`docs/smzz_qa_report.md`)**
+   - `2. ychjl` — *Tiandi Jie Prequel: Youcheng Huanjian Lu* (`天地劫序傳：幽城幻劍錄`, 2001) — **CONCLUÍDO E CERTIFICADO (`docs/ychjl_qa_report.md`)**
+   - `3. hsj` — *Tiandi Jie Gaiden: Huan Shen Jie* (`天地劫外傳：寰神結`, 2002 `v1.06E`) — **CONCLUÍDO E CERTIFICADO via `HsjNative.exe` (`docs/hsj_qa_report.md`)**
 2. **Modernização Nativa para Windows 11:**
    - **No-CD completo:** execução 100% local a partir de `work/<jogo>/game/` sem montar ISOs/MDFs nem exigir drive óptico.
    - **Zero mudança de System Locale global:** conversão `Big5/CP950 -> UTF-16` confinada ao processo via hooks Win32.
@@ -83,15 +83,15 @@
   - Correções finais aplicadas a partir da inspeção real: `widescreen_patch.cpp` (`CBinkPlayer::state >= 0` eliminando trava 4:3 após pular FMVs), `hooks.cpp` (janela `--headless` `WS_POPUP` exata `1920×1080`, guarda contra path traversal em `--qa-movie`, seed buffer de seek Bink sem blocos pretos), `d3d11_presenter.cpp` (`maskBottomBar` opaco `0.72..1.00`, `alpha=255` em `Movie_09.mov`), `config.cpp` (flags CLI + aspas), `localize_saf.py`/`upscale_bucket_b.py` (`MV` em `Man_bri.saf` e heal frequency-split em `GAMEOVER.SAF`) e `exe_strings.py` (`48 px` em `Select`/`Preview`).
   - `gametrans::insert_prepare` (`5.294/5.294` linhas, `0` erros bloqueantes) + `insert_qa_vision` (`plan` + `ocr_status` `onnx_full`) + `av_check_l10n` + conferência visual independente; build Win32 Release `0` erros / `0` warnings `/W4`, **`18/18` C++** e **`34/34` Python** testes verdes.
 
-## 3. Próximas Fases da Trilogia (Passo a Passo)
+## 3. Fechamento Final da Trilogia (`smzz` + `ychjl` + `hsj`)
 
-### Fase 1 de `ychjl` (`天地劫序傳：幽城幻劍錄`, 2001) — PRÓXIMA AÇÃO IMEDIATA
-1. Extrair os `5` CDs `.mdf`/`.mds` de `Jogos/Tiandi Jie Prequel Youcheng Huanjian Lu (天地劫序傳：幽城幻劍錄, 2001)/` para `work/ychjl/` e montar árvore No-CD.
-2. Auditar executável, resolução nativa, encoding, DRM/CD-check, FPS, formatos de texto/texturas e gravar `docs/ychjl.md` reutilizando `traducao/serie/series.redb`.
-3. Após concluir `ychjl` (Fases 1..5), seguir para **`hsj` (`天地劫外傳：寰神結`, 2002)**.
+- **`smzz` (1999):** `docs/smzz_qa_report.md` — `work/smzz/game/Sm_win2.exe` + `ddraw.dll` (`18/18` C++, `34/34` Python, `20` capturas `1080p`).
+- **`ychjl` (2001):** `docs/ychjl_qa_report.md` — `work/ychjl/game/exe/RPG.exe` + `ddraw.dll` (`ychjl_runtime_tests.exe`, `40/40` Python, `15/15` capturas `1080p`).
+- **`hsj` (2002 `v1.06E`):** `docs/hsj_qa_report.md` + `docs/hsj_native_engine.md` — `work/hsj/game/Exe/HsjNative.exe` (`0%` `Rpg.exe`/`protect.dll` StarForce, `hsj_runtime_tests.exe` `ALL PASSED`, `23/23` Python stdlib + `42/42` Fase 4B, `16/16` capturas `1080p` + `2/2` CRT, `18/18` `av_check_dump`, `insert_prepare` `8.205/8.205` `0` bloqueantes).
 
-## 4. Prompt Rápido Para Abrir a Nova Conversa
-
-1. Confirme que o **Antigravity** está aberto no Windows.
-2. Ative o conector **Agy Gemini Orchestrator** no chat e envie:
-   > `@Agy Gemini Orchestrator continuar Tiandi Jie Project seguindo docs/ROTEIRO_EXECUCAO.md (iniciar Fase 1 de ychjl)`
+## 4. Empacotamento Standalone (`Release/`)
+- Comando: `py -3 tools/build_release.py --verify-smoke` (stdlib puro; cria hardlinks em archives `>= 256 KB` e cópias físicas para `.ini`/`.tsf`/`.gcf`/`.exe`/`.dll`/`.json`).
+- `Release/1 - Tiandi Jie - Shenmo Zhizun Zhuan (1999)/` — `Play Shenmo Zhizun Zhuan.bat` -> `Sm_win2.exe` + `ddraw.dll` + `smzz_runtime.ini` (`lang=en`, `widescreen=1`, `hd_2d=1`).
+- `Release/2 - Tiandi Jie Prequel - Youcheng Huanjian Lu (2001)/` — `Play Youcheng Huanjian Lu.bat` -> `exe\RPG.exe` + `exe\ddraw.dll` + `exe\ychjl_runtime.ini` (`language=en`, `vwf=1`, `widescreen=1`, `fmv_subtitles=1`, `hd_2d=1`, apenas `NewGame.TSF`).
+- `Release/3 - Tiandi Jie Gaiden - Huan Shen Jie (2002)/` — `Play Huan Shen Jie.bat` -> `Exe\HsjNative.exe` + `Exe\hsj_runtime.ini` (`0%` StarForce: `Rpg.exe`/`Rpg_sforce_orig.exe`/`protect.dll`/`Rpg.mdb`/`ExeRPG.MDB`/`ddraw.dll` excluídos; apenas `NewGame.TSF`).
+- Manifesto e smoke `1080p` headless: `Release/release_manifest.json` confirma `starforce_files_present: false` e `all_smoke_1080p_passed: true` nos 3 jogos com limpeza automática de logs e dumps temporários.

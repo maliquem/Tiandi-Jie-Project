@@ -1,7 +1,7 @@
 # Mapa Binario de Texto, Fontes e Localizacao — `hsj` (`天地劫外傳：寰神結`, 2002 + Patch `1.06E`)
 Auditoria binaria dos formatos textuais, fontes bitmap, pipeline loss-less `tools/hsj/` e fundacao `gametrans` (`traducao/hsj/`) para localizacao `ZH -> EN`.
-Estado atual: **Fase 3B.2 + Fase 4A + Fase 4B Grafica concluidas — `100%` do corpus textual (`373/373` cenas / `8,205` entradas), `100%` das legendas dos `12` FMVs Bink (`9/12` com texto / `125` cues), `66/66` `.SF2` Bucket A redesenhados `ZH -> EN` (`0` CJK residual no PaddleOCR v4 ONNX + QA visual aprovado) e Pack HD `4x` exclusivo 2D (Bucket B = `57` `.SF2` + `6` hibridos `ZH` + `6` hibridos `EN` + `231` `.JPG` deduplicados por SHA-256 em `196` unicos, `0%` nos `6,059` ativos Bucket C)**; suite `tools/hsj/` `100%` verde.
-Proximo passo: decidir rota limpa para `Rpg_clean.exe` (Fase 2A comprovou dependencia de drivers kernel + DPM em `v1.00` e `v1.06E`) e integrar runtime `ddraw.dll` com overlay VWF, `hsj_fmv_subtitles.json` e `hd/bucket_b_manifest.json`.
+Estado atual: **Fase 3B.2 + Fase 4A + Fase 4B + Fase N5 concluidas e certificadas** — `100%` do corpus textual (`373/373` cenas / `8,205` entradas), `100%` das legendas dos `12` FMVs Bink (`9/12` com texto / `125` cues), `66/66` `.SF2` Bucket A EN, Pack HD `4x` Bucket B (`69` `.SF2` + `231` `.JPG`, `0%` nos `6,059` Bucket C), `insert_prepare` `8,205/8,205` `0` bloqueantes e certificacao Win11 via `HsjNative.exe` (`docs/hsj_qa_report.md`).
+Proximo passo: encerrado — localizacao integrada ao overlay `work/hsj/game/en/` e executavel nativo `Exe/HsjNative.exe` (`docs/hsj_qa_report.md`).
 Detalhes tecnicos de midia e StarForce `v3.03.017`: `docs/hsj.md`.
 
 ## 1. Superficie Textual Auditada (`work/hsj/game/`, `v1.06E`)

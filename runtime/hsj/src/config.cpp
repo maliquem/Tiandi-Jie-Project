@@ -77,7 +77,9 @@ std::string parse_string_flag_from_cmdline(const std::wstring& cmdLine, const st
     while (searchFrom < cmdLine.size()) {
         const size_t pos = cmdLine.find(flag, searchFrom);
         if (pos == std::wstring::npos) break;
-        const bool validLead = (pos == 0 || cmdLine[pos - 1] == L' ' || cmdLine[pos - 1] == L'\t');
+        const bool quotedWhole = (pos > 0 && cmdLine[pos - 1] == L'"' &&
+                                  (pos == 1 || cmdLine[pos - 2] == L' ' || cmdLine[pos - 2] == L'\t'));
+        const bool validLead = (pos == 0 || cmdLine[pos - 1] == L' ' || cmdLine[pos - 1] == L'\t' || quotedWhole);
         const size_t after = pos + flag.size();
         const bool validSep = (after < cmdLine.size() &&
                                (cmdLine[after] == L' ' || cmdLine[after] == L'\t' || cmdLine[after] == L'='));
@@ -96,7 +98,11 @@ std::string parse_string_flag_from_cmdline(const std::wstring& cmdLine, const st
         if (valPos >= cmdLine.size()) break;
         std::wstring val;
         size_t nextPos = cmdLine.size();
-        if (cmdLine[valPos] == L'"') {
+        if (quotedWhole) {
+            const size_t end = cmdLine.find(L'"', valPos);
+            val = (end == std::wstring::npos) ? cmdLine.substr(valPos) : cmdLine.substr(valPos, end - valPos);
+            nextPos = (end == std::wstring::npos) ? cmdLine.size() : (end + 1);
+        } else if (cmdLine[valPos] == L'"') {
             ++valPos;
             const size_t end = cmdLine.find(L'"', valPos);
             val = (end == std::wstring::npos) ? cmdLine.substr(valPos) : cmdLine.substr(valPos, end - valPos);
@@ -280,11 +286,41 @@ RuntimeConfig load_runtime_config(const std::wstring& iniPath, const std::wstrin
     if (const int skip = parse_tribool_flag_from_cmdline(cmdLine, L"--qa-skip-intro"); skip >= 0) {
         cfg.qaSkipIntro = (skip != 0);
     }
+    if (std::string v = read_env_utf8(L"HSJ_QA_SCENE"); !v.empty()) {
+        cfg.qaScene = lower_ascii(trim(v));
+    }
+    if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-scene"); !v.empty()) {
+        cfg.qaScene = lower_ascii(trim(v));
+    }
     if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-movie"); !v.empty()) {
         cfg.qaMovie = v;
     }
     if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-movie-frame"); !v.empty()) {
         cfg.qaMovieFrame = parse_int_clamped(v, 0, 0, 100000);
+    }
+    if (std::string v = read_env_utf8(L"HSJ_QA_MAP"); !v.empty()) {
+        cfg.qaMap = lower_ascii(trim(v));
+    }
+    if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-map"); !v.empty()) {
+        cfg.qaMap = lower_ascii(trim(v));
+    }
+    if (std::string v = read_env_utf8(L"HSJ_QA_EVE_GROUP"); !v.empty()) {
+        cfg.qaEveGroup = parse_int_clamped(v, -1, 0, 1024);
+    }
+    if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-eve-group"); !v.empty()) {
+        cfg.qaEveGroup = parse_int_clamped(v, -1, 0, 1024);
+    }
+    if (std::string v = read_env_utf8(L"HSJ_QA_SHOP"); !v.empty()) {
+        cfg.qaShopId = parse_int_clamped(v, 0, 0, 1024);
+    }
+    if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-shop"); !v.empty()) {
+        cfg.qaShopId = parse_int_clamped(v, 0, 0, 1024);
+    }
+    if (std::string v = read_env_utf8(L"HSJ_QA_BATTLE"); !v.empty()) {
+        cfg.qaBattleId = parse_int_clamped(v, -1, 0, 1024);
+    }
+    if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-battle"); !v.empty()) {
+        cfg.qaBattleId = parse_int_clamped(v, -1, 0, 1024);
     }
     return cfg;
 }

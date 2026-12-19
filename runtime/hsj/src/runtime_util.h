@@ -307,6 +307,55 @@ inline bool parse_hex_u32(const std::string& s, uint32_t& out) {
     return true;
 }
 
+inline bool parse_hex_byte_pair(const char* p, uint8_t& out) {
+    if (!p) return false;
+    auto nib = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+        if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+        return -1;
+    };
+    const int hi = nib(p[0]);
+    const int lo = nib(p[1]);
+    if (hi < 0 || lo < 0) return false;
+    out = static_cast<uint8_t>((hi << 4) | lo);
+    return true;
+}
+
+inline bool is_readable_memory_range(const void* ptr, size_t bytes) {
+    if (!ptr || bytes == 0u) return false;
+    const uintptr_t start = reinterpret_cast<uintptr_t>(ptr);
+    size_t pos = 0;
+    while (pos < bytes) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<const void*>(start + pos), &mbi, sizeof(mbi)) == 0 ||
+            mbi.State != MEM_COMMIT) {
+            return false;
+        }
+        const DWORD prot = mbi.Protect & 0xFFu;
+        const bool readable = (prot == PAGE_READONLY || prot == PAGE_READWRITE || prot == PAGE_WRITECOPY ||
+                               prot == PAGE_EXECUTE_READ || prot == PAGE_EXECUTE_READWRITE || prot == PAGE_EXECUTE_WRITECOPY);
+        if (!readable || (mbi.Protect & PAGE_GUARD) != 0) {
+            return false;
+        }
+        const uintptr_t regionEnd = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+        const size_t avail = static_cast<size_t>(regionEnd - (start + pos));
+        pos += std::min(bytes - pos, avail);
+    }
+    return true;
+}
+
+inline HMODULE load_game_dll(const std::string& exeDirUtf8, const wchar_t* dllName) {
+    if (!dllName) return nullptr;
+    if (!exeDirUtf8.empty()) {
+        const std::wstring full = utf8_to_wstring(exeDirUtf8) + L"\\" + dllName;
+        if (HMODULE mod = LoadLibraryW(full.c_str())) {
+            return mod;
+        }
+    }
+    return LoadLibraryW(dllName);
+}
+
 class RuntimeLogger {
 public:
     static RuntimeLogger& instance() {

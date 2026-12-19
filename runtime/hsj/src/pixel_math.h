@@ -1,5 +1,7 @@
 #pragma once
 
+#include "config.h"
+
 #include <windows.h>
 
 #include <cstdint>
@@ -26,6 +28,37 @@ struct Point2i {
     int x = 0;
     int y = 0;
 };
+
+// Converts 16-bit RGB555 (0RRRRRGGGGGBBBBB) to RGB565 (RRRRRGGGGGGBBBBB).
+inline uint16_t rgb555_to_rgb565(uint16_t px555) {
+    const uint16_t r5 = static_cast<uint16_t>((px555 >> 10) & 0x1Fu);
+    const uint16_t g5 = static_cast<uint16_t>((px555 >> 5) & 0x1Fu);
+    const uint16_t b5 = static_cast<uint16_t>(px555 & 0x1Fu);
+    const uint16_t g6 = static_cast<uint16_t>((g5 << 1) | (g5 >> 4));
+    return static_cast<uint16_t>((r5 << 11) | (g6 << 5) | b5);
+}
+
+inline uint16_t pack_rgb16(uint8_t r, uint8_t g, uint8_t b, SurfacePixelFormat fmt) {
+    if (fmt == SurfacePixelFormat::Rgb565) {
+        return static_cast<uint16_t>(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+    }
+    return static_cast<uint16_t>(((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3));
+}
+
+inline uint16_t scale_rgb16(uint16_t px, bool isRgb565, int fade32) {
+    if (fade32 <= 0) return 0u;
+    if (fade32 >= 32) return px;
+    if (isRgb565) {
+        const int r = (static_cast<int>((px >> 11) & 0x1Fu) * fade32 + 16) / 32;
+        const int g = (static_cast<int>((px >> 5) & 0x3Fu) * fade32 + 16) / 32;
+        const int b = (static_cast<int>(px & 0x1Fu) * fade32 + 16) / 32;
+        return static_cast<uint16_t>((r << 11) | (g << 5) | b);
+    }
+    const int r = (static_cast<int>((px >> 10) & 0x1Fu) * fade32 + 16) / 32;
+    const int g = (static_cast<int>((px >> 5) & 0x1Fu) * fade32 + 16) / 32;
+    const int b = (static_cast<int>(px & 0x1Fu) * fade32 + 16) / 32;
+    return static_cast<uint16_t>((r << 10) | (g << 5) | b);
+}
 
 // Converts 16-bit RGB555 (0RRRRRGGGGGBBBBB) pixels to top-down BGRA8 (B, G, R, A=255).
 void rgb555_to_bgra8(
@@ -78,6 +111,9 @@ Point2i remap_engine_to_mouse(
 // Decodes Big5 (CP950) byte string to UTF-16 without requiring a global system locale change.
 std::wstring big5_to_utf16(const char* big5);
 
+// Reads a NUL-terminated CP950 span (up to maxBytes) and decodes it to UTF-8.
+std::string read_cstr_cp950_span(const uint8_t* ptr, size_t maxBytes);
+
 // Rewrites "<Drive>:\Multimedia\..." (case-insensitive) into "<gameRootDir>\Multimedia\...".
 bool rewrite_nocd_path(
     const char* inPath,
@@ -118,5 +154,12 @@ bool resolve_hsj_overlay_path(
     bool isWriteOperation,
     std::string& outResolvedPath,
     bool (*fileExistsFn)(const char*) = nullptr);
+
+// Toggles borderless monitor-filling fullscreen on a Win32 window (no-op when headless).
+void toggle_borderless_fullscreen(
+    HWND hwnd,
+    bool headless,
+    bool& isFullscreen,
+    WINDOWPLACEMENT& savedPlacement);
 
 } // namespace hsj

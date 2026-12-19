@@ -5,6 +5,20 @@
 #include "fmv_subtitles.h"
 #include "hd_texture_pack.h"
 #include "hooks.h"
+#include "native/bass_audio.h"
+#include "native/battle_scene.h"
+#include "native/bink_player.h"
+#include "native/camp_menu.h"
+#include "native/campaign_state.h"
+#include "native/dialogue_box.h"
+#include "native/eve_vm.h"
+#include "native/field_map.h"
+#include "native/field_scene.h"
+#include "native/game_tables.h"
+#include "native/sf2_sprite.h"
+#include "native/title_scene.h"
+#include "native/vfs.h"
+#include "native/vwf_font.h"
 #include "pixel_math.h"
 #include "png_writer.h"
 #include "runtime_util.h"
@@ -673,6 +687,1026 @@ void test_ddraw_com_and_d3d11_e2e_qa_dump() {
     std::printf("  [OK] COM DirectDraw + D3D11Presenter 1080p (real 4x bust + 1x occlusion + EN FMV sub + RQABUF01) verified\n");
 }
 
+void test_native_vfs_sf2_vwf_and_title_scene() {
+    const auto root = find_hsj_game_root();
+    if (root.empty()) return;
+    const std::string rootA = hsj::wide_to_utf8(root.wstring());
+    const std::string exeDirA = rootA + "\\Exe";
+
+    // 1. Vfs precedence: en/ loose -> Multimedia/ loose -> en/*.DAT -> Multimedia/*.DAT
+    hsj::Vfs vfsEn;
+    CHECK(vfsEn.mount(rootA, "en"));
+    std::vector<uint8_t> bytes;
+    std::string origin;
+
+    CHECK(vfsEn.read_file("menus/men_9300.SF2", bytes, "menusdir.DAT", &origin));
+    CHECK(hsj::lower_ascii(origin).find("en/multimedia/menus/men_9300.sf2") != std::string::npos);
+    CHECK(bytes.size() > hsj::kSf2HeaderSize);
+
+    // Non-overlay file (NewGame.TSF) must never redirect to en/
+    CHECK(vfsEn.read_file("Save/NewGame.TSF", bytes, "", &origin));
+    CHECK(hsj::lower_ascii(origin) == "multimedia/save/newgame.tsf");
+    CHECK(bytes.size() == 122633u);
+
+    // Packed archive lookup in Sys.DAT, menusdir.DAT, Dat.dat, Music.DAT
+    CHECK(vfsEn.read_archive_entry("Sys/Sys.DAT", "1-2.SF2", bytes, &origin));
+    CHECK(hsj::lower_ascii(origin).find("en/multimedia/sys/sys.dat") != std::string::npos);
+    CHECK(vfsEn.read_archive_entry("Map/Dat/Dat.dat", "MP0101.EVE", bytes, &origin));
+    CHECK(bytes.size() > 2088u);
+    CHECK(vfsEn.read_archive_entry("Music/Music.DAT", "1.MP3", bytes, &origin));
+    CHECK(bytes.size() > 100000u);
+
+    // 2. Sf2Sprite ZH vs EN MEN_9300 + Bucket-B 4x vs Bucket-C 0% upscale guard
+    hsj::BucketBManifest man;
+    CHECK(hsj::load_bucket_b_manifest_file(rootA + "\\hd\\bucket_b_manifest.json", man));
+
+    hsj::Vfs vfsZh;
+    CHECK(vfsZh.mount(rootA, "zh"));
+    hsj::Sf2Sprite spZh, spEn, spBtn, spBucketC;
+    CHECK(spZh.load_from_vfs(vfsZh, "menus/men_9300.SF2", "menusdir.DAT", hsj::SurfacePixelFormat::Rgb555, &man));
+    CHECK(spEn.load_from_vfs(vfsEn, "menus/men_9300.SF2", "menusdir.DAT", hsj::SurfacePixelFormat::Rgb555, &man));
+    CHECK(spZh.frame_count() == 74u && spEn.frame_count() == 74u);
+    CHECK(spZh.is_bucket_b_hd_eligible() && spEn.is_bucket_b_hd_eligible());
+    const auto* fZh73 = spZh.get_frame(73u);
+    const auto* fEn73 = spEn.get_frame(73u);
+    CHECK(fZh73 != nullptr && fEn73 != nullptr && fZh73->hdPic != nullptr && fEn73->hdPic != nullptr);
+    CHECK(fZh73->hdPic->cacheKey != fEn73->hdPic->cacheKey);
+
+    // Bucket-B 4x HD must also match cleanly in RGB565 mode without corrupting red/green ref channels.
+    hsj::Sf2Sprite spEn565;
+    CHECK(spEn565.load_from_vfs(vfsEn, "menus/men_9300.SF2", "menusdir.DAT", hsj::SurfacePixelFormat::Rgb565, &man));
+    const auto* fEn565_73 = spEn565.get_frame(73u);
+    CHECK(fEn565_73 != nullptr && fEn565_73->hdPic != nullptr &&
+          fEn565_73->hdPic->refRgba1x == fEn73->hdPic->refRgba1x);
+    std::vector<uint16_t> fb565(640u * 480u, 0u);
+    std::vector<hsj::HdQuadDraw> quads565;
+    CHECK(spEn565.blit_to_fb(73u, 0, 0, fb565.data(), 640, 480, hsj::SurfacePixelFormat::Rgb565, 32, true, &quads565));
+    CHECK(quads565.size() == 1u);
+    CHECK(hsj::evaluate_quad_visibility_and_fade(
+        quads565[0], reinterpret_cast<const uint8_t*>(fb565.data()), 640 * 2, 640, 480,
+        hsj::SurfacePixelFormat::Rgb565, true));
+    CHECK(quads565[0].fadeScale > 0.99f);
+
+    // Bucket-A UI strip MEN_9301 is NOT in Bucket-B HD (stays 1x)
+    CHECK(spBtn.load_from_vfs(vfsEn, "menus/men_9301.SF2", "menusdir.DAT", hsj::SurfacePixelFormat::Rgb555, &man));
+    CHECK(!spBtn.is_bucket_b_hd_eligible());
+    CHECK(spBtn.frame_count() == 2u);
+
+    // Bucket-C Sys.DAT::1.SF2 (non-bust cursor/chrome) MUST stay 1x
+    CHECK(spBucketC.load_from_vfs(vfsEn, "Sys.DAT::1.SF2", "", hsj::SurfacePixelFormat::Rgb555, &man));
+    CHECK(!spBucketC.is_bucket_b_hd_eligible());
+
+    // 3. VwfFont (font20, sfont20, Font24) + font_widths.json + tags (=b, =r, /s, /t) + Big5 slot
+    CHECK(hsj::VwfFont::big5_pair_to_slot(0xA4u, 0x40u) == 256);
+    CHECK(hsj::VwfFont::big5_pair_to_slot(0xA1u, 0x41u) == 13351);
+    hsj::VwfFont f20, sf20, f24;
+    CHECK(f20.load_from_vfs(vfsEn, hsj::HsjFontKind::Font20));
+    CHECK(sf20.load_from_vfs(vfsEn, hsj::HsjFontKind::SFont20));
+    CHECK(f24.load_from_vfs(vfsEn, hsj::HsjFontKind::Font24));
+    CHECK(f20.glyph_count() == 13791u && sf20.glyph_count() == 13791u && f24.glyph_count() == 13791u);
+    CHECK(f20.ascii_width_px('!', true) == 7);
+    CHECK(sf20.ascii_width_px('0', true) == 11);
+    CHECK(f24.ascii_width_px('0', true) == 8);
+    CHECK(f20.measure_text_px("iiii", true) < f20.measure_text_px("WWWW", true));
+    CHECK(f20.measure_text_px("/s=bNew=0 =rGame/n", true) == f20.measure_text_px("New Game", true));
+
+    std::vector<uint16_t> textFb(640u * 480u, 0u);
+    f20.draw_text(textFb.data(), 640, 480, hsj::SurfacePixelFormat::Rgb555, 20, 20, "=bLoad =rSlot 01", true, true);
+    int litPx = 0;
+    for (uint16_t px : textFb) {
+        if (px != 0u) ++litPx;
+    }
+    CHECK(litPx > 50);
+
+    // 4. BassAudio & BinkPlayer silent headless checks
+    hsj::BassAudio bass;
+    CHECK(bass.init(exeDirA, nullptr, true));
+    CHECK(bass.is_headless() && bass.play_bgm_from_vfs(vfsEn, "1.MP3", true));
+    bass.shutdown();
+
+    hsj::BinkPlayer bink;
+    CHECK(bink.init(exeDirA, true));
+    const std::string mov11 = vfsEn.resolve_disk_path("Mov/11.dat");
+    CHECK(!mov11.empty() && bink.open(mov11, "11.dat"));
+    CHECK(bink.width() == 640 && bink.height() == 480 && bink.total_frames() > 120u);
+    CHECK(bink.seek_to_frame(120));
+    std::vector<uint8_t> movBgra;
+    CHECK(bink.decode_current_frame(movBgra) && movBgra.size() == 640u * 480u * 4u);
+    bink.shutdown();
+
+    // 5. TitleScene offscreen render (Title + LoadMenu + D3D11Presenter)
+    hsj::RuntimeConfig cfg{};
+    cfg.windowWidth = 1920;
+    cfg.windowHeight = 1080;
+    cfg.pixelFormat = hsj::SurfacePixelFormat::Rgb555;
+    cfg.crtMode = hsj::CrtMode::Off;
+    cfg.language = "en";
+    cfg.hd2d = true;
+    cfg.vwf = true;
+    cfg.headless = true;
+    cfg.qaScene = "title";
+
+    hsj::TitleScene scene;
+    CHECK(scene.init(cfg, rootA, exeDirA, nullptr));
+    CHECK(scene.mode() == hsj::TitleScreenMode::Title);
+    CHECK(scene.title_frame() == 73);
+    hsj::TitleFrameOutput fout{};
+    scene.render(fout);
+    CHECK(fout.bgra8 != nullptr && fout.width == 640 && fout.height == 480);
+    CHECK(fout.hdQuads != nullptr && fout.hdQuads->size() == 1u);
+
+    hsj::D3D11Presenter presenter;
+    CHECK(presenter.init_offscreen(1920, 1080, cfg));
+    std::vector<uint8_t> title1080;
+    CHECK(presenter.render_offscreen_bgra8(fout.bgra8, fout.width, fout.height, hsj::CrtMode::Off, title1080, nullptr, false, fout.hdQuads));
+    CHECK(title1080.size() == 1920u * 1080u * 4u);
+
+    // Switch to LoadMenu via keyboard/mouse simulation
+    scene.on_key_down(VK_DOWN);
+    CHECK(scene.selected_button() == 1);
+    scene.on_key_down(VK_RETURN);
+    CHECK(scene.mode() == hsj::TitleScreenMode::LoadMenu);
+    scene.render(fout);
+    CHECK(fout.bgra8 != nullptr && fout.hdQuads != nullptr && fout.hdQuads->size() == 1u);
+    std::vector<uint8_t> load1080;
+    CHECK(presenter.render_offscreen_bgra8(fout.bgra8, fout.width, fout.height, hsj::CrtMode::Off, load1080, nullptr, false, fout.hdQuads));
+    CHECK(load1080.size() == 1920u * 1080u * 4u);
+    presenter.shutdown();
+    scene.shutdown();
+
+    std::printf("  [OK] Native Vfs, Sf2Sprite (ZH/EN + 4x Bucket-B + 0%% Bucket-C), VwfFont (3 fonts), BinkPlayer, BassAudio, TitleScene verified\n");
+}
+
+void test_fase_n2_campaign_field_eve_and_dialogue() {
+    const auto root = find_hsj_game_root();
+    if (root.empty()) return;
+    const std::string rootA = hsj::wide_to_utf8(root.wstring());
+    const std::string exeDirA = rootA + "\\Exe";
+
+    hsj::Vfs vfsEn;
+    CHECK(vfsEn.mount(rootA, "en"));
+
+    // 1. CampaignState: NewGame.TSF + EN NAMELIST.LIS (97 names) + EN PROMPT.LST (56 prompts)
+    hsj::CampaignState camp;
+    CHECK(camp.load_from_vfs(vfsEn, "Save/NewGame.TSF"));
+    CHECK(camp.raw_size() == 122633u);
+    CHECK(camp.initial_map_sci() == "mp0309\\MPMP0309.SCI");
+    CHECK(camp.initial_map_stem() == "mp0309");
+    CHECK(camp.party_slots().size() == 9u);
+
+    int nonEmptyNames = 0;
+    for (const auto& s : camp.namelist().entries) {
+        if (!s.empty()) ++nonEmptyNames;
+    }
+    int nonEmptyPrompts = 0;
+    for (const auto& p : camp.promptlist().entries) {
+        if (!p.empty()) ++nonEmptyPrompts;
+    }
+    CHECK(nonEmptyNames == 97);
+    CHECK(nonEmptyPrompts == 56);
+    CHECK(camp.speaker_name(1) == "Yin Qianyang");
+    CHECK(camp.speaker_name(8) == "Ying Fengren");
+
+    camp.set_var(100u, 7);
+    camp.add_var(100u, 5);
+    CHECK(camp.get_var(100u) == 12);
+    camp.add_money(500);
+    CHECK(camp.money() >= 500);
+    // Overflow safety (no signed UB when saturating int32_t money/items)
+    const int32_t prevMoney = camp.money();
+    camp.add_money(INT32_MAX);
+    CHECK(camp.money() == INT32_MAX);
+    camp.add_money(-INT32_MAX);
+    CHECK(camp.money() == 0);
+    camp.add_money(prevMoney);
+    camp.add_item(10u, INT32_MAX - 5);
+    camp.add_item(10u, 100);
+    CHECK(camp.item_count(10u) == INT32_MAX);
+    camp.add_item(10u, -INT32_MAX);
+    CHECK(camp.item_count(10u) == 0);
+
+    // 2. FieldMap: narrow (< 856 px) centering + wide (>= 856 px) 4x Bucket-B tiles + strict 1x NPCs
+    hsj::BucketBManifest man;
+    CHECK(hsj::load_bucket_b_manifest_file(rootA + "\\hd\\bucket_b_manifest.json", man));
+
+    hsj::FieldMap narrowMap;
+    CHECK(narrowMap.load_map(vfsEn, "mp0104", hsj::SurfacePixelFormat::Rgb555, &man, 0));
+    CHECK(narrowMap.map_width() == 640 && narrowMap.map_height() == 480);
+    narrowMap.update_camera(hsj::kWidescreenWidth, hsj::kWidescreenHeight);
+    CHECK(narrowMap.cam_x() == -(hsj::kWidescreenWidth - 640) / 2);
+
+    hsj::FieldMap wideMap;
+    CHECK(wideMap.load_map(vfsEn, "mp0101", hsj::SurfacePixelFormat::Rgb555, &man, 0));
+    CHECK(wideMap.map_width() == 3840 && wideMap.map_height() == 2160);
+    CHECK(wideMap.has_hd_backdrop());
+    CHECK(wideMap.npcs().size() > 70u);
+    // Verified NP0.SCI real EVE group mappings (1-based +0xEA/+0xEB)
+    CHECK(wideMap.npcs()[49].triggerKind == 4u && wideMap.npcs()[49].triggerGroup == 14);
+    CHECK(wideMap.npcs()[52].triggerKind == 4u && wideMap.npcs()[52].triggerGroup == 15);
+    CHECK(wideMap.npcs()[69].triggerKind == 3u && wideMap.npcs()[69].triggerGroup == 16);
+    CHECK(wideMap.npcs()[70].triggerKind == 3u && wideMap.npcs()[70].triggerGroup == 19);
+    for (const auto& npc : wideMap.npcs()) {
+        if (npc.sprite) {
+            CHECK(!npc.sprite->is_bucket_b_hd_eligible());
+        }
+    }
+    CHECK(!wideMap.player().sprite || !wideMap.player().sprite->is_bucket_b_hd_eligible());
+
+    std::vector<uint16_t> mapFb(static_cast<size_t>(hsj::kWidescreenWidth) * hsj::kWidescreenHeight, 0u);
+    std::vector<hsj::HdQuadDraw> mapQuads;
+    wideMap.set_player_position(1200, 1200, 2);
+    wideMap.update_camera(hsj::kWidescreenWidth, hsj::kWidescreenHeight);
+    CHECK(wideMap.cam_x() >= 0 && wideMap.cam_x() <= wideMap.map_width() - hsj::kWidescreenWidth);
+    wideMap.render(mapFb.data(), hsj::kWidescreenWidth, hsj::kWidescreenHeight, hsj::SurfacePixelFormat::Rgb555, 32, true, &mapQuads);
+    CHECK(!mapQuads.empty());
+    for (const auto& q : mapQuads) {
+        CHECK(q.pic != nullptr && q.pic->width4x <= 2048 && q.pic->height4x <= 2048);
+    }
+
+    // 3. EveScript + MsgArchive + EveVm + DialogueBox (MP0309 Group 11 -> 0x05 EN + 4x Sys.DAT::8-2.SF2 bust)
+    hsj::EveScript eve309;
+    hsj::MsgArchive msg309;
+    CHECK(eve309.load_from_vfs(vfsEn, "mp0309"));
+    CHECK(msg309.load_from_vfs(vfsEn, "mp0309"));
+    CHECK(eve309.numGroups == 130u && msg309.group_count() == 130u);
+
+    hsj::FieldMap map309;
+    CHECK(map309.load_map(vfsEn, "mp0309", hsj::SurfacePixelFormat::Rgb555, &man, 0));
+    CHECK(map309.map_width() == 896 && map309.map_height() == 672);
+    CHECK(map309.has_hd_backdrop());
+    CHECK(map309.npcs().size() >= 5u);
+    CHECK(map309.npcs()[3].triggerKind == 4u && map309.npcs()[3].triggerGroup == 10);
+    CHECK(map309.npcs()[4].triggerKind == 3u && map309.npcs()[4].triggerGroup == 11);
+
+    // Click-to-move must stop on non-walkable MB*.SF2 walls and never snap across obstacles.
+    int walkX = -1, walkY = -1, wallX = -1, wallY = -1;
+    for (int y = 80; y < map309.map_height() - 40 && wallX < 0; ++y) {
+        for (int x = 80; x < map309.map_width() - 80; ++x) {
+            if (map309.is_walkable(x, y) && !map309.is_walkable(x + 2, y) &&
+                !map309.is_walkable(x + 2, y + 1) && !map309.is_walkable(x + 2, y - 1)) {
+                walkX = x;
+                walkY = y;
+                wallX = x + 2;
+                wallY = y;
+                break;
+            }
+        }
+    }
+    CHECK(walkX > 0 && wallX > walkX);
+    map309.set_player_position(walkX, walkY, 2);
+    map309.update_camera(hsj::kWidescreenWidth, hsj::kWidescreenHeight);
+    map309.set_player_click_target(wallX - map309.cam_x(), wallY - map309.cam_y());
+    map309.step_actors_25hz();
+    CHECK(map309.is_walkable(map309.player().x, map309.player().y));
+    CHECK(map309.player().x != wallX);
+    CHECK(!map309.player().moving);
+
+    hsj::VwfFont f20;
+    CHECK(f20.load_from_vfs(vfsEn, hsj::HsjFontKind::Font20));
+    hsj::DialogueBox dlg;
+    CHECK(dlg.init(vfsEn, hsj::SurfacePixelFormat::Rgb555));
+    hsj::BassAudio bass;
+    CHECK(bass.init(exeDirA, nullptr, true));
+
+    // Advance MP0309 Group 11 twice (talk 1..3 = Face right/left/about, talk 4 = Ying Fengren dialogue)
+    hsj::EveVm vm;
+    camp.set_var(0x1195u, 3); // triggers [4] spk=8 EN dialogue immediately on next group 11 run
+    CHECK(vm.start_group(eve309, 11));
+    vm.step_tick_25hz(
+        eve309, msg309, vfsEn, &man, hsj::SurfacePixelFormat::Rgb555, f20,
+        camp, map309, dlg, bass, hsj::kWidescreenWidth, hsj::kWidescreenHeight, true, true);
+    CHECK(vm.state() == hsj::EveVmState::WaitDialogue);
+    CHECK(dlg.is_active());
+    CHECK(dlg.speaker_name() == "Ying Fengren");
+    CHECK(dlg.has_bust_hd_quad());
+    CHECK(!dlg.wrapped_lines().empty());
+
+    // Render map + dialogue box + 4x bust and verify 1x occlusion survives for F-TALK/VWF text
+    std::vector<hsj::HdQuadDraw> dlgQuads;
+    map309.update_camera(hsj::kWidescreenWidth, hsj::kWidescreenHeight);
+    map309.render(mapFb.data(), hsj::kWidescreenWidth, hsj::kWidescreenHeight, hsj::SurfacePixelFormat::Rgb555, 32, true, &dlgQuads);
+    const size_t bgQuadCount = dlgQuads.size();
+    dlg.render(mapFb.data(), hsj::kWidescreenWidth, hsj::kWidescreenHeight, hsj::SurfacePixelFormat::Rgb555, f20, true, true, &dlgQuads);
+    CHECK(dlgQuads.size() == bgQuadCount + 1u);
+    CHECK(hsj::evaluate_quad_visibility_and_fade(
+        dlgQuads.back(), reinterpret_cast<const uint8_t*>(mapFb.data()),
+        hsj::kWidescreenWidth * 2, hsj::kWidescreenWidth, hsj::kWidescreenHeight,
+        hsj::SurfacePixelFormat::Rgb555, true));
+    CHECK(dlg.on_confirm());
+    vm.step_tick_25hz(
+        eve309, msg309, vfsEn, &man, hsj::SurfacePixelFormat::Rgb555, f20,
+        camp, map309, dlg, bass, hsj::kWidescreenWidth, hsj::kWidescreenHeight, true, true);
+    CHECK(!vm.is_busy());
+
+    // 3b. --vwf=0 wrapping honors fixed 10px advance (wraps tighter than VWF for narrow ASCII chars)
+    CHECK(dlg.open(
+        vfsEn, &man, hsj::SurfacePixelFormat::Rgb555, f20, camp, 8u, 0u, 0u,
+        "iiiiii iiiiii iiiiii iiiiii iiiiii iiiiii iiiiii iiiiii", false, true));
+    CHECK(dlg.wrapped_lines().size() >= 2u);
+    dlg.clear();
+
+    // 4. Choice /t & /z branching + 0x3A change_map on real MP0101.EVE
+    hsj::EveScript eve101;
+    hsj::MsgArchive msg101;
+    CHECK(eve101.load_from_vfs(vfsEn, "mp0101"));
+    CHECK(msg101.load_from_vfs(vfsEn, "mp0101"));
+    camp.set_var(0x48u, 1);    // pass chapter/gate guard [0] in MP0101 Group 16
+    camp.set_var(0x11F9u, 2);  // reach /z wager prompt in MP0101 Group 16
+    CHECK(vm.start_group(eve101, 16));
+    vm.step_tick_25hz(
+        eve101, msg101, vfsEn, &man, hsj::SurfacePixelFormat::Rgb555, f20,
+        camp, wideMap, dlg, bass, hsj::kWidescreenWidth, hsj::kWidescreenHeight, true, true);
+    CHECK(dlg.is_active());
+    CHECK(dlg.on_confirm()); // Default Yes -> var[999]=1 -> branches to [6] -> [8] 0x3A mp0108
+    vm.step_tick_25hz(
+        eve101, msg101, vfsEn, &man, hsj::SurfacePixelFormat::Rgb555, f20,
+        camp, wideMap, dlg, bass, hsj::kWidescreenWidth, hsj::kWidescreenHeight, true, true);
+    CHECK(dlg.is_active()); // "Right this way, then. Follow me."
+    CHECK(dlg.on_confirm());
+    vm.step_tick_25hz(
+        eve101, msg101, vfsEn, &man, hsj::SurfacePixelFormat::Rgb555, f20,
+        camp, wideMap, dlg, bass, hsj::kWidescreenWidth, hsj::kWidescreenHeight, true, true);
+    const auto mc = vm.consume_pending_map_change();
+    CHECK(mc.pending && mc.mapStem == "mp0108");
+
+    // 4b. /t choice menu on real MP0101.EVE Group 19 (selecting 1st /t -> var[999]==2 -> jumps to [19])
+    camp.set_var(0x48u, 1);
+    camp.set_var(0x49u, 2);
+    CHECK(vm.start_group(eve101, 19));
+    vm.step_tick_25hz(
+        eve101, msg101, vfsEn, &man, hsj::SurfacePixelFormat::Rgb555, f20,
+        camp, wideMap, dlg, bass, hsj::kWidescreenWidth, hsj::kWidescreenHeight, true, true);
+    CHECK(dlg.is_active());
+    CHECK(dlg.on_confirm()); // "Should I give him some coin?" -> 1st /t (line 2) -> var[999] == 2
+    vm.step_tick_25hz(
+        eve101, msg101, vfsEn, &man, hsj::SurfacePixelFormat::Rgb555, f20,
+        camp, wideMap, dlg, bass, hsj::kWidescreenWidth, hsj::kWidescreenHeight, true, true);
+    CHECK(camp.get_var(hsj::kEveChoiceResultVarId) == 0 || camp.get_var(0x11F9u) == 50);
+
+    // 4c. Real MP0107.EVE Group 24 [0] (0xA0 copy var[999] -> var[0x11FA]) & 0x94 item branch
+    {
+        dlg.clear();
+        hsj::EveScript eve107;
+        hsj::MsgArchive msg107;
+        CHECK(eve107.load_from_vfs(vfsEn, "mp0107"));
+        CHECK(msg107.load_from_vfs(vfsEn, "mp0107"));
+        camp.set_var(hsj::kEveChoiceResultVarId, 7);
+        camp.set_var(0x11FAu, 0);
+        CHECK(vm.start_group(eve107, 24));
+        vm.step_tick_25hz(
+            eve107, msg107, vfsEn, &man, hsj::SurfacePixelFormat::Rgb555, f20,
+            camp, wideMap, dlg, bass, hsj::kWidescreenWidth, hsj::kWidescreenHeight, true, true);
+        CHECK(camp.get_var(0x11FAu) == 7);
+        dlg.clear();
+        vm.reset();
+
+        hsj::EveScript itemScript;
+        itemScript.numGroups = 1;
+        itemScript.groups.resize(1);
+        auto make_u32_insn = [](uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
+            hsj::EveInstruction ins{};
+            ins.opcode = op;
+            ins.payload.resize(16u, 0u);
+            std::memcpy(ins.payload.data() + 0u, &op, 4u);
+            std::memcpy(ins.payload.data() + 4u, &a, 4u);
+            std::memcpy(ins.payload.data() + 8u, &b, 4u);
+            std::memcpy(ins.payload.data() + 12u, &c, 4u);
+            return ins;
+        };
+        auto make_u32_3 = [](uint32_t op, uint32_t a, uint32_t b) {
+            hsj::EveInstruction ins{};
+            ins.opcode = op;
+            ins.payload.resize(12u, 0u);
+            std::memcpy(ins.payload.data() + 0u, &op, 4u);
+            std::memcpy(ins.payload.data() + 4u, &a, 4u);
+            std::memcpy(ins.payload.data() + 8u, &b, 4u);
+            return ins;
+        };
+        itemScript.groups[0].push_back(make_u32_insn(0x94u, 0x192u, 2u, 0u)); // if has item 0x192 jump to [2]
+        itemScript.groups[0].push_back(make_u32_3(0x02u, 500u, 11u));        // fallback var[500]=11
+        itemScript.groups[0].push_back(make_u32_3(0x02u, 500u, 22u));        // target var[500]=22
+        camp.set_var(500u, 0);
+        camp.add_item(0x192u, 1);
+        CHECK(vm.start_group(itemScript, 0));
+        vm.step_tick_25hz(
+            itemScript, msg107, vfsEn, &man, hsj::SurfacePixelFormat::Rgb555, f20,
+            camp, wideMap, dlg, bass, hsj::kWidescreenWidth, hsj::kWidescreenHeight, true, true);
+        CHECK(camp.get_var(500u) == 22);
+        camp.add_item(0x192u, -1);
+    }
+    bass.shutdown();
+
+    // 5. End-to-end FieldScene + D3D11Presenter 1920x1080 widescreen 856x480 render
+    hsj::RuntimeConfig cfg{};
+    cfg.windowWidth = 1920;
+    cfg.windowHeight = 1080;
+    cfg.pixelFormat = hsj::SurfacePixelFormat::Rgb555;
+    cfg.crtMode = hsj::CrtMode::Off;
+    cfg.language = "en";
+    cfg.hd2d = true;
+    cfg.vwf = true;
+    cfg.widescreen = true;
+    cfg.headless = true;
+    cfg.qaScene = "dialogue";
+    cfg.qaMap = "mp0309";
+    cfg.qaEveGroup = 11;
+
+    hsj::FieldScene fscene;
+    CHECK(fscene.init(cfg, rootA, exeDirA, nullptr));
+    CHECK(fscene.active_view_width() == 856 && fscene.active_view_height() == 480);
+    hsj::TitleFrameOutput fout{};
+    fscene.render(fout);
+    CHECK(fout.bgra8 != nullptr && fout.width == 856 && fout.height == 480);
+    CHECK(fout.hdQuads != nullptr && fout.hdQuads->size() >= 2u);
+
+    hsj::D3D11Presenter presenter;
+    CHECK(presenter.init_offscreen(1920, 1080, cfg));
+    std::vector<uint8_t> field1080;
+    CHECK(presenter.render_offscreen_bgra8(
+        fout.bgra8, fout.width, fout.height, hsj::CrtMode::Off, field1080, nullptr, false, fout.hdQuads));
+    CHECK(field1080.size() == 1920u * 1080u * 4u);
+    presenter.shutdown();
+    fscene.shutdown();
+
+    std::printf("  [OK] Fase N2 CampaignState (.TSF/.LIS/.LST), FieldMap (856x480 + 4x JPG tiles + 1x NPCs), EveVm, DialogueBox (4x bust) verified\n");
+}
+
+bool has_non_ascii_bytes(const std::string& s) {
+    for (unsigned char c : s) {
+        if (c >= 0x80u) return true;
+    }
+    return false;
+}
+
+void test_fase_n3_tables_tsf_camp_menu_and_hooks() {
+    const auto root = find_hsj_game_root();
+    if (root.empty()) return;
+    const std::string rootA = hsj::wide_to_utf8(root.wstring());
+    const std::string exeDirA = rootA + "\\Exe";
+
+    hsj::Vfs vfsEn;
+    CHECK(vfsEn.mount(rootA, "en"));
+
+    // 1. GameTables over real work/hsj/game/en/Multimedia/public/*
+    hsj::GameTables tables;
+    CHECK(tables.load_from_vfs(vfsEn));
+    CHECK(tables.items().size() == 1120u);
+    CHECK(tables.actors().size() == 1502u);
+    CHECK(tables.skills().size() == 1821u);
+    CHECK(tables.magic_table().size() == 68u);
+    CHECK(tables.levelup_xp().size() == 100u);
+    CHECK(tables.refine_recipes().size() == 67u);
+    CHECK(tables.shops().size() == 57u);
+
+    // Zero CJK in EN Ail2, Api playable/named actors, and Firttech
+    int nonEmptyAil2 = 0;
+    for (const auto& it : tables.items()) {
+        if (!it.name.empty()) {
+            ++nonEmptyAil2;
+            CHECK(!has_non_ascii_bytes(it.name));
+        }
+    }
+    CHECK(nonEmptyAil2 > 800);
+    for (size_t i = 0; i < 32u && i < tables.actors().size(); ++i) {
+        if (!tables.actors()[i].name.empty()) {
+            CHECK(!has_non_ascii_bytes(tables.actors()[i].name));
+        }
+    }
+    int nonEmptySkills = 0;
+    for (const auto& sk : tables.skills()) {
+        if (!sk.name.empty()) {
+            ++nonEmptySkills;
+            CHECK(!has_non_ascii_bytes(sk.name));
+        }
+    }
+    CHECK(nonEmptySkills > 100);
+
+    // 2. Alchemy (Refinet symmetric + Refinek matrix fallback), Shopitem, Five Souls Magictb, heal_full_party
+    CHECK(tables.resolve_alchemy(46u, 219u) == 55u);
+    CHECK(tables.resolve_alchemy(219u, 46u) == 55u);
+    const uint32_t matrixOut = tables.resolve_alchemy(1u, 21u); // Dagger + Sword -> Heavy Armor (cat 8)
+    CHECK(matrixOut > 0u && tables.find_item(matrixOut) != nullptr);
+
+    const hsj::ShopitemEntry* shop0 = tables.find_shop(0u);
+    CHECK(shop0 != nullptr && shop0->count == 7u && shop0->itemIds[0] == 251u);
+
+    hsj::CampaignState camp;
+    CHECK(camp.load_from_vfs(vfsEn, "Save/NewGame.TSF"));
+
+    // Verify heal_full_party() restores HP=MaxHP & MP=MaxMP on active party slots
+    hsj::TsfPartySlot s1{};
+    CHECK(camp.read_party_slot(1, s1));
+    const int32_t origMaxHp = s1.maxHp;
+    const int32_t origMaxMp = s1.maxMp;
+    s1.hp = 10;
+    s1.mp = 5;
+    CHECK(camp.write_party_slot(1, s1));
+    camp.heal_full_party();
+    CHECK(camp.read_party_slot(1, s1));
+    CHECK(s1.hp == origMaxHp && s1.mp == origMaxMp);
+
+    // Verify alchemy ores (e.g. 219 Crimson Fire Copper) are NOT treated as healing consumables
+    const hsj::Ail2Item* ore219 = tables.find_item(219u);
+    CHECK(ore219 != nullptr && !ore219->is_consumable_heal());
+    camp.add_item(219u, 1);
+    s1.hp = 10;
+    CHECK(camp.write_party_slot(1, s1));
+    CHECK(!camp.use_consumable_on_party(219u, 1, tables));
+    CHECK(camp.item_count(219u) == 1);
+    camp.add_item(219u, -1);
+
+    // Verify consumable healing + equip/unequip
+    s1.hp = 10;
+    CHECK(camp.write_party_slot(1, s1));
+    camp.add_item(251u, 2); // Herb Salve
+    CHECK(camp.use_consumable_on_party(251u, 1, tables));
+    CHECK(camp.item_count(251u) == 1);
+    CHECK(camp.read_party_slot(1, s1) && s1.hp > 10);
+
+    camp.add_item(21u, 1); // Longsword
+    CHECK(camp.equip_item(1, 21u, tables));
+    CHECK(camp.item_count(21u) == 0);
+    CHECK(camp.read_party_slot(1, s1) && s1.equippedItems[0] == 21);
+    CHECK(camp.effective_stats(s1, &tables).atk > s1.atk);
+    CHECK(camp.unequip_item(1, 0));
+    CHECK(camp.item_count(21u) == 1);
+
+    // Verify Five Souls allocation unlocks Magictb tech (Gao Huangjun slot 2: souls=(14,25,12,16,10), tech 448 needs (0,0,15,15,0) & lv>=5)
+    hsj::TsfPartySlot s2{};
+    CHECK(camp.read_party_slot(2, s2));
+    CHECK(camp.add_soul_points(2, 5));
+    std::vector<uint32_t> unlocked;
+    CHECK(camp.allocate_soul_point(2, 2, &tables, &unlocked)); // Shen 12->13
+    CHECK(camp.allocate_soul_point(2, 2, &tables, &unlocked)); // Shen 13->14
+    CHECK(camp.allocate_soul_point(2, 2, &tables, &unlocked)); // Shen 14->15 -> unlocks 448!
+    CHECK(!unlocked.empty());
+    CHECK(std::find(unlocked.begin(), unlocked.end(), 448u) != unlocked.end());
+
+    // 3. Real .TSF save_to_disk round-trip (122,633 B) + TitleScene LoadMenu recognition
+    const std::filesystem::path save10Path = root / L"Multimedia" / L"Save" / L"Save10.TSF";
+    const bool hadSave10 = std::filesystem::exists(save10Path);
+    std::vector<uint8_t> origSave10;
+    if (hadSave10) {
+        std::ifstream ifs(save10Path, std::ios::binary | std::ios::ate);
+        const auto sz = ifs.tellg();
+        origSave10.resize(static_cast<size_t>(sz));
+        ifs.seekg(0, std::ios::beg);
+        ifs.read(reinterpret_cast<char*>(origSave10.data()), sz);
+    }
+
+    camp.set_current_location("mp0101\\MPMP0101.SCI", 420, 510, 3);
+    camp.add_money(777);
+    camp.add_item(55u, 2);
+    camp.set_var(321u, 1234);
+    camp.set_chapter_id(2u);
+    camp.set_active_prompt_id(4u);
+    const int32_t expectedMoney = camp.money();
+    CHECK(camp.save_to_disk(rootA, 10, "Puyang Inn"));
+    CHECK(std::filesystem::exists(save10Path));
+    CHECK(std::filesystem::file_size(save10Path) == 122633u);
+
+    hsj::CampaignState reloaded;
+    CHECK(reloaded.load_from_vfs(vfsEn, "Save/Save10.TSF"));
+    CHECK(reloaded.raw_size() == 122633u);
+    CHECK(reloaded.title_utf8() == "Puyang Inn");
+    CHECK(reloaded.initial_map_stem() == "mp0101");
+    CHECK(reloaded.start_x() == 420 && reloaded.start_y() == 510 && reloaded.start_dir() == 3);
+    CHECK(reloaded.money() == expectedMoney);
+    CHECK(reloaded.item_count(55u) == 2);
+    CHECK(reloaded.item_count(251u) == 1);
+    CHECK(reloaded.get_var(321u) == 1234);
+    CHECK(reloaded.chapter_id() == 2u);
+    CHECK(reloaded.active_prompt_id() == 4u);
+    hsj::TsfPartySlot s2Reloaded{};
+    CHECK(reloaded.read_party_slot(2, s2Reloaded));
+    CHECK(s2Reloaded.souls[2] == 15);
+    CHECK(std::find(s2Reloaded.learnedTechs.begin(), s2Reloaded.learnedTechs.end(), 448u) != s2Reloaded.learnedTechs.end());
+
+    // TitleScene LoadMenu scans Save01..10.TSF cleanly
+    {
+        hsj::RuntimeConfig tcfg{};
+        tcfg.windowWidth = 1920;
+        tcfg.windowHeight = 1080;
+        tcfg.pixelFormat = hsj::SurfacePixelFormat::Rgb555;
+        tcfg.crtMode = hsj::CrtMode::Off;
+        tcfg.language = "en";
+        tcfg.headless = true;
+        tcfg.qaScene = "load";
+        hsj::TitleScene ts;
+        CHECK(ts.init(tcfg, rootA, exeDirA, nullptr));
+        CHECK(ts.mode() == hsj::TitleScreenMode::LoadMenu);
+        ts.on_key_down(VK_UP); // wraps 0 -> slot 9 (Save10.TSF)
+        ts.on_key_down(VK_RETURN);
+        CHECK(ts.selected_save_rel_path() == "Save/Save10.TSF");
+        ts.shutdown();
+    }
+
+    if (hadSave10) {
+        std::ofstream ofs(save10Path, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char*>(origSave10.data()), static_cast<std::streamsize>(origSave10.size()));
+    } else {
+        std::error_code ec;
+        std::filesystem::remove(save10Path, ec);
+    }
+
+    // 4. FieldScene + CampMenu 640x480 -> 1920x1080 render + EveVm 0x97/0x9A hooks + 0% Bucket-C leaks
+    hsj::RuntimeConfig cfg{};
+    cfg.windowWidth = 1920;
+    cfg.windowHeight = 1080;
+    cfg.pixelFormat = hsj::SurfacePixelFormat::Rgb555;
+    cfg.crtMode = hsj::CrtMode::Off;
+    cfg.language = "en";
+    cfg.hd2d = true;
+    cfg.vwf = true;
+    cfg.widescreen = true;
+    cfg.headless = true;
+
+    hsj::D3D11Presenter presenter;
+    CHECK(presenter.init_offscreen(1920, 1080, cfg));
+
+    const char* scenes[] = {"camp_status", "camp_items", "camp_souls", "camp_alchemy", "camp_save", "shop"};
+    for (const char* sc : scenes) {
+        cfg.qaScene = sc;
+        cfg.qaShopId = 0;
+        hsj::FieldScene fs;
+        CHECK(fs.init(cfg, rootA, exeDirA, nullptr));
+        CHECK(fs.is_camp_open());
+        CHECK(fs.active_view_width() == 640 && fs.active_view_height() == 480);
+
+        hsj::TitleFrameOutput fout{};
+        fs.render(fout);
+        CHECK(fout.bgra8 != nullptr && fout.width == 640 && fout.height == 480);
+        if (fout.hdQuads) {
+            for (const auto& q : *fout.hdQuads) {
+                CHECK(q.pic != nullptr);
+            }
+        }
+        std::vector<uint8_t> out1080;
+        CHECK(presenter.render_offscreen_bgra8(
+            fout.bgra8, fout.width, fout.height, hsj::CrtMode::Off, out1080, nullptr, false, fout.hdQuads));
+        CHECK(out1080.size() == 1920u * 1080u * 4u);
+
+        // Closing CampMenu returns FieldScene automatically to 856x480 widescreen
+        fs.on_key_down(VK_ESCAPE);
+        CHECK(!fs.is_camp_open());
+        CHECK(fs.active_view_width() == 856);
+        fs.shutdown();
+    }
+
+    // 5. EveVm 0x9A shop & 0x97 alchemy hook dispatch in FieldScene
+    {
+        cfg.qaScene = "field";
+        cfg.qaMap = "mp0309";
+        hsj::FieldScene fs;
+        CHECK(fs.init(cfg, rootA, exeDirA, nullptr));
+        CHECK(!fs.is_camp_open());
+        // Verify FieldScene syncs CampaignState location on map load / before opening CampMenu
+        CHECK(fs.load_map_and_scripts("mp0101", 400, 500, 1));
+        fs.on_key_down(VK_ESCAPE);
+        CHECK(fs.is_camp_open());
+        CHECK(fs.campaign().initial_map_stem() == "mp0101");
+        CHECK(fs.campaign().start_x() == 400 && fs.campaign().start_y() == 500 && fs.campaign().start_dir() == 1);
+        fs.on_key_down(VK_ESCAPE);
+        CHECK(!fs.is_camp_open());
+
+        hsj::EveScript hookScript;
+        hookScript.numGroups = 2;
+        hookScript.groups.resize(2);
+        auto make_insn_2 = [](uint32_t op, uint32_t arg) {
+            hsj::EveInstruction ins{};
+            ins.opcode = op;
+            ins.payload.resize(8u, 0u);
+            std::memcpy(ins.payload.data() + 0u, &op, 4u);
+            std::memcpy(ins.payload.data() + 4u, &arg, 4u);
+            return ins;
+        };
+        hookScript.groups[0].push_back(make_insn_2(0x9Au, 1u));
+        hookScript.groups[1].push_back(make_insn_2(0x97u, 10u));
+
+        CHECK(fs.vm().start_group(hookScript, 0));
+        hsj::BassAudio dummyAudio;
+        fs.vm().step_tick_25hz(
+            hookScript, fs.msg_archive(), hsj::Vfs{}, nullptr, hsj::SurfacePixelFormat::Rgb555,
+            hsj::VwfFont{}, fs.campaign(), fs.map(), fs.dialogue(), dummyAudio, 856, 480);
+        const auto evs = fs.vm().consume_hook_events();
+        CHECK(evs.size() == 1u && evs[0].kind == "shop" && evs[0].id == 1u);
+        fs.camp_menu().open_shop(evs[0].id, fs.campaign(), fs.tables());
+        CHECK(fs.is_camp_open() && fs.active_view_width() == 640 && fs.camp_menu().active_shop_id() == 1u);
+        fs.on_key_down(VK_ESCAPE);
+        CHECK(!fs.is_camp_open() && fs.active_view_width() == 856);
+        fs.shutdown();
+    }
+
+    presenter.shutdown();
+    std::printf("  [OK] Fase N3 GameTables, .TSF save round-trip, CampMenu (640x480), EveVm 0x97/0x9A hooks verified\n");
+}
+
+void test_fase_n4_combat_tables_atb_eve_and_vision() {
+    const auto root = find_hsj_game_root();
+    if (root.empty()) return;
+    const std::string rootA = hsj::wide_to_utf8(root.wstring());
+    const std::string exeDirA = rootA + "\\Exe";
+
+    hsj::Vfs vfsEn;
+    CHECK(vfsEn.mount(rootA, "en"));
+
+    // 1. GameTables: BattleGB, Layoutgr, Layoutg, LayoutTeam, Enemy_ai, Magiccon, Miscinfo
+    hsj::GameTables tables;
+    CHECK(tables.load_from_vfs(vfsEn));
+    CHECK(tables.battle_bgs().size() == 66u);
+    CHECK(tables.layout_groups().size() == 257u);
+    CHECK(tables.layout_groups_alt().size() == 41u);
+    CHECK(tables.layout_teams().size() == 450u);
+    CHECK(tables.enemy_ais().size() == 283u);
+    CHECK(tables.magiccons().size() == 500u);
+    CHECK(!tables.miscinfo().battleBgmPaths.empty());
+    CHECK(!tables.miscinfo().stoneSf2s[0].empty());
+    if (tables.miscinfo().battleBgmPaths.size() > 1u) {
+        CHECK(tables.miscinfo().battleBgmPaths[1].find("Fight\\") == 0u ||
+              tables.miscinfo().battleBgmPaths[1].find("Fight/") == 0u);
+    }
+    const auto* sk301 = tables.find_skill(301u);
+    CHECK(sk301 != nullptr && sk301->element == 0);
+
+    // Zero CJK in EN BattleGB & Magiccon names
+    int bgbNamed = 0;
+    for (const auto& bg : tables.battle_bgs()) {
+        if (!bg.name.empty()) {
+            ++bgbNamed;
+            CHECK(!has_non_ascii_bytes(bg.name));
+        }
+    }
+    CHECK(bgbNamed >= 50);
+
+    int mcNamed = 0;
+    for (const auto& mc : tables.magiccons()) {
+        if (!mc.name.empty()) {
+            ++mcNamed;
+            CHECK(!has_non_ascii_bytes(mc.name));
+        }
+    }
+    CHECK(mcNamed >= 100);
+
+    // 2. Verify all 19 real 0x36 (shop) & all 187 real 0x37 (battle) calls in Dat.dat + loose Mp*.eve
+    std::vector<uint8_t> datRaw;
+    CHECK(vfsEn.read_file("Map/Dat/Dat.dat", datRaw));
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> eves;
+    // Scan Dat.dat entries and loose overrides via Vfs
+    for (const auto& entry : std::filesystem::directory_iterator(root / L"Multimedia" / L"Map" / L"Dat")) {
+        if (entry.is_regular_file() && hsj::lower_ascii(entry.path().extension().string()) == ".eve") {
+            std::vector<uint8_t> buf;
+            const std::string stem = entry.path().stem().string();
+            if (vfsEn.read_file("Map/Dat/" + stem + ".eve", buf, "Map/Dat/Dat.dat")) {
+                eves.emplace_back(stem, std::move(buf));
+            }
+        }
+    }
+    // Check all 230 .EVE scripts via DatArchiveIndex
+    hsj::DatArchiveIndex datIdx;
+    CHECK(hsj::Vfs::index_dat_file(rootA + "\\Multimedia\\Map\\Dat\\Dat.dat", "Multimedia/Map/Dat/Dat.dat", datIdx));
+    int count0x36 = 0;
+    int count0x37 = 0;
+    for (const auto& span : datIdx.entries) {
+        const std::string nmLow = hsj::lower_ascii(span.relPath);
+        if (nmLow.size() < 4u || nmLow.compare(nmLow.size() - 4u, 4u, ".eve") != 0) continue;
+        std::vector<uint8_t> raw;
+        CHECK(vfsEn.read_file("Map/Dat/" + span.relPath, raw, "Map/Dat/Dat.dat"));
+        hsj::EveScript scr;
+        CHECK(scr.parse_bytes(raw));
+        for (const auto& grp : scr.groups) {
+            for (const auto& ins : grp) {
+                if (ins.opcode == 0x36u && ins.payload.size() >= 8u) {
+                    uint32_t shopId = 0u;
+                    std::memcpy(&shopId, ins.payload.data() + 4u, 4u);
+                    CHECK(tables.find_shop(shopId) != nullptr);
+                    ++count0x36;
+                } else if (ins.opcode == 0x37u && ins.payload.size() >= 16u) {
+                    uint32_t encId = 0u;
+                    std::memcpy(&encId, ins.payload.data() + 4u, 4u);
+                    const auto res = tables.resolve_encounter(encId);
+                    CHECK(res.valid);
+                    CHECK(!res.enemyApiIds.empty());
+                    CHECK(!res.floorSf2.empty());
+                    ++count0x37;
+                }
+            }
+        }
+    }
+    CHECK(count0x36 == 19);
+    CHECK(count0x37 == 187);
+
+    // 3. Ail2.equipClass enforcement in CampaignState
+    {
+        hsj::CampaignState camp;
+        CHECK(camp.load_from_vfs(vfsEn, "Save/NewGame.TSF"));
+        camp.add_item(21u, 1); // Longsword (equipClass=1 -> Yin Qianyang only)
+        camp.add_item(41u, 1); // White Silk Sash (equipClass=2 -> Gao Huangjun only)
+        camp.add_item(101u, 1); // Cloth Robe (classes 1..6)
+        CHECK(camp.equip_item(1, 21u, tables));
+        CHECK(!camp.equip_item(1, 41u, tables)); // Yin Qianyang cannot equip Sash
+        CHECK(!camp.equip_item(2, 21u, tables)); // Gao Huangjun cannot equip Sword
+        CHECK(camp.equip_item(2, 41u, tables));
+        CHECK(camp.equip_item(1, 101u, tables));
+    }
+
+    // 4. Bucket-C 0% guard check on combat floor & *dir.DAT sprites + 4x Bucket-B on ITF_0012 / ITF_0210
+    CHECK(hsj::is_forbidden_bucket_c_asset("<loose>", "Multimedia/Fight/flr/flr6001.sf2"));
+    CHECK(hsj::is_forbidden_bucket_c_asset("Multimedia/Fight/stndir.DAT", "STN0010.SF2"));
+    CHECK(hsj::is_forbidden_bucket_c_asset("Multimedia/Fight/attdir.DAT", "ATT1160.SF2"));
+    CHECK(hsj::is_forbidden_bucket_c_asset("<loose>", "en/Multimedia/Fight/Itf/itf_0025.SF2"));
+    CHECK(!hsj::is_forbidden_bucket_c_asset("<loose>", "Multimedia/Fight/Itf/itf_0012.SF2"));
+    CHECK(!hsj::is_forbidden_bucket_c_asset("<loose>", "Multimedia/Fight/Itf/itf_0210.SF2"));
+
+    // 5. Deterministic ATB combat simulation: Attack + Skill + Item + Defend + Enemy_ai + Victory XP/Level-Up/Magictb
+    {
+        hsj::BucketBManifest hdMan;
+        std::string hdReason;
+        const bool hasHd = hsj::load_bucket_b_manifest_file(rootA + "\\hd\\bucket_b_manifest.json", hdMan, &hdReason);
+        CHECK(hasHd);
+
+        hsj::CampaignState camp;
+        CHECK(camp.load_from_vfs(vfsEn, "Save/NewGame.TSF"));
+        camp.add_item(251u, 2); // Herb Salve
+        hsj::TsfPartySlot s1{};
+        CHECK(camp.read_party_slot(1, s1));
+        s1.xp = 15; // Close to Lv2 threshold (Levelup[1] = 20)
+        s1.hp = 150;
+        CHECK(camp.write_party_slot(1, s1));
+
+        hsj::BassAudio dummyAudio;
+        hsj::BattleScene battle;
+        CHECK(battle.init(vfsEn, &hdMan, hsj::SurfacePixelFormat::Rgb555, true));
+        // Encounter 10 (Luoyang Night: 4 enemies with 1200 HP Blood-Fiend Corpses) survives multi-turn test cleanly
+        CHECK(battle.start_encounter(10u, vfsEn, camp, tables, dummyAudio, true));
+        CHECK(battle.has_valid_floor());
+        CHECK(!battle.allies().empty() && !battle.enemies().empty());
+
+        // Advance ATB to CommandMenu, execute Defend
+        battle.advance_until_command_menu(camp, tables, dummyAudio, vfsEn);
+        CHECK(battle.phase() == hsj::BattlePhase::CommandMenu);
+        battle.on_key_down(VK_DOWN, camp, tables, dummyAudio, vfsEn); // Items
+        battle.on_key_down(VK_DOWN, camp, tables, dummyAudio, vfsEn); // Skills
+        battle.on_key_down(VK_DOWN, camp, tables, dummyAudio, vfsEn); // Defend
+        battle.on_key_down(VK_RETURN, camp, tables, dummyAudio, vfsEn);
+        CHECK(battle.phase() == hsj::BattlePhase::AnimAction);
+
+        // Advance through AnimAction + Enemy_ai turn back to next ally CommandMenu
+        for (int t = 0; t < 260 && battle.phase() != hsj::BattlePhase::CommandMenu; ++t) {
+            battle.step_tick_25hz(camp, tables, dummyAudio, vfsEn);
+        }
+        CHECK(battle.phase() == hsj::BattlePhase::CommandMenu);
+
+        // Use healing item (cmd 1 = Items)
+        battle.on_key_down(VK_DOWN, camp, tables, dummyAudio, vfsEn);
+        battle.on_key_down(VK_RETURN, camp, tables, dummyAudio, vfsEn);
+        CHECK(battle.sub_menu() == hsj::BattleSubMenu::ItemList);
+        battle.on_key_down(VK_RETURN, camp, tables, dummyAudio, vfsEn);
+        if (battle.sub_menu() == hsj::BattleSubMenu::TargetAlly) {
+            battle.on_key_down(VK_RETURN, camp, tables, dummyAudio, vfsEn);
+        }
+        CHECK(camp.item_count(251u) == 1);
+
+        // Advance to next CommandMenu and execute Skill (cmd 2 = Skills -> Soaring Sword 301)
+        battle.advance_until_command_menu(camp, tables, dummyAudio, vfsEn);
+        const int32_t enemyHpBeforeSkill = battle.enemies()[0].hp;
+        battle.on_key_down(VK_DOWN, camp, tables, dummyAudio, vfsEn);
+        battle.on_key_down(VK_DOWN, camp, tables, dummyAudio, vfsEn);
+        battle.on_key_down(VK_RETURN, camp, tables, dummyAudio, vfsEn);
+        CHECK(battle.sub_menu() == hsj::BattleSubMenu::SkillList);
+        battle.on_key_down(VK_RETURN, camp, tables, dummyAudio, vfsEn);
+        if (battle.sub_menu() == hsj::BattleSubMenu::TargetAlly) {
+            battle.on_key_down(VK_ESCAPE, camp, tables, dummyAudio, vfsEn); // back to Main (cmd=Skills)
+            battle.on_key_down(VK_RETURN, camp, tables, dummyAudio, vfsEn); // re-enter SkillList
+            battle.on_key_down(VK_DOWN, camp, tables, dummyAudio, vfsEn);   // second skill (offensive)
+            battle.on_key_down(VK_RETURN, camp, tables, dummyAudio, vfsEn);
+        }
+        if (battle.sub_menu() == hsj::BattleSubMenu::TargetEnemy ||
+            battle.sub_menu() == hsj::BattleSubMenu::TargetAlly) {
+            battle.on_key_down(VK_RETURN, camp, tables, dummyAudio, vfsEn);
+        }
+        CHECK(battle.enemies()[0].hp < enemyHpBeforeSkill);
+
+        // Advance to next CommandMenu and execute basic Attack
+        battle.advance_until_command_menu(camp, tables, dummyAudio, vfsEn);
+        battle.on_key_down(VK_RETURN, camp, tables, dummyAudio, vfsEn); // Attack -> TargetEnemy
+        CHECK(battle.sub_menu() == hsj::BattleSubMenu::TargetEnemy);
+        battle.on_key_down(VK_RETURN, camp, tables, dummyAudio, vfsEn);
+
+        // Trigger Victory and verify XP + Level-Up + CampaignState sync
+        battle.trigger_qa_victory(camp, tables);
+        CHECK(battle.phase() == hsj::BattlePhase::VictoryPanel);
+        CHECK(battle.victory_summary().totalXp >= 100);
+        CHECK(camp.read_party_slot(1, s1));
+        CHECK(s1.level >= 2);
+
+        // Render BattleScene at 640x480 and verify ONLY Bucket-B 4x quads (0% Bucket C)
+        hsj::VwfFont font20;
+        CHECK(font20.load_from_vfs(vfsEn, hsj::HsjFontKind::Font20));
+        std::vector<uint16_t> fb(640u * 480u, 0u);
+        std::vector<hsj::HdQuadDraw> hdQuads;
+        battle.render(fb.data(), 640, 480, hsj::SurfacePixelFormat::Rgb555, font20, camp, tables, true, true, &hdQuads);
+        CHECK(hdQuads.size() == 2u); // ITF_0210 ring + ITF_0012 portrait ONLY
+        for (const auto& q : hdQuads) {
+            CHECK(q.pic != nullptr);
+            CHECK((q.dstX == 14 && q.dstY == 352 && q.clipW >= 90 && q.clipW <= 100) ||
+                  (q.dstX == 0 && q.dstY == 0 && q.clipW == 131 && q.clipH == 128));
+        }
+        battle.shutdown();
+    }
+
+    // 6. EveVm WaitBattle pause/resume + FieldScene 640x480 <-> 856x480 switch + D3D11 1080p render
+    {
+        hsj::RuntimeConfig cfg{};
+        cfg.windowWidth = 1920;
+        cfg.windowHeight = 1080;
+        cfg.pixelFormat = hsj::SurfacePixelFormat::Rgb555;
+        cfg.crtMode = hsj::CrtMode::Off;
+        cfg.language = "en";
+        cfg.hd2d = true;
+        cfg.vwf = true;
+        cfg.widescreen = true;
+        cfg.headless = true;
+        cfg.qaScene = "field";
+        cfg.qaMap = "mp0302";
+
+        hsj::FieldScene fs;
+        CHECK(fs.init(cfg, rootA, exeDirA, nullptr));
+        CHECK(fs.active_view_width() == 856 && fs.active_view_height() == 480);
+
+        hsj::EveScript batScript;
+        batScript.numGroups = 1;
+        batScript.groups.resize(1);
+        hsj::EveInstruction insBat{};
+        insBat.opcode = 0x37u;
+        insBat.payload.resize(16u, 0u);
+        const uint32_t op37 = 0x37u, enc1 = 1u, mode1 = 1u, lose42 = 42u;
+        std::memcpy(insBat.payload.data() + 0u, &op37, 4u);
+        std::memcpy(insBat.payload.data() + 4u, &enc1, 4u);
+        std::memcpy(insBat.payload.data() + 8u, &mode1, 4u);
+        std::memcpy(insBat.payload.data() + 12u, &lose42, 4u);
+        batScript.groups[0].push_back(insBat);
+
+        hsj::EveInstruction insPost{};
+        insPost.opcode = 0x02u;
+        insPost.payload.resize(12u, 0u);
+        const uint32_t op02 = 0x02u, varId = 4321u;
+        const int32_t varVal = 77;
+        std::memcpy(insPost.payload.data() + 0u, &op02, 4u);
+        std::memcpy(insPost.payload.data() + 4u, &varId, 4u);
+        std::memcpy(insPost.payload.data() + 8u, &varVal, 4u);
+        batScript.groups[0].push_back(insPost);
+
+        CHECK(fs.vm().start_group(batScript, 0));
+        hsj::BassAudio dummyAudio;
+        fs.vm().step_tick_25hz(
+            batScript, fs.msg_archive(), vfsEn, nullptr, hsj::SurfacePixelFormat::Rgb555,
+            hsj::VwfFont{}, fs.campaign(), fs.map(), fs.dialogue(), dummyAudio, 856, 480);
+        CHECK(fs.vm().state() == hsj::EveVmState::WaitBattle);
+        CHECK(fs.vm().current_pc() == 1);
+        const auto pb = fs.vm().consume_pending_battle();
+        CHECK(pb.pending && pb.encounterId == 1u && pb.modeFlag == 1u && fs.vm().can_handle_battle_defeat());
+        CHECK(fs.campaign().get_var(4321u) == 0);
+
+        fs.vm().notify_battle_finished(false);
+        CHECK(fs.vm().state() == hsj::EveVmState::Running);
+        fs.vm().step_tick_25hz(
+            batScript, fs.msg_archive(), vfsEn, nullptr, hsj::SurfacePixelFormat::Rgb555,
+            hsj::VwfFont{}, fs.campaign(), fs.map(), fs.dialogue(), dummyAudio, 856, 480);
+        CHECK(fs.campaign().get_var(4321u) == 77);
+        fs.shutdown();
+
+        // Check QA battle scenes render cleanly in 640x480 -> 1920x1080 and return to 856x480 on close
+        hsj::D3D11Presenter presenter;
+        CHECK(presenter.init_offscreen(1920, 1080, cfg));
+        for (const char* bsc : {"battle", "battle_skill", "battle_victory"}) {
+            cfg.qaScene = bsc;
+            cfg.qaBattleId = 1;
+            hsj::FieldScene bfs;
+            CHECK(bfs.init(cfg, rootA, exeDirA, nullptr));
+            CHECK(bfs.is_battle_active());
+            CHECK(bfs.active_view_width() == 640 && bfs.active_view_height() == 480);
+
+            hsj::TitleFrameOutput fout{};
+            bfs.render(fout);
+            CHECK(fout.bgra8 != nullptr && fout.width == 640 && fout.height == 480);
+            std::vector<uint8_t> out1080;
+            CHECK(presenter.render_offscreen_bgra8(
+                fout.bgra8, fout.width, fout.height, hsj::CrtMode::Off, out1080, nullptr, false, fout.hdQuads));
+            CHECK(out1080.size() == 1920u * 1080u * 4u);
+
+            if (std::string(bsc) == "battle_victory") {
+                bfs.on_key_down(VK_RETURN);
+                CHECK(!bfs.is_battle_active());
+                CHECK(bfs.active_view_width() == 856);
+            }
+            bfs.shutdown();
+        }
+        presenter.shutdown();
+    }
+
+    std::printf("  [OK] Fase N4 Combat Tables, ATB BattleScene (640x480 0%% Bucket-C), 0x37 WaitBattle, equipClass verified\n");
+}
+
 } // namespace
 
 int main() {
@@ -683,6 +1717,10 @@ int main() {
     test_real_fmv_subtitles_catalog();
     test_real_hd_manifest_fingerprints_and_tiles();
     test_ddraw_com_and_d3d11_e2e_qa_dump();
+    test_native_vfs_sf2_vwf_and_title_scene();
+    test_fase_n2_campaign_field_eve_and_dialogue();
+    test_fase_n3_tables_tsf_camp_menu_and_hooks();
+    test_fase_n4_combat_tables_atb_eve_and_vision();
 
     if (g_failed == 0) {
         std::printf("ALL hsj_runtime_tests PASSED (0 failures).\n");

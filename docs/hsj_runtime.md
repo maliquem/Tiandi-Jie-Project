@@ -1,8 +1,8 @@
 # `hsj` — Runtime Moderno Windows 11 (`runtime/hsj/ddraw.dll`)
 
 Finalidade: especificação técnica e resultados medidos do runtime portável C++20/D3D11 (`ddraw.dll` + `hsj_runtime.ini`) para `hsj` (*Tiandi Jie Gaiden: Huan Shen Jie*, 2002 `v1.06E`).
-Estado atual: runtime Win11 C++20/D3D11 completo compilado em Win32 x86 Release (`/W4`, `0` erros, `0` warnings) e instalado em `work/hsj/game/Exe/{ddraw.dll,hsj_runtime.ini}`; suíte C++ `hsj_runtime_tests.exe` 100% verde + gate determinístico `agy-vision` `av_check_dump --profile visual` aprovado (`passed=true`, `failed_rules=[]`, `delta_black=0.000`, `delta_white=0.000`); todas as suítes Python da trilogia unificadas em `master` (`smzz` `34/34`, `ychjl` `40/40`, `hsj` `42/42`).
-Próximo passo: colocar um binário `v1.06E` desencriptado (`Exe/Rpg.exe` ou `Exe/Rpg_clean.exe`, livre de StarForce `v3.03.017`) para ativar automaticamente o runtime completo, mapear RVAs `.text` de VWF (`font20`/`sfont20`/`Font24`) + widescreen `856×480` + detours Bucket-B HD `4×`, e executar a certificação visual ao vivo de Fase 5.
+Estado atual: **Fases N1..N5 concluídas e certificadas** — `HsjNative.exe` (`2.449.408 B`) + `ddraw.dll` (`1.953.792 B`) + `hsj_runtime.ini` (`1.476 B`) compilados em Win32 x86 (`-Wall -Wextra`, `0` erros, `0` warnings) e instalados em `work/hsj/game/Exe/`; `hsj_runtime_tests.exe` `ALL PASSED`, `23/23` Python stdlib (+ `42/42` Fase 4B), `16/16` capturas `1920×1080` + `2/2` presets CRT, `18/18` `av_check_dump` verdes e `insert_prepare` `8.205/8.205` `0` bloqueantes (`docs/hsj_qa_report.md`).
+Próximo passo: encerrado — executar `work/hsj/game/Exe/HsjNative.exe` diretamente no Windows 11 (`0%` `Rpg.exe`, `0%` StarForce `protect.dll`; arquitetura completa em `docs/hsj_native_engine.md`).
 Referência de extração, StarForce e localização: `docs/hsj.md`, `docs/hsj_localization.md`, `docs/PLANO.md`.
 
 ---

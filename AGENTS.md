@@ -1,7 +1,7 @@
 # AGENTS.md — Tiandi Jie Project
 Regras do repositorio para modernizacao e traducao ZH -> EN dos 3 jogos Tiandi Jie (1999-2002).
-Estado atual: `smzz` (1999) **100% CONCLUIDO** (Fases 0..5 encerradas em `work/smzz/game/`; Fase 4B commitada em `a970755`; Fase 5 QA deterministico + conferencia visual multi-tela `1920x1080` nas 7 familias (`20` capturas incl. `TANM_00`, `CMisBri`, `ALLY PHASE T. 1 1`, `Shop 4x/1x` e `GAMEOVER 4x`) + correcoes finais widescreen `CBinkPlayer`/headless `1080p`/tarja opaca `Movie_09`/`Man_bri`/`GAMEOVER` frequency-split/`exe_strings`/`qa_harness` documentadas em `docs/smzz_qa_report.md`; build Win32 Release `0` erros/`0` warnings `/W4`, `18/18` C++ + `34/34` Python testes verdes, `insert_prepare` `5.294/5.294` linhas `0` erros bloqueantes).
-Proximo passo: iniciar **Fase 1 de `ychjl`** (*Tiandi Jie Prequel: Youcheng Huanjian Lu*, 2001) — extracao dos 5 CDs em `work/ychjl/` e diagnostico binario em `docs/ychjl.md`.
+Estado atual: **Trilogia 3/3 100% CONCLUIDA E EMPACOTADA** (`smzz` 1999 em `docs/smzz_qa_report.md`, `ychjl` 2001 em `docs/ychjl_qa_report.md`, `hsj` 2002 `v1.06E` via `HsjNative.exe` 0% StarForce em `docs/hsj_qa_report.md`, e pacotes standalone em `Release/` via `tools/build_release.py --verify-smoke`).
+Proximo passo: manutencao pontual ou regeneracao deterministica de `Release/` (`py -3 tools/build_release.py --verify-smoke`).
 
 ## 1. Jogos e slugs (medido em `Jogos/`)
 | Slug | Jogo | Ano | Pasta de midia (`Jogos/`) | Midia local |
@@ -23,6 +23,7 @@ Proximo passo: iniciar **Fase 1 de `ychjl`** (*Tiandi Jie Prequel: Youcheng Huan
 ## 3. Layout do repositorio
 - `Jogos/` — midia original somente leitura; proibido modificar ou commitar.
 - `work/<slug>/` — instalacao/extracao local dos jogos (ignorado no git).
+- `Release/` — 3 pastas standalone prontas para Windows 11 geradas por `tools/build_release.py` (ignorado no git).
 - `traducao/serie/` — banco e documentos compartilhados da trilogia (`series.redb`, `biblia_serie.md`, `glossario_serie.md`).
 - `traducao/<slug>/` — projeto `gametrans` individual vinculado a `traducao/serie/series.redb`.
 - `runtime/` — wrappers, patches, configuracao de scaling/CRT e codigo de modernizacao.

@@ -44,7 +44,7 @@ std::atomic<HWND> g_gameHwnd{nullptr};
 std::mutex g_presenterInitMutex;
 WNDPROC g_origWndProc = nullptr;
 bool g_isFullscreen = false;
-WINDOWPLACEMENT g_savedPlacement{sizeof(WINDOWPLACEMENT)};
+WINDOWPLACEMENT g_savedPlacement{};
 thread_local HHOOK g_cbtCreateHook = nullptr;
 thread_local bool g_capturingMainWindow = false;
 
@@ -66,6 +66,7 @@ std::array<std::atomic<uint8_t>, 256> g_headlessKeyDown{};
 
 uint32_t read_bink_total_frames_seh(void* hBink) {
     if (!hBink) return 0u;
+#if defined(_MSC_VER)
     __try {
         const auto* raw = static_cast<const uint8_t*>(hBink);
         const uint32_t totalFrames = *reinterpret_cast<const uint32_t*>(raw + 0x08);
@@ -74,11 +75,21 @@ uint32_t read_bink_total_frames_seh(void* hBink) {
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
+#else
+    if (is_readable_memory_range(static_cast<const uint8_t*>(hBink) + 0x08, sizeof(uint32_t))) {
+        uint32_t totalFrames = 0;
+        std::memcpy(&totalFrames, static_cast<const uint8_t*>(hBink) + 0x08, sizeof(uint32_t));
+        if (totalFrames > 0u && totalFrames <= 1000000u) {
+            return totalFrames;
+        }
+    }
+#endif
     return 0u;
 }
 
 int read_bink_frame_num_seh(void* hBink, int fallbackFrame) {
     if (!hBink) return fallbackFrame;
+#if defined(_MSC_VER)
     __try {
         // RAD Bink 1.x struct layout: HBINK+0x08 = Frames, HBINK+0x0C = FrameNum (1-based).
         const auto* raw = static_cast<const uint8_t*>(hBink);
@@ -89,6 +100,16 @@ int read_bink_frame_num_seh(void* hBink, int fallbackFrame) {
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
+#else
+    if (is_readable_memory_range(static_cast<const uint8_t*>(hBink) + 0x08, sizeof(uint32_t) * 2u)) {
+        uint32_t totalFrames = 0, frameNum = 0;
+        std::memcpy(&totalFrames, static_cast<const uint8_t*>(hBink) + 0x08, sizeof(uint32_t));
+        std::memcpy(&frameNum, static_cast<const uint8_t*>(hBink) + 0x0C, sizeof(uint32_t));
+        if (frameNum > 0u && (totalFrames == 0u || frameNum <= totalFrames + 4u)) {
+            return static_cast<int>(frameNum);
+        }
+    }
+#endif
     return fallbackFrame;
 }
 
@@ -309,7 +330,8 @@ void compute_window_rect(int clientW, int clientH, bool fullscreen, bool headles
     }
 
     HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    MONITORINFO mi{sizeof(MONITORINFO)};
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(MONITORINFO);
     GetMonitorInfoW(mon, &mi);
 
     if (fullscreen) {
@@ -330,33 +352,6 @@ void compute_window_rect(int clientW, int clientH, bool fullscreen, bool headles
     const int x = mi.rcWork.left + std::max(0, (workW - fullW) / 2);
     const int y = mi.rcWork.top + std::max(0, (workH - fullH) / 2);
     outRect = RECT{x, y, x + fullW, y + fullH};
-}
-
-void toggle_borderless_fullscreen(HWND hwnd) {
-    if (!hwnd || g_cfg.headless) return;
-    if (!g_isFullscreen) {
-        g_savedPlacement.length = sizeof(WINDOWPLACEMENT);
-        GetWindowPlacement(hwnd, &g_savedPlacement);
-        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi{sizeof(MONITORINFO)};
-        if (GetMonitorInfoW(mon, &mi)) {
-            SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-            SetWindowPos(
-                hwnd, HWND_TOP,
-                mi.rcMonitor.left, mi.rcMonitor.top,
-                mi.rcMonitor.right - mi.rcMonitor.left,
-                mi.rcMonitor.bottom - mi.rcMonitor.top,
-                SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-            g_isFullscreen = true;
-        }
-    } else {
-        SetWindowLongW(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
-        SetWindowPlacement(hwnd, &g_savedPlacement);
-        SetWindowPos(
-            hwnd, nullptr, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-        g_isFullscreen = false;
-    }
 }
 
 void ensure_presenter_initialized(HWND hwnd) {
@@ -411,7 +406,7 @@ LRESULT CALLBACK Hook_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             }
             if (msg == WM_KEYDOWN && g_presenterActive.load(std::memory_order_acquire)) {
                 if (wParam == VK_F11) {
-                    toggle_borderless_fullscreen(hwnd);
+                    toggle_borderless_fullscreen(hwnd, g_cfg.headless, g_isFullscreen, g_savedPlacement);
                     return 0;
                 }
                 if (wParam == VK_F9) {
@@ -716,6 +711,14 @@ HWND WINAPI Hook_CreateWindowExA(
             finalStyle &= ~WS_VISIBLE;
         }
         g_isFullscreen = g_cfg.fullscreen && !g_cfg.headless;
+        if (g_isFullscreen) {
+            RECT restRect{};
+            DWORD restStyle = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+            compute_window_rect(g_cfg.windowWidth, g_cfg.windowHeight, false, false, restStyle, restRect);
+            g_savedPlacement.length = sizeof(WINDOWPLACEMENT);
+            g_savedPlacement.showCmd = SW_SHOWNORMAL;
+            g_savedPlacement.rcNormalPosition = restRect;
+        }
     }
 
     const bool shouldCaptureMain = isTopLevel && (g_gameHwnd.load(std::memory_order_acquire) == nullptr);

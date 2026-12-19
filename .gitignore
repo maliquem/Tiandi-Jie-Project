@@ -9,6 +9,7 @@ Jogos/
 
 # Extracao local, instalacoes temporarias e builds
 work/
+Release/
 build/
 dist/
 out/

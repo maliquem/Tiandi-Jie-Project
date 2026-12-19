@@ -1,5 +1,6 @@
 #include "hd_texture_pack.h"
 
+#include "pixel_math.h"
 #include "runtime_util.h"
 
 #include <objbase.h>
@@ -105,17 +106,8 @@ bool is_allowed_menu_2d_stem(const std::string& stemLow) {
 
 bool parse_hex_thumb_rgb(const std::string& hex, std::array<uint8_t, 48>& outRgb) {
     if (hex.size() != 96u) return false;
-    auto nibble = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-        if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-        return -1;
-    };
     for (size_t i = 0; i < 48u; ++i) {
-        const int hi = nibble(hex[i * 2u]);
-        const int lo = nibble(hex[i * 2u + 1u]);
-        if (hi < 0 || lo < 0) return false;
-        outRgb[i] = static_cast<uint8_t>((hi << 4) | lo);
+        if (!parse_hex_byte_pair(&hex[i * 2u], outRgb[i])) return false;
     }
     return true;
 }
@@ -1054,6 +1046,44 @@ bool load_bucket_b_manifest_file(
     return parse_bucket_b_manifest_json(oss.str(), outManifest, outReason);
 }
 
+namespace {
+
+bool copy_wic_frame_rgba8(
+    IWICImagingFactory* factory,
+    IWICBitmapDecoder* decoder,
+    int maxDim,
+    int& outW,
+    int& outH,
+    std::vector<uint8_t>& outRgba8) {
+    Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+    Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
+    if (!factory || !decoder) return false;
+    if (FAILED(decoder->GetFrame(0, &frame)) ||
+        FAILED(factory->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(
+            frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+        return false;
+    }
+    UINT w = 0, h = 0;
+    if (FAILED(converter->GetSize(&w, &h)) ||
+        w == 0u || h == 0u ||
+        w > static_cast<UINT>(maxDim) ||
+        h > static_cast<UINT>(maxDim)) {
+        return false;
+    }
+    const UINT stride = w * 4u;
+    outRgba8.resize(static_cast<size_t>(stride) * static_cast<size_t>(h));
+    if (FAILED(converter->CopyPixels(nullptr, stride, static_cast<UINT>(outRgba8.size()), outRgba8.data()))) {
+        outRgba8.clear();
+        return false;
+    }
+    outW = static_cast<int>(w);
+    outH = static_cast<int>(h);
+    return true;
+}
+
+} // namespace
+
 bool load_png_rgba8_wic(const std::wstring& path, int& outW, int& outH, std::vector<uint8_t>& outRgba8) {
     outW = 0;
     outH = 0;
@@ -1067,28 +1097,9 @@ bool load_png_rgba8_wic(const std::wstring& path, int& outW, int& outH, std::vec
     {
         Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
         Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
-        Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
-        Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
-
         if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
-            SUCCEEDED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) &&
-            SUCCEEDED(decoder->GetFrame(0, &frame)) &&
-            SUCCEEDED(factory->CreateFormatConverter(&converter)) &&
-            SUCCEEDED(converter->Initialize(
-                frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
-            UINT w = 0, h = 0;
-            if (SUCCEEDED(converter->GetSize(&w, &h)) &&
-                w > 0u && h > 0u &&
-                w <= static_cast<UINT>(kMaxHdTileDim4x) &&
-                h <= static_cast<UINT>(kMaxHdTileDim4x)) {
-                const UINT stride = w * 4u;
-                outRgba8.resize(static_cast<size_t>(stride) * static_cast<size_t>(h));
-                if (SUCCEEDED(converter->CopyPixels(nullptr, stride, static_cast<UINT>(outRgba8.size()), outRgba8.data()))) {
-                    outW = static_cast<int>(w);
-                    outH = static_cast<int>(h);
-                    ok = true;
-                }
-            }
+            SUCCEEDED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder))) {
+            ok = copy_wic_frame_rgba8(factory.Get(), decoder.Get(), kMaxHdTileDim4x, outW, outH, outRgba8);
         }
     }
 
@@ -1099,6 +1110,109 @@ bool load_png_rgba8_wic(const std::wstring& path, int& outW, int& outH, std::vec
         outRgba8.clear();
     }
     return ok;
+}
+
+bool decode_jpg_memory_1x_wic(
+    const uint8_t* jpgBytes,
+    size_t jpgSize,
+    SurfacePixelFormat fmt,
+    int& outW,
+    int& outH,
+    std::vector<uint16_t>& outPixels16) {
+    outW = 0;
+    outH = 0;
+    outPixels16.clear();
+    if (!jpgBytes || jpgSize == 0u || jpgSize > static_cast<size_t>(MAXDWORD)) return false;
+
+    const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool didInit = SUCCEEDED(hrCo);
+
+    std::vector<uint8_t> rgba8;
+    bool ok = false;
+    {
+        Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+        Microsoft::WRL::ComPtr<IWICStream> stream;
+        Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
+            SUCCEEDED(factory->CreateStream(&stream)) &&
+            SUCCEEDED(stream->InitializeFromMemory(const_cast<BYTE*>(jpgBytes), static_cast<DWORD>(jpgSize))) &&
+            SUCCEEDED(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder))) {
+            ok = copy_wic_frame_rgba8(factory.Get(), decoder.Get(), kMaxD3D11TextureDim, outW, outH, rgba8);
+        }
+    }
+    if (didInit) {
+        CoUninitialize();
+    }
+    if (!ok) return false;
+
+    const bool is565 = (fmt == SurfacePixelFormat::Rgb565);
+    const size_t nPx = static_cast<size_t>(outW) * static_cast<size_t>(outH);
+    outPixels16.resize(nPx);
+    for (size_t i = 0; i < nPx; ++i) {
+        const uint8_t r = rgba8[i * 4u + 0u];
+        const uint8_t g = rgba8[i * 4u + 1u];
+        const uint8_t b = rgba8[i * 4u + 2u];
+        if (is565) {
+            outPixels16[i] = static_cast<uint16_t>(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+        } else {
+            outPixels16[i] = static_cast<uint16_t>(((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3));
+        }
+    }
+    return true;
+}
+
+std::shared_ptr<HdPictureData> load_jpg_hd_tile(
+    const BucketBManifest& manifest,
+    const std::string& gameRootDir,
+    uint32_t assetId,
+    int tx,
+    int ty,
+    int tileX1x,
+    int tileY1x,
+    int tileW1x,
+    int tileH1x,
+    const uint16_t* fullPixels16,
+    int fullW,
+    int fullH,
+    SurfacePixelFormat fmt) {
+    if (assetId >= manifest.jpgEntries.size() || gameRootDir.empty() || !fullPixels16) return nullptr;
+    const BucketBJpgEntry& entry = manifest.jpgEntries[assetId];
+    if (!entry.generated || entry.hdDir.empty() || tx < 0 || ty < 0) return nullptr;
+
+    char pngName[48];
+    std::snprintf(pngName, sizeof(pngName), "t_%d_%d.png", tx, ty);
+    const std::string pngPath = join_windows_path(join_windows_path(gameRootDir, entry.hdDir), pngName);
+
+    int w4 = 0, h4 = 0;
+    std::vector<uint8_t> rgba4;
+    if (!load_png_rgba8_wic(utf8_to_wstring(pngPath), w4, h4, rgba4)) {
+        return nullptr;
+    }
+    if (w4 != tileW1x * 4 || h4 != tileH1x * 4) {
+        return nullptr;
+    }
+
+    auto pic = std::make_shared<HdPictureData>();
+    const bool isRgb565 = (fmt == SurfacePixelFormat::Rgb565);
+    pic->cacheKey =
+        (1ull << 63) |
+        (static_cast<uint64_t>(isRgb565 ? 1u : 0u) << 62) |
+        (static_cast<uint64_t>(assetId) << 16) |
+        (static_cast<uint64_t>(ty & 0xFF) << 8) |
+        static_cast<uint64_t>(tx & 0xFF);
+    pic->width1x = tileW1x;
+    pic->height1x = tileH1x;
+    pic->width4x = w4;
+    pic->height4x = h4;
+    pic->rgba4x = std::move(rgba4);
+    pic->pixelFormat = fmt;
+
+    if (!build_backdrop_tile_1x_ref(
+            fullPixels16, fullW, fullH, tileX1x, tileY1x, tileW1x, tileH1x,
+            fmt, -1, pic->refRgb16, pic->refOpaque, pic->refRgba1x)) {
+        return nullptr;
+    }
+    return pic;
 }
 
 std::shared_ptr<HdPictureData> load_sf2_hd_picture(
@@ -1135,11 +1249,19 @@ std::shared_ptr<HdPictureData> load_sf2_hd_picture(
     pic->rgba4x = std::move(rgba4);
     pic->pixelFormat = fmt;
 
+    // SF2 tiles are always stored as RGB555; decode natively and convert refRgb16 when target is RGB565.
     if (!decode_sf2_frame_1x(
-            sf2Buf, sf2Size, frameIdx, isRgb565,
+            sf2Buf, sf2Size, frameIdx, false,
             pic->width1x, pic->height1x,
             pic->refRgb16, pic->refOpaque, pic->refRgba1x)) {
         return nullptr;
+    }
+    if (isRgb565) {
+        for (size_t i = 0; i < pic->refRgb16.size(); ++i) {
+            if (pic->refOpaque[i] != 0u) {
+                pic->refRgb16[i] = rgb555_to_rgb565(pic->refRgb16[i]);
+            }
+        }
     }
     if (pic->width1x * 4 != pic->width4x || pic->height1x * 4 != pic->height4x) {
         return nullptr;

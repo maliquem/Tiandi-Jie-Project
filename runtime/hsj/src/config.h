@@ -42,8 +42,13 @@ struct RuntimeConfig {
     int qaDumpMaxFrames = 60;
     int qaExitAfterDumps = 0;
     bool qaSkipIntro = false;
+    std::string qaScene;
     std::string qaMovie;
     int qaMovieFrame = 0;
+    std::string qaMap;
+    int qaEveGroup = -1;
+    int qaShopId = 0;
+    int qaBattleId = -1;
 
     std::string logFile = "hsj_runtime.log";
 };

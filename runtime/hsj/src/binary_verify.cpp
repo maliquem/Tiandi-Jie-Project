@@ -61,6 +61,7 @@ bool safe_compute_shannon_entropy(const uint8_t* data, size_t len, double& outEn
     outEntropy = 0.0;
     if (!data || len == 0u) return false;
     uint64_t hist[256] = {};
+#if defined(_MSC_VER)
     __try {
         for (size_t i = 0; i < len; ++i) {
             ++hist[data[i]];
@@ -68,6 +69,14 @@ bool safe_compute_shannon_entropy(const uint8_t* data, size_t len, double& outEn
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+#else
+    if (!is_readable_memory_range(data, len)) {
+        return false;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        ++hist[data[i]];
+    }
+#endif
     const double invN = 1.0 / static_cast<double>(len);
     double entropy = 0.0;
     for (uint64_t count : hist) {
