@@ -1,10 +1,10 @@
-"""Deterministic ZH -> EN graphical localization generator for all 72 ychjl Bucket-A .SF2 assets.
+"""Deterministic ZH -> EN graphical localization generator for all 81 ychjl Bucket-A .SF2 assets.
 
 Produces RGB555-encoded, lossless-packed `.SF2` files and VFS `.DAT` containers strictly under
 `<out_dir>` (typically `work/ychjl/game/en/`), never modifying original Chinese game assets:
-  - `multimedia/MenusDir.DAT` (50 Bucket-A `.SF2` localized, including 335 item cards in MEN4010..4014, MEN0001/0003/0009, numerals MEN0028..1029, and MEN9301..9303)
+  - `multimedia/MenusDir.DAT` (52 Bucket-A `.SF2` localized, including MEN7001, MEN8008, 335 item cards in MEN4010..4014, MEN0001/0003/0009, numerals MEN0028..1029, and MEN9301..9303)
   - `multimedia/menus/men4010.SF2` (1 loose Bucket-A `.SF2`, synchronized byte-identically with MenusDir::MEN4010)
-  - `multimedia/fight/ItfDir.DAT` (20 Bucket-A `.SF2` localized)
+  - `multimedia/fight/ItfDir.DAT` (27 Bucket-A `.SF2` localized, including ITF0021/021, ITF0022/022, ITF0024/024, ITF0400)
   - `multimedia/Sys/Sys.dat` (1 Bucket-A `.SF2` `F-YESNO.SF2` localized + merged EN `NAMELIST.LIS`)
 """
 
@@ -444,6 +444,10 @@ def _localize_men9300(orig_im: Image.Image) -> Image.Image:
         d[:, :-1] |= sub_m[:, 1:]
         sub_m = d
     tmask[46:168, 124:518] = sub_m
+    # Also strip any stray bright/red title strokes peeking above y=46 inside x=115..525
+    top_r = arr[10:46, 115:525]
+    tr, tg, tb = top_r[:, :, 0].astype(np.int16), top_r[:, :, 1].astype(np.int16), top_r[:, :, 2].astype(np.int16)
+    tmask[10:46, 115:525] = ((tr > 110) & ((tr - tg) > 35) & ((tr - tb) > 35)) | ((tr > 190) & (tg > 190) & (tb > 190))
 
     roi_s = arr[184:268, 202:438]
     rs, gs, bs = roi_s[:, :, 0].astype(np.int16), roi_s[:, :, 1].astype(np.int16), roi_s[:, :, 2].astype(np.int16)
@@ -579,6 +583,11 @@ def localize_single_sf2(sf2: sf2_codec.Sf2File, stem: str, blank_card_rgba: Opti
         sf2_codec.replace_sf2_frame_rgba(sf2, 0, _render_transparent_tab_label(sf2_codec.decode_sf2_frame_rgba(sf2, 0).size, "Attack"))
         sf2_codec.replace_sf2_frame_rgba(sf2, 1, _render_glow_pill_tab(sf2_codec.decode_sf2_frame_rgba(sf2, 1), "Attack"))
         return
+    if s in {"ITF0021", "ITF021", "ITF0022", "ITF022", "ITF0024", "ITF024"}:
+        lbl = {"ITF0021": "Items", "ITF021": "Items", "ITF0022": "Skills", "ITF022": "Skills", "ITF0024": "Flee", "ITF024": "Flee"}[s]
+        sf2_codec.replace_sf2_frame_rgba(sf2, 1, _render_transparent_tab_label(sf2_codec.decode_sf2_frame_rgba(sf2, 1).size, lbl))
+        sf2_codec.replace_sf2_frame_rgba(sf2, 2, _render_glow_pill_tab(sf2_codec.decode_sf2_frame_rgba(sf2, 2), lbl))
+        return
     if s in {"ITF0023", "ITF023"}:
         sf2_codec.replace_sf2_frame_rgba(sf2, 0, _render_transparent_tab_label(sf2_codec.decode_sf2_frame_rgba(sf2, 0).size, "Stats"))
         sf2_codec.replace_sf2_frame_rgba(sf2, 1, _render_glow_pill_tab(sf2_codec.decode_sf2_frame_rgba(sf2, 1), "Stats"))
@@ -653,6 +662,14 @@ def localize_single_sf2(sf2: sf2_codec.Sf2File, stem: str, blank_card_rgba: Opti
             ((114, 54, 142, 80), "HP", {"max_size": 13, "color": INK_RED}),
             ((114, 83, 142, 109), "MP", {"max_size": 13, "color": INK_TEAL}),
             ((15, 119, 55, 138), "EXP", {"max_size": 12, "color": INK_DARK}),
+        ]))
+        return
+    if s == "ITF0400":
+        sf2_codec.replace_sf2_frame_rgba(sf2, 1, _replace_panel_labels(sf2_codec.decode_sf2_frame_rgba(sf2, 1), [
+            ((114, 30, 169, 52), "Level", {"erase": "fill", "fill_color": (239, 206, 156, 255), "max_size": 14, "color": INK_DARK, "align": "left"}),
+            ((113, 54, 144, 81), "HP", {"erase": "fill", "fill_color": (239, 206, 156, 255), "max_size": 14, "color": INK_RED}),
+            ((113, 83, 144, 110), "MP", {"erase": "fill", "fill_color": (239, 206, 156, 255), "max_size": 14, "color": INK_TEAL}),
+            ((16, 118, 72, 140), "EXP", {"erase": "fill", "fill_color": (239, 206, 156, 255), "max_size": 14, "color": INK_DARK, "align": "left"}),
         ]))
         return
     if s == "ITF502":
@@ -870,6 +887,23 @@ def localize_single_sf2(sf2: sf2_codec.Sf2File, stem: str, blank_card_rgba: Opti
             ((102, 139, 166, 170), "Souls", {"erase": "dark", "lum": 125, "dilate": 1, "max_size": 15, "color": INK_DARK}),
         ]))
         return
+    if s == "MEN7001":
+        sf2_codec.replace_sf2_frame_rgba(sf2, 1, _replace_panel_labels(sf2_codec.decode_sf2_frame_rgba(sf2, 1), [
+            ((14, 28, 76, 51), "Stats", {"erase": "fill", "fill_color": (239, 206, 156, 255), "max_size": 15, "color": INK_DARK, "align": "right"}),
+            ((28, 55, 76, 77), "ATK", {"erase": "fill", "fill_color": (239, 206, 156, 255), "max_size": 14, "color": INK_DARK, "align": "right"}),
+            ((28, 80, 76, 103), "DEF", {"erase": "fill", "fill_color": (239, 206, 156, 255), "max_size": 14, "color": INK_DARK, "align": "right"}),
+            ((28, 107, 76, 129), "HIT", {"erase": "fill", "fill_color": (239, 206, 156, 255), "max_size": 14, "color": INK_DARK, "align": "right"}),
+            ((28, 133, 76, 155), "EVA", {"erase": "fill", "fill_color": (239, 206, 156, 255), "max_size": 14, "color": INK_DARK, "align": "right"}),
+        ]))
+        return
+    if s == "MEN8008":
+        im1 = sf2_codec.decode_sf2_frame_rgba(sf2, 1)
+        arr1 = np.asarray(im1.convert("RGBA")).copy()
+        arr1[57:, :] = (0, 0, 0, 0)
+        out1 = Image.fromarray(arr1, "RGBA")
+        _draw_text_centered(out1, "Loading...", (4, 57, out1.width - 4, out1.height - 1), color=(248, 244, 232, 255), max_size=13, min_size=9, bold=True, sans=True, outline=(18, 18, 24, 255), outline_w=1)
+        sf2_codec.replace_sf2_frame_rgba(sf2, 1, out1)
+        return
     if s in {"MEN8001", "MEN9304"}:
         is_9304 = s == "MEN9304"
         sf2_codec.replace_sf2_frame_rgba(sf2, 0, _localize_save_slot_card(sf2_codec.decode_sf2_frame_rgba(sf2, 0), is_empty=False, is_men9304=is_9304))
@@ -966,8 +1000,8 @@ def localize_all_bucket_a(game_dir: Path, out_dir: Path, dump_dir: Optional[Path
         raise ValueError("out_dir must differ from game_dir (strictly non-destructive)")
     rep = classify_assets.scan_game_assets(game_dir)
     bucket_a = rep["bucket_a_entries"]
-    if len(bucket_a) != 72:
-        raise ValueError(f"Expected 72 Bucket-A assets, got {len(bucket_a)}")
+    if len(bucket_a) != 81:
+        raise ValueError(f"Expected 81 Bucket-A assets, got {len(bucket_a)}")
 
     ail2_names = _load_ail2_en_names(out_dir)
     menus_dat_rel = "multimedia/MenusDir.DAT"
@@ -1058,7 +1092,7 @@ def localize_all_bucket_a(game_dir: Path, out_dir: Path, dump_dir: Optional[Path
 def main() -> None:
     import argparse
 
-    ap = argparse.ArgumentParser(description="Localize all 72 ychjl Bucket-A .SF2 graphics ZH -> EN.")
+    ap = argparse.ArgumentParser(description="Localize all 81 ychjl Bucket-A .SF2 graphics ZH -> EN.")
     ap.add_argument("--game-dir", type=Path, default=REPO_ROOT / "work" / "ychjl" / "game")
     ap.add_argument("--out-dir", type=Path, default=REPO_ROOT / "work" / "ychjl" / "game" / "en")
     ap.add_argument("--dump-dir", type=Path, default=None)

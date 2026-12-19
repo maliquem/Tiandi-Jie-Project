@@ -213,10 +213,10 @@ class TestHsjAssetClassifier(unittest.TestCase):
         rep = classify_assets.scan_game_assets(GAME_DIR)
         self.assertEqual(rep["vfs_dat_count"], 243)
         self.assertEqual(rep["total_visual_assets"], 6413)
-        self.assertEqual(rep["bucket_counts"]["A"], 66)
+        self.assertEqual(rep["bucket_counts"]["A"], 68)
         self.assertEqual(rep["bucket_counts"]["B"], 288)
-        self.assertEqual(rep["bucket_counts"]["C"], 6059)
-        self.assertEqual(rep["localize_zh_en_count"], 66)
+        self.assertEqual(rep["bucket_counts"]["C"], 6057)
+        self.assertEqual(rep["localize_zh_en_count"], 68)
         self.assertEqual(rep["upscale_4x_count"], 294)  # 288 Bucket B + 6 Bucket A with 2D art
         # Verify all 231 map JPGs are in Bucket B
         b_jpgs = [x for x in rep["bucket_b_entries"] if x["ext"] == ".jpg"]

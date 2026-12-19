@@ -94,6 +94,8 @@ public:
 
     // Returns EVE trigger group for nearest interactable NPC/exit in front of player (-1 if none).
     int find_interact_trigger_group(int maxDistPx = 72) const;
+    // Returns EVE trigger group for nearest visible kind==4 touch portal overlapping player (-1 if none).
+    int find_touch_portal_group(int maxDistPx = 40) const;
     int find_npc_trigger_at_screen(int screenX, int screenY) const;
 
     // Renders backdrop (1x + 4x Bucket-B tiles), MB*.SF2 (1x), Y-sorted actors (1x), MK*.SF2 (1x).

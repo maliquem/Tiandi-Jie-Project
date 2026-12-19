@@ -118,7 +118,7 @@ class TestBucketARepackedLiveAssets(unittest.TestCase):
 
         rep = classify_assets.scan_game_assets(GAME_DIR)
         bucket_a = rep["bucket_a_entries"]
-        self.assertEqual(len(bucket_a), 72)
+        self.assertEqual(len(bucket_a), 81)
 
         orig_dats = {
             "multimedia/MenusDir.DAT": dat_codec.parse_dat_bytes((GAME_DIR / "multimedia/MenusDir.DAT").read_bytes()),

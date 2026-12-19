@@ -350,6 +350,12 @@ std::string GameTables::actor_display_name(int32_t charId, const std::string& fa
             }
         }
     }
+    const bool hasHighBytes = std::any_of(fallbackUtf8.begin(), fallbackUtf8.end(), [](unsigned char c) {
+        return c >= 0x80u;
+    });
+    if (hasHighBytes) {
+        return (charId >= 0) ? ("Hero #" + std::to_string(charId + 1)) : std::string("Companion");
+    }
     return fallbackUtf8;
 }
 

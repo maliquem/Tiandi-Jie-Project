@@ -142,11 +142,11 @@ class TestYchjlHdPack(unittest.TestCase):
         man = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(man["version"], 1)
         self.assertEqual(man["scale"], 4)
-        self.assertEqual(man["bucket_b_sf2_count"], 70)
-        self.assertEqual(man["hybrid_ab_sf2_count"], 8)
+        self.assertEqual(man["bucket_b_sf2_count"], 69)
+        self.assertEqual(man["hybrid_ab_sf2_count"], 9)
         self.assertEqual(man["bucket_b_jpg_count"], 355)
         self.assertEqual(man["bucket_c_excluded_count"], 7838)
-        en_hybrid_expected = 8 if (game_dir / "en" / "multimedia" / "MenusDir.DAT").is_file() else 0
+        en_hybrid_expected = 9 if (game_dir / "en" / "multimedia" / "MenusDir.DAT").is_file() else 0
         self.assertEqual(man.get("hybrid_ab_en_sf2_count", 0), en_hybrid_expected)
         self.assertEqual(len(man["sf2_entries"]), 78 + en_hybrid_expected)
         self.assertEqual(len(man["jpg_entries"]), 355)
@@ -163,10 +163,10 @@ class TestYchjlHdPack(unittest.TestCase):
                 self.assertNotIn("/map/", f"/{e['container'].lower()}")
                 self.assertNotIn("/map/", f"/{e['entry_path'].lower()}")
 
-        # Verify dual ZH + EN fingerprints and 4x frames for hybrid MEN9300 (Title), MEN0001 (Camp), and MEN4010..4014
-        if en_hybrid_expected == 8:
+        # Verify dual ZH + EN fingerprints and 4x frames for hybrid MEN9300 (Title), MEN0001 (Camp), MEN7001, and MEN4010..4014
+        if en_hybrid_expected == 9:
             en_entries = [e for e in man["sf2_entries"] if e["lang"] == "en"]
-            self.assertEqual(len(en_entries), 8)
+            self.assertEqual(len(en_entries), 9)
             for stem_chk in ("MEN9300", "MEN0001"):
                 pair = [e for e in man["sf2_entries"] if Path(e["entry_path"]).stem.upper() == stem_chk]
                 self.assertEqual({e["lang"] for e in pair}, {"zh", "en"})

@@ -45,8 +45,8 @@ Proximo passo: encerrado — executar `work/hsj/game/Exe/HsjNative.exe` diretame
 | 2A. Runtime moderno Win11 | Pronta | `runtime/ychjl/` (`DirectDraw4 -> D3D11` 60 Hz, No-CD, overlay EN, `Font24` VWF) |
 | 2B. Widescreen real `856x480` | Pronta | `docs/ychjl_assets_and_widescreen.md`: widescreen `856x480` sem stretch + codec `.SF2` lossless + auditoria Bucket A/B/C (`7.838` Bucket C `1x` intocados) |
 | 3. Traducao `ZH -> EN` | Pronta | `530/530` cenas / `13.031` linhas `revisado` na branch `ychjl` |
-| 4A. Texturas Bucket A + FMVs | Pronta | `72/72` `.SF2` Bucket A EN + `80` legendas EN em `7` FMVs (`traducao/ychjl/fmv_subtitles_en.json`) |
-| 4B. Upscale HD `4x` duplo ZH+EN | Pronta | Compositor D3D11 `4x` duplo ZH+EN em `86` `.SF2` + `355` `.JPG` dedup SHA-256 (tiling `>16K`, `7.838` Bucket C `1x` intocados) |
+| 4A. Texturas Bucket A + FMVs | Pronta | `81/81` `.SF2` Bucket A EN + `80` legendas EN em `7` FMVs (`traducao/ychjl/fmv_subtitles_en.json`) + `en/multimedia/save/NewGame.TSF` |
+| 4B. Upscale HD `4x` duplo ZH+EN | Pronta | Compositor D3D11 `4x` duplo ZH+EN em `87` `.SF2` (`69` Bucket B + `9` hibridos ZH + `9` hibridos EN) + `355` `.JPG` dedup SHA-256 (tiling `>16K`, `7.838` Bucket C `1x` intocados) |
 | 5. QA deterministico `agy-vision` | Pronta | `docs/ychjl_qa_report.md`: `15/15` capturas `1920x1080` aprovadas, `ychjl_runtime_tests.exe` + `40/40` testes Python unificados em `master` OK |
 
 | Fase | Estado (`hsj`) | Entrega |
@@ -54,7 +54,7 @@ Proximo passo: encerrado — executar `work/hsj/game/Exe/HsjNative.exe` diretame
 | 1. Extracao e diagnostico | Pronta | `docs/hsj.md`: `CD1..4` + `Patch106e` extraidos em `work/hsj/game/` (`902` arqs, `2.25 GB`, CRC32 100% OK) + auditoria estatica completa StarForce `v3.03.017` (`protect.dll`) |
 | 2A/2B. Runtime Win11 C++20/D3D11 | Pronta (substituida por `HsjNative.exe` Fases `N1..N5`) | `docs/hsj_runtime.md`, `runtime/hsj/` (`ddraw.dll` + `HsjNative.exe` Win32 `-Wall -Wextra` `0` erros/`0` warnings + `hsj_runtime.ini` em `Exe/`): preflight `.sforce`, proxy COM DirectDraw -> D3D11 `60 Hz` (`1440x1080` / `856x480` / `12.dat` `1440x900`), No-CD `PLAY_DISC`, registro virtual `Dynasty`, overlay `en/`, legendas Bink (`125` cues), manifesto HD `4x` (`69` `.SF2` + `231` `.JPG`) + `hsj_runtime_tests.exe` + `agy-vision` `av_check_dump` `passed=true` |
 | 3. Traducao `ZH -> EN` | Pronta | `docs/hsj_localization.md`: `373/373` cenas (`8.205/8.205` entradas) revisadas, glossario de serie unificado em `traducao/serie/glossario_serie.md`, `Dat.dat` + `225` `.MSG` + `Sys.DAT` + `5` pares `Public/*.DAT/.ENC` em `work/hsj/game/en/` |
-| 4A/4B. Texturas Bucket A, FMVs e Pack HD `4x` | Pronta | `66/66` `.SF2` Bucket A EN (`36` stems, `30` espelhos `menus/`, `5` `Fight/Itf/`, `Sys.DAT::F-YESNO`), `125` legendas EN em `9/12` FMVs (`traducao/hsj/fmv_subtitles_en.json`), pack HD `4x` Bucket B (`69` `.SF2` incl. `6` hibridos `ZH+EN` + `231` `.JPG` tiles `<=2048 px`, `6.059` Bucket C `1x` intocados); `42/42` testes Python OK |
+| 4A/4B. Texturas Bucket A, FMVs e Pack HD `4x` | Pronta | `68/68` `.SF2` Bucket A EN (`37` stems, `31` espelhos `menus/`, `5` `Fight/Itf/`, `Sys.DAT::F-YESNO`), `125` legendas EN em `9/12` FMVs (`traducao/hsj/fmv_subtitles_en.json`), pack HD `4x` Bucket B (`69` `.SF2` incl. `6` hibridos `ZH+EN` + `231` `.JPG` tiles `<=2048 px`, `6.057` Bucket C `1x` intocados); `42/42` testes Python OK |
 | 5. Engine Nativa `HsjNative.exe` + QA Fase N5 | Pronta | `docs/hsj_native_engine.md`, `docs/hsj_qa_report.md`, `runtime/hsj/native_main.cpp` + `src/native/`, `tools/hsj/qa_harness.py`: Fases `N1..N5` sem `Rpg.exe`/`protect.dll` (`0%` StarForce), `16/16` capturas `1920x1080` + `2/2` presets CRT, `18/18` `av_check_dump` verdes, `insert_prepare` `8.205/8.205` `0` bloqueantes, `hsj_runtime_tests.exe` `ALL PASSED` + `23/23` Python stdlib OK |
 
 ## 5. Decisoes arquiteturais adicionais (2026-12-18)

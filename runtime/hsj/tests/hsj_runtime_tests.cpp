@@ -1707,6 +1707,143 @@ void test_fase_n4_combat_tables_atb_eve_and_vision() {
     std::printf("  [OK] Fase N4 Combat Tables, ATB BattleScene (640x480 0%% Bucket-C), 0x37 WaitBattle, equipClass verified\n");
 }
 
+void test_forensic_audit_progression_portals_opcodes_and_saves() {
+    const std::filesystem::path gameRoot = find_hsj_game_root();
+    if (gameRoot.empty()) {
+        std::printf("  [SKIP] forensic progression test (work/hsj/game not found)\n");
+        return;
+    }
+    const std::string rootA = gameRoot.string();
+    const std::string exeDirA = (gameRoot / L"Exe").string();
+
+    hsj::RuntimeConfig cfg;
+    cfg.headless = true;
+    cfg.language = "en";
+    cfg.widescreen = true;
+    cfg.hd2d = true;
+    cfg.vwf = true;
+    cfg.qaMap = "mp0309";
+    cfg.qaScene = "";
+
+    // 1. Normal New Game load starts group[0] on mp0309, then 0x3A caller continuation keeps
+    //    trailing 0x54 fade-in alive (previously aborted by EveVm::stop() on 0x3A!).
+    hsj::FieldScene fs;
+    CHECK(fs.init(cfg, rootA, exeDirA, nullptr));
+    CHECK(fs.map().map_stem() == "mp0309");
+    CHECK(!fs.vm().is_busy()); // pure [0x35, 0x00] group[0] stub leaves input unlocked on frame 0
+
+    // Trigger real mp0309 group[10] (0x53 fade out -> 0x3A MP0302 (1605,1301) -> 0x54 fade in -> 0x00).
+    CHECK(fs.vm().start_group(fs.eve_script(), 10));
+    fs.step_tick_25hz();
+    CHECK(fs.map().map_stem() == "mp0302");
+    CHECK(fs.vm().fade_32() == 32); // post-0x3A 0x54 fade-in MUST have executed!
+    CHECK(!fs.vm().is_busy());
+
+    // 2. Real kind==4 touch portal trigger (mp0302 NP[5] at (1691, 1354) -> group[13] -> MP0309).
+    //    First verify spawn hysteresis: moving directly to spawn (1605, 1301) does NOT trigger.
+    fs.map().set_player_position(1605, 1301, 2);
+    fs.step_tick_25hz();
+    CHECK(fs.map().map_stem() == "mp0302");
+    //    Walk onto portal NP[5] -> tick 1 latches kind==4 portal & starts group[13], tick 2 executes it.
+    fs.map().set_player_position(1691, 1354, 2);
+    fs.step_tick_25hz();
+    fs.step_tick_25hz();
+    CHECK(fs.map().map_stem() == "mp0309");
+    CHECK(fs.vm().fade_32() == 32);
+    CHECK(!fs.vm().is_busy());
+    //    Spawning at (92,199) near mp0309 portal NP[3] (35,160) (dist ~69 px) stays on mp0309 without looping.
+    fs.step_tick_25hz();
+    CHECK(fs.map().map_stem() == "mp0309");
+
+    // 3. Verify 0xA4 opcode polarity is strictly '>' (not '>='), verified via MP0108 grp[20] High-Low minigame.
+    hsj::EveScript cmpScript;
+    cmpScript.numGroups = 1;
+    cmpScript.groups.resize(1);
+    auto make_op16 = [](uint32_t op, uint32_t a, uint32_t b, uint32_t tgt) {
+        hsj::EveInstruction ins{};
+        ins.opcode = op;
+        ins.payload.resize(16u, 0u);
+        std::memcpy(ins.payload.data() + 0u, &op, 4u);
+        std::memcpy(ins.payload.data() + 4u, &a, 4u);
+        std::memcpy(ins.payload.data() + 8u, &b, 4u);
+        std::memcpy(ins.payload.data() + 12u, &tgt, 4u);
+        return ins;
+    };
+    auto make_set = [](uint32_t varId, int32_t val) {
+        hsj::EveInstruction ins{};
+        ins.opcode = 0x02u;
+        ins.payload.resize(12u, 0u);
+        std::memcpy(ins.payload.data() + 0u, &ins.opcode, 4u);
+        std::memcpy(ins.payload.data() + 4u, &varId, 4u);
+        std::memcpy(ins.payload.data() + 8u, &val, 4u);
+        return ins;
+    };
+    hsj::EveInstruction endIns{};
+    endIns.opcode = 0x00u;
+    endIns.payload = {0, 0, 0, 0};
+    // [0] if var[10] > var[11] goto [3]
+    // [1] var[12] = 100 (did not jump)
+    // [2] end
+    // [3] var[12] = 200 (jumped)
+    // [4] end
+    cmpScript.groups[0] = {
+        make_op16(0xA4u, 10u, 11u, 3u),
+        make_set(12u, 100),
+        endIns,
+        make_set(12u, 200),
+        endIns,
+    };
+    hsj::BassAudio dummyAudio;
+    hsj::Vfs vfsEn;
+    vfsEn.mount(rootA, "en");
+    fs.campaign().set_var(10u, 5);
+    fs.campaign().set_var(11u, 5);
+    fs.vm().start_group(cmpScript, 0);
+    fs.vm().step_tick_25hz(
+        cmpScript, fs.msg_archive(), vfsEn, nullptr, hsj::SurfacePixelFormat::Rgb555,
+        hsj::VwfFont{}, fs.campaign(), fs.map(), fs.dialogue(), dummyAudio, 856, 480);
+    CHECK(fs.campaign().get_var(12u) == 100); // equal MUST NOT jump for 0xA4!
+    fs.campaign().set_var(10u, 6);
+    fs.vm().start_group(cmpScript, 0);
+    fs.vm().step_tick_25hz(
+        cmpScript, fs.msg_archive(), vfsEn, nullptr, hsj::SurfacePixelFormat::Rgb555,
+        hsj::VwfFont{}, fs.campaign(), fs.map(), fs.dialogue(), dummyAudio, 856, 480);
+    CHECK(fs.campaign().get_var(12u) == 200); // strictly greater MUST jump for 0xA4!
+
+    // 4. Verify non-ASCII CP950 fallback sanitization in actor_display_name & Save/Load clean EN labels.
+    CHECK(fs.tables().actor_display_name(999, "\xAE\x4C\xAB\x4A") == "Hero #1000");
+    CHECK(fs.tables().actor_display_name(6, "\xBC\xD1\xBF\xED") == "Yin Qianyang");
+
+    fs.camp_menu().open(hsj::CampTab::SaveLoad, fs.campaign(), fs.tables());
+    // Save into temporary gameRoot so we never touch work/hsj/game/Multimedia/Save/!
+    const auto tmpRoot = std::filesystem::temp_directory_path() / L"hsj_audit_save_test";
+    struct TempDirGuard {
+        std::filesystem::path dir;
+        ~TempDirGuard() {
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } tmpGuard{tmpRoot};
+    std::filesystem::remove_all(tmpRoot);
+    std::filesystem::create_directories(tmpRoot / L"Multimedia" / L"Save");
+    CHECK(fs.campaign().save_to_disk(tmpRoot.string(), 1, "Tianxuan Chamber"));
+    fs.camp_menu().refresh_save_slots_from_disk(tmpRoot.string(), fs.tables());
+    CHECK(fs.camp_menu().save_slots()[0].exists);
+    CHECK(fs.camp_menu().save_slots()[0].label.find("Tianxuan Chamber") != std::string::npos);
+    // Legacy CP950 title saved directly into Slot 2 must be sanitized to clean EN map label.
+    CHECK(fs.campaign().save_to_disk(tmpRoot.string(), 2, "\xAB\xC8\xB4\xCC\xA9\xD0\xB6\xA1"));
+    fs.camp_menu().refresh_save_slots_from_disk(tmpRoot.string(), fs.tables());
+    const std::string& lbl2 = fs.camp_menu().save_slots()[1].label;
+    bool lbl2Ascii = true;
+    for (unsigned char ch : lbl2) {
+        if (ch >= 0x80u) lbl2Ascii = false;
+    }
+    CHECK(lbl2Ascii);
+
+    fs.shutdown();
+    std::printf("  [OK] Forensic audit: 0x3A caller continuation, kind==4 portal+hysteresis, 0xA4 '>', EN save labels verified\n");
+}
+
 } // namespace
 
 int main() {
@@ -1721,6 +1858,7 @@ int main() {
     test_fase_n2_campaign_field_eve_and_dialogue();
     test_fase_n3_tables_tsf_camp_menu_and_hooks();
     test_fase_n4_combat_tables_atb_eve_and_vision();
+    test_forensic_audit_progression_portals_opcodes_and_saves();
 
     if (g_failed == 0) {
         std::printf("ALL hsj_runtime_tests PASSED (0 failures).\n");

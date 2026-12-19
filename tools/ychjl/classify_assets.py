@@ -38,8 +38,8 @@ BUCKET_A_MENUS_STEMS = frozenset({
     "MEN1026", "MEN1027", "MEN1028", "MEN1029",
     "MEN2004", "MEN3001", "MEN3002", "MEN3003", "MEN3004",
     "MEN4001", "MEN4006", "MEN4008", "MEN4010", "MEN4011",
-    "MEN4012", "MEN4013", "MEN4014", "MEN5005", "MEN6001",
-    "MEN8001", "MEN8002", "MEN8003", "MEN8006", "MEN9002",
+    "MEN4012", "MEN4013", "MEN4014", "MEN5005", "MEN6001", "MEN7001",
+    "MEN8001", "MEN8002", "MEN8003", "MEN8006", "MEN8008", "MEN9002",
     "MEN9102", "MEN9201", "MEN9202", "MEN9204", "MEN9207",
     "MEN9209", "MEN9300", "MEN9301", "MEN9302", "MEN9303", "MEN9304", "MEN9400",
 })
@@ -49,15 +49,16 @@ BUCKET_A_SYS_STEMS = frozenset({
 })
 
 BUCKET_A_ITF_STEMS = frozenset({
-    "ITF0003", "ITF003", "ITF0020", "ITF020", "ITF025",
+    "ITF0003", "ITF003", "ITF0020", "ITF020", "ITF0021", "ITF021",
+    "ITF0022", "ITF022", "ITF0024", "ITF024", "ITF025",
     "ITF0023", "ITF023", "ITF0025", "ITF0027", "ITF0028",
     "ITF0030", "ITF030", "ITF0050", "ITF040", "ITF050",
-    "ITF0053", "ITF053", "ITF036", "ITF502", "ITF503",
+    "ITF0053", "ITF053", "ITF036", "ITF0400", "ITF502", "ITF503",
 })
 
 # Illustrated 2D art in MenusDir / ItfDir (non-text portraits, ornate items, 2D title/menu backdrops).
 BUCKET_B_MENUS_STEMS = frozenset({
-    "MEN0002", "MEN0002B", "MEN7001", "MEN8007", "MEN9001",
+    "MEN0002", "MEN0002B", "MEN8007", "MEN9001",
 })
 
 BUCKET_B_ITF_STEMS = frozenset({
@@ -66,7 +67,7 @@ BUCKET_B_ITF_STEMS = frozenset({
 
 # Bucket A items that also contain 2D illustrated art alongside baked-in Chinese labels.
 BUCKET_A_WITH_2D_ART_STEMS = frozenset({
-    "MEN0001", "MEN4010", "MEN4011", "MEN4012", "MEN4013", "MEN4014", "MEN9300",
+    "MEN0001", "MEN4010", "MEN4011", "MEN4012", "MEN4013", "MEN4014", "MEN7001", "MEN9300",
 })
 
 # STRICT Bucket C combat/effect/sprite containers — NEVER eligible for 4x HD upscale.

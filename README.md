@@ -13,8 +13,8 @@ Projeto de **tradução para inglês (`ZH → EN`)** e **modernização para Win
 | Jogo | Tradução `ZH → EN` | Texturas & FMVs | Pack HD `4×` (2D apenas) | Runtime Win11 C++20/D3D11 | QA & Testes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`smzz` (1999)** | `178/178` cenas (`5.294` linhas) | `51/51` `.SAF` + `118` cues (`10` `.MOV`) | `92/92` artes 2D (`0` pixel art tocada) | `runtime/smzz/ddraw.dll` (widescreen `428×200`, VWF, CRT, 60 Hz) | `18/18` C++ · `34/34` Python · `20` capturas `1080p` |
-| **`ychjl` (2001)** | `530/530` cenas (`13.031` linhas) | `72/72` `.SF2` + `80` cues (`7` FMVs) | `86` `.SF2` (ZH+EN) + `355` `.JPG` (`7.838` Bucket C `1×`) | `runtime/ychjl/ddraw.dll` (widescreen `856×480`, VWF, CRT, 60 Hz) | C++ + `40/40` Python · `15/15` capturas `1080p` |
-| **`hsj` (2002 `v1.06E`)** | `373/373` cenas (`8.205` linhas) | `66/66` `.SF2` + `125` cues (`9/12` FMVs) | `69` `.SF2` (ZH+EN) + `231` `.JPG` (`6.059` Bucket C `1×`) | `runtime/hsj/HsjNative.exe` + `ddraw.dll` (Fases `N1..N5`: 0% StarForce, VWF, widescreen `856×480`, CRT, 60 Hz) | `hsj_runtime_tests` `ALL PASSED` · `23/23` Python stdlib (+ `42/42` Fase 4B) · `16/16` capturas `1080p` · `18/18` `av_check_dump` |
+| **`ychjl` (2001)** | `530/530` cenas (`13.031` linhas) | `81/81` `.SF2` + `80` cues (`7` FMVs) | `87` `.SF2` (ZH+EN) + `355` `.JPG` (`7.838` Bucket C `1×`) | `runtime/ychjl/ddraw.dll` (widescreen `856×480`, VWF, CRT, 60 Hz) | C++ + `40/40` Python · `15/15` capturas `1080p` |
+| **`hsj` (2002 `v1.06E`)** | `373/373` cenas (`8.205` linhas) | `68/68` `.SF2` + `125` cues (`9/12` FMVs) | `69` `.SF2` (ZH+EN) + `231` `.JPG` (`6.057` Bucket C `1×`) | `runtime/hsj/HsjNative.exe` + `ddraw.dll` (Fases `N1..N5`: 0% StarForce, VWF, widescreen `856×480`, CRT, 60 Hz) | `hsj_runtime_tests` `ALL PASSED` · `23/23` Python stdlib (+ `42/42` Fase 4B) · `16/16` capturas `1080p` · `18/18` `av_check_dump` |
 
 ## Objetivos
 
@@ -29,7 +29,10 @@ Para montar ou validar de forma determinística as 3 pastas independentes pronta
 
 ```powershell
 py -3 tools/build_release.py --verify-smoke
+py -3 tools/audit_trilogy_l10n.py
 ```
+
+Relatório completo da auditoria forense da trilogia em `docs/TRILOGY_AUDIT_REPORT.md`.
 
 Pastas geradas em `Release/` (ignoradas pelo Git, com manifesto em `Release/release_manifest.json`):
 

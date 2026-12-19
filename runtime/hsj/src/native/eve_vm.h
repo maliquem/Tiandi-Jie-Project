@@ -7,6 +7,7 @@
 #include "vfs.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -66,6 +67,15 @@ public:
     void reset();
     bool start_group(const EveScript& script, int groupIdx);
     void stop();
+    // Preserves the caller's .EVE/.MSG across a 0x3A map transition so post-0x3A instructions execute safely.
+    void retain_caller_context(const EveScript& script, const MsgArchive& msg);
+    bool has_caller_context() const { return m_callerScript != nullptr; }
+    const EveScript& active_script(const EveScript& currentMapScript) const {
+        return m_callerScript ? *m_callerScript : currentMapScript;
+    }
+    const MsgArchive& active_msg(const MsgArchive& currentMapMsg) const {
+        return m_callerMsg ? *m_callerMsg : currentMapMsg;
+    }
 
     EveVmState state() const { return m_state; }
     bool is_busy() const { return m_state != EveVmState::Idle; }
@@ -113,6 +123,8 @@ private:
     EvePendingBattle m_pendingBattle;
     int m_pendingBattleLosePc = -1;
     std::vector<EveHookEvent> m_hookEvents;
+    std::shared_ptr<EveScript> m_callerScript;
+    std::shared_ptr<MsgArchive> m_callerMsg;
 };
 
 } // namespace hsj

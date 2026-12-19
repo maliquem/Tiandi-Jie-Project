@@ -36,7 +36,12 @@ public:
 
     void shutdown();
 
-    bool load_map_and_scripts(const std::string& mapStem, int32_t playerX = -50, int32_t playerY = -50, int32_t dir = 2);
+    bool load_map_and_scripts(
+        const std::string& mapStem,
+        int32_t playerX = -50,
+        int32_t playerY = -50,
+        int32_t dir = 2,
+        bool resetVm = true);
 
     void step_tick_25hz();
     void render(TitleFrameOutput& out);
@@ -110,6 +115,7 @@ private:
     DialogueBox m_dialogue;
     EveVm m_vm;
     uint32_t m_pendingBattleId = 0;
+    int m_lastTouchedPortalGroup = -1;
 
     std::vector<uint16_t> m_fb16;
     std::vector<uint8_t> m_outBgra8;

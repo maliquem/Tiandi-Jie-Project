@@ -1,9 +1,9 @@
-"""Deterministic ZH -> EN graphical localization generator for all 66 hsj Bucket-A .SF2 assets (36 unique stems).
+"""Deterministic ZH -> EN graphical localization generator for all 68 hsj Bucket-A .SF2 assets (37 unique stems).
 
 Produces RGB555-encoded, lossless-packed `.SF2` files and VFS `.DAT` containers strictly under
 `<out_dir>` (typically `work/hsj/game/en/`), never modifying original Chinese game assets:
-  - `Multimedia/menusdir.DAT` (30 Bucket-A `.SF2` localized, including 3 hybrid A+2D plates)
-  - `Multimedia/menus/*.SF2` (30 loose Bucket-A `.SF2`, synchronized byte-identically with `menusdir.DAT`)
+  - `Multimedia/menusdir.DAT` (31 Bucket-A `.SF2` localized, including 3 hybrid A+2D plates and MEN_8008)
+  - `Multimedia/menus/*.SF2` (31 loose Bucket-A `.SF2`, synchronized byte-identically with `menusdir.DAT`)
   - `Multimedia/Fight/Itf/*.SF2` (5 loose combat UI `.SF2`: ITF_0020, ITF_0025, ITF_0030, ITF_0053, ITF_0400)
   - `Multimedia/Sys/Sys.DAT` (1 Bucket-A `.SF2` `F-YESNO.SF2` localized while preserving EN `NAMELIST.LIS` & `PROMPT.LST`)
 """
@@ -1072,6 +1072,31 @@ def localize_single_sf2(sf2: sf2_codec.Sf2File, stem: str) -> None:
         ]))
         return
 
+    if s == "MEN_8008":
+        # 62-frame fade-in end card: preserve bottom-left EN copyright (8..396, 463..471), replace right calligraphy.
+        ov = Image.new("RGBA", (188, 156), (0, 0, 0, 255))
+        od = ImageDraw.Draw(ov)
+        od.rounded_rectangle((6, 12, 182, 146), radius=6, fill=(10, 2, 2, 255), outline=(128, 32, 22, 255), width=1)
+        _draw_text_centered(ov, "HUAN SHEN", (12, 26, 176, 66), color=(218, 48, 32, 255), max_size=26, min_size=14, bold=True, outline=(64, 10, 8, 255), outline_w=1)
+        _draw_text_centered(ov, "JIE", (12, 60, 176, 92), color=(228, 62, 38, 255), max_size=26, min_size=14, bold=True, outline=(64, 10, 8, 255), outline_w=1)
+        od.line((28, 99, 160, 99), fill=(182, 138, 74, 255), width=1)
+        _draw_text_centered(ov, "TIANDI JIE GAIDEN", (10, 106, 146, 132), color=(216, 178, 112, 255), max_size=12, min_size=8, bold=True)
+        od.rectangle((152, 108, 172, 128), fill=(168, 24, 18, 255), outline=(228, 96, 68, 255), width=1)
+        _draw_text_centered(ov, "TJ", (153, 109, 171, 127), color=(250, 224, 196, 255), max_size=10, min_size=7, bold=True)
+        frames_im = [sf2_codec.decode_sf2_frame_rgba(sf2, fi) for fi in range(sf2.frame_count)]
+        avgs = [float(np.asarray(im.convert("RGB"))[324:473:4, 457:615:4].sum(axis=2).mean()) for im in frames_im]
+        base_dark, full_bright = avgs[0], max(avgs)
+        for fi, im in enumerate(frames_im):
+            ratio = max(0.0, min(1.0, (avgs[fi] - base_dark) / max(1.0, full_bright - base_dark)))
+            out_f = im.copy().convert("RGBA")
+            ImageDraw.Draw(out_f).rectangle((440, 318, 630, 476), fill=(0, 0, 0, 255))
+            if ratio > 0.01:
+                lut = [min(255, int(round(i * ratio))) for i in range(256)]
+                r, g, b, a = ov.split()
+                out_f.paste(Image.merge("RGBA", (r.point(lut), g.point(lut), b.point(lut), a)), (440, 320))
+            sf2_codec.replace_sf2_frame_rgba(sf2, fi, out_f)
+        return
+
     if s == "MEN_9002":
         # Exact tablet interiors strictly inside measured bounds:
         #   Status (33..89, 29..49), Alchemy (7..63, 63..83), Rest (24..80, 99..119)
@@ -1174,14 +1199,14 @@ def localize_single_sf2(sf2: sf2_codec.Sf2File, stem: str) -> None:
 
 
 def localize_all_bucket_a(game_dir: Path, out_dir: Path, dump_dir: Optional[Path] = None) -> Dict:
-    """Localize all 66 hsj Bucket-A .SF2 assets (36 unique stems) into `out_dir` non-destructively."""
+    """Localize all 68 hsj Bucket-A .SF2 assets (37 unique stems) into `out_dir` non-destructively."""
     if out_dir.resolve() == game_dir.resolve():
         raise ValueError("out_dir must differ from game_dir (strictly non-destructive)")
 
     rep = classify_assets.scan_game_assets(game_dir)
     bucket_a = rep["bucket_a_entries"]
-    if len(bucket_a) != 66:
-        raise ValueError(f"Expected 66 Bucket-A assets in hsj, got {len(bucket_a)}")
+    if len(bucket_a) != 68:
+        raise ValueError(f"Expected 68 Bucket-A assets in hsj, got {len(bucket_a)}")
 
     menus_dat_rel = "Multimedia/menusdir.DAT"
     sys_dat_rel = "Multimedia/Sys/Sys.DAT"
@@ -1300,7 +1325,7 @@ def localize_all_bucket_a(game_dir: Path, out_dir: Path, dump_dir: Optional[Path
 def main() -> None:
     import argparse
 
-    ap = argparse.ArgumentParser(description="Localize all 66 hsj Bucket-A .SF2 graphics ZH -> EN.")
+    ap = argparse.ArgumentParser(description="Localize all 68 hsj Bucket-A .SF2 graphics ZH -> EN.")
     ap.add_argument("--game-dir", type=Path, default=REPO_ROOT / "work" / "hsj" / "game")
     ap.add_argument("--out-dir", type=Path, default=REPO_ROOT / "work" / "hsj" / "game" / "en")
     ap.add_argument("--dump-dir", type=Path, default=None)

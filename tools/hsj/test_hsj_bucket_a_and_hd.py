@@ -1,5 +1,5 @@
 """Unit and live-asset verification tests for hsj Phase 4B:
-- Complete 66/66 Bucket-A .SF2 ZH -> EN localization (36 unique stems, 30 byte-identical menu mirrors,
+- Complete 68/68 Bucket-A .SF2 ZH -> EN localization (37 unique stems, 31 byte-identical menu mirrors,
   5 Fight/Itf loose SF2s, Sys.DAT::F-YESNO.SF2 merged with EN NAMELIST.LIS + PROMPT.LST)
 - Complete 4x HD Bucket-B 2D illustration pack (0% Bucket-C leakage across 6,059 pixel-art assets,
   dual ZH + EN fingerprints for 3 hybrid A+2D stems, SHA-256 JPG deduplication, <=2048 px tiles)
@@ -83,7 +83,7 @@ class TestHsjBucketARepackedLiveAssets(unittest.TestCase):
     def test_all_66_bucket_a_repacked_and_mirrored_cleanly(self) -> None:
         rep = classify_assets.scan_game_assets(GAME_DIR)
         bucket_a = rep["bucket_a_entries"]
-        self.assertEqual(len(bucket_a), 66)
+        self.assertEqual(len(bucket_a), 68)
 
         orig_menus = dat_codec.parse_dat_bytes((GAME_DIR / "Multimedia/menusdir.DAT").read_bytes())
         en_menus = dat_codec.parse_dat_bytes((EN_DIR / "Multimedia/menusdir.DAT").read_bytes())
@@ -151,10 +151,10 @@ class TestHsjBucketARepackedLiveAssets(unittest.TestCase):
                 )
             total_frames += en_sf2.frame_count
 
-        self.assertEqual(total_frames, 414)
+        self.assertEqual(total_frames, 538)
 
-        # 3. All 30 menu stems are 100% byte-identical between menusdir.DAT and loose Multimedia/menus/*.SF2
-        self.assertEqual(len(menus_en_by_stem), 30)
+        # 3. All 31 menu stems are 100% byte-identical between menusdir.DAT and loose Multimedia/menus/*.SF2
+        self.assertEqual(len(menus_en_by_stem), 31)
         self.assertEqual(set(menus_en_by_stem.keys()), set(loose_menus_by_stem.keys()))
         for stem in sorted(menus_en_by_stem):
             self.assertEqual(
@@ -430,7 +430,7 @@ class TestHsjHdPack(unittest.TestCase):
         self.assertEqual(man["hybrid_ab_sf2_count"], 6)
         self.assertEqual(man["hybrid_ab_en_sf2_count"], 6)
         self.assertEqual(man["bucket_b_jpg_count"], 231)
-        self.assertEqual(man["bucket_c_excluded_count"], 6059)
+        self.assertEqual(man["bucket_c_excluded_count"], 6057)
         self.assertEqual(len(man["sf2_entries"]), 69)  # 57 Bucket B + 6 hybrid ZH + 6 hybrid EN
         self.assertEqual(len(man["jpg_entries"]), 231)
         self.assertEqual(man["jpg_unique_sha256_count"], 196)

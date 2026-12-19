@@ -123,11 +123,15 @@ void EveVm::reset() {
     m_pendingBattle = EvePendingBattle{};
     m_pendingBattleLosePc = -1;
     m_hookEvents.clear();
+    m_callerScript.reset();
+    m_callerMsg.reset();
 }
 
 bool EveVm::start_group(const EveScript& script, int groupIdx) {
     if (groupIdx < 0 || static_cast<size_t>(groupIdx) >= script.groups.size()) return false;
     if (script.groups[static_cast<size_t>(groupIdx)].empty()) return false;
+    m_callerScript.reset();
+    m_callerMsg.reset();
     m_groupIdx = groupIdx;
     m_pc = 0;
     m_waitTicks = 0;
@@ -138,6 +142,17 @@ bool EveVm::start_group(const EveScript& script, int groupIdx) {
 void EveVm::stop() {
     m_state = EveVmState::Idle;
     m_inputLocked = false;
+    m_callerScript.reset();
+    m_callerMsg.reset();
+}
+
+void EveVm::retain_caller_context(const EveScript& script, const MsgArchive& msg) {
+    if (!m_callerScript) {
+        m_callerScript = std::make_shared<EveScript>(script);
+    }
+    if (!m_callerMsg) {
+        m_callerMsg = std::make_shared<MsgArchive>(msg);
+    }
 }
 
 EvePendingMapChange EveVm::consume_pending_map_change() {
@@ -392,7 +407,7 @@ void EveVm::step_tick_25hz(
                 m_pendingMap.x = read_i32(p, 25u);
                 m_pendingMap.y = read_i32(p, 29u);
                 m_pendingMap.dir = static_cast<int32_t>(p[33]);
-                stop();
+                // Keep VM Running so caller's trailing post-0x3A instructions (0x54 fade-in, 0x0B NPCs, 0x05) execute on the new map.
                 return;
             }
 
@@ -557,7 +572,7 @@ void EveVm::step_tick_25hz(
                 bool take = false;
                 if (ins.opcode == 0xA2u) take = (a == b);
                 else if (ins.opcode == 0xA3u) take = (a != b);
-                else if (ins.opcode == 0xA4u) take = (a >= b);
+                else if (ins.opcode == 0xA4u) take = (a > b); // Verified via MP0108 grp[20] High-Low minigame
                 else if (ins.opcode == 0xA6u) take = (a < b);
                 if (take && target < grp.size()) {
                     m_pc = static_cast<int>(target);

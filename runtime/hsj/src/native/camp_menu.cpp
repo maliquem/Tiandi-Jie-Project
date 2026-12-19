@@ -163,6 +163,30 @@ std::string trim_to_width(const VwfFont& font, const std::string& text, int maxW
     return s + "...";
 }
 
+bool has_non_ascii_bytes(const std::string& s) {
+    return std::any_of(s.begin(), s.end(), [](unsigned char c) { return c >= 0x80u; });
+}
+
+std::string friendly_save_location_label(const std::string& rawStem, uint32_t chapterId) {
+    const std::string st = lower_ascii(normalize_map_stem(rawStem));
+    if (st == "mp0309") return "Tianxuan Chamber";
+    if (st == "mp0302") return "Tianxuan Courtyard";
+    if (st == "mp0301") return "Qingyun Hall";
+    if (st == "mp0303") return "Wuxin Cave";
+    if (st == "mp0305") return "Wuxin Inner Array";
+    if (st == "mp0101") return "Changping Town";
+    if (st == "mp0102") return "Changping Woods";
+    if (st == "mp0103") return "Puyang Dock";
+    if (!st.empty()) {
+        std::string up = st;
+        for (char& c : up) {
+            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+        }
+        return "Ch." + std::to_string(std::max<uint32_t>(1u, chapterId)) + " - " + up;
+    }
+    return "Chapter " + std::to_string(std::max<uint32_t>(1u, chapterId));
+}
+
 } // namespace
 
 std::vector<std::string> CampMenu::wrap_text_vwf(
@@ -256,7 +280,9 @@ void CampMenu::refresh_save_slots_from_disk(const std::string& gameRoot, const G
                     if (probe.load_from_bytes(bytes)) {
                         sp.exists = true;
                         std::string loc = probe.title_utf8();
-                        if (loc.empty()) loc = probe.initial_map_stem();
+                        if (loc.empty() || has_non_ascii_bytes(loc)) {
+                            loc = friendly_save_location_label(probe.initial_map_stem(), probe.header_ints()[0]);
+                        }
                         TsfPartySlot leader{};
                         std::string leaderName = "Party";
                         int lv = 1;
@@ -612,8 +638,7 @@ void CampMenu::execute_confirm(CampaignState& campaign, const GameTables& tables
                 m_confirmAction = 1;
                 return;
             }
-            std::string titleLabel = campaign.initial_map_stem();
-            if (titleLabel.empty()) titleLabel = "Saved Game";
+            std::string titleLabel = friendly_save_location_label(campaign.initial_map_stem(), campaign.header_ints()[0]);
             if (campaign.save_to_disk(m_gameRoot, sp.slot, titleLabel)) {
                 refresh_save_slots_from_disk(m_gameRoot, tables);
                 set_feedback("Saved to Slot " + std::to_string(sp.slot) + ".");

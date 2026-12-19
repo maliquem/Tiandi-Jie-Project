@@ -464,6 +464,22 @@ int FieldMap::find_interact_trigger_group(int maxDistPx) const {
     return bestGroup;
 }
 
+int FieldMap::find_touch_portal_group(int maxDistPx) const {
+    int bestDist2 = maxDistPx * maxDistPx;
+    int bestGroup = -1;
+    for (const auto& a : m_npcs) {
+        if (!a.visible || a.triggerKind != 4u || a.triggerGroup < 0) continue;
+        const int dx = a.x - m_player.x;
+        const int dy = a.y - m_player.y;
+        const int d2 = dx * dx + dy * dy;
+        if (d2 <= bestDist2) {
+            bestDist2 = d2;
+            bestGroup = a.triggerGroup;
+        }
+    }
+    return bestGroup;
+}
+
 int FieldMap::find_npc_trigger_at_screen(int screenX, int screenY) const {
     const int mapX = m_camX + screenX;
     const int mapY = m_camY + screenY;

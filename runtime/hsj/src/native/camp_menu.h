@@ -45,6 +45,8 @@ public:
     uint32_t active_shop_id() const { return m_shopId; }
     bool return_to_title_requested() const { return m_returnToTitle; }
     std::string consume_load_save_request();
+    void refresh_save_slots_from_disk(const std::string& gameRoot, const GameTables& tables);
+    const std::vector<SaveSlotPreview>& save_slots() const { return m_saveSlots; }
 
     void step_tick_25hz();
     void render(
@@ -83,7 +85,6 @@ private:
     };
 
     void refresh_save_slots(const Vfs& vfs, const GameTables& tables);
-    void refresh_save_slots_from_disk(const std::string& gameRoot, const GameTables& tables);
     std::vector<ListRow> build_item_rows(const CampaignState& campaign, const GameTables& tables) const;
     std::vector<ListRow> build_skill_rows(const TsfPartySlot& slot, const GameTables& tables) const;
     std::vector<ListRow> build_shop_rows(const CampaignState& campaign, const GameTables& tables) const;

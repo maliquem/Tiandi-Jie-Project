@@ -74,7 +74,14 @@ bool FieldScene::init(
     const int32_t sx = m_cfg.qaMap.empty() ? m_campaign.start_x() : -50;
     const int32_t sy = m_cfg.qaMap.empty() ? m_campaign.start_y() : -50;
     const int32_t sd = m_cfg.qaMap.empty() ? m_campaign.start_dir() : 2;
-    if (!load_map_and_scripts(initStem, sx, sy, sd)) {
+    const std::string sceneLowPre = lower_ascii(m_cfg.qaScene);
+    const bool isIsolatedQa = (sceneLowPre == "camp_status" || sceneLowPre == "camp_items" ||
+                               sceneLowPre == "camp_souls" || sceneLowPre == "camp_alchemy" ||
+                               sceneLowPre == "camp_save" || sceneLowPre == "shop" ||
+                               sceneLowPre == "battle" || sceneLowPre == "battle_skill" ||
+                               sceneLowPre == "battle_victory" || sceneLowPre == "dialogue" ||
+                               m_cfg.qaEveGroup >= 0);
+    if (!load_map_and_scripts(initStem, sx, sy, sd, !isIsolatedQa)) {
         return false;
     }
 
@@ -154,12 +161,9 @@ bool FieldScene::init(
                 if (m_dialogue.is_active() || !m_vm.is_busy()) break;
             }
         }
-    } else if (!m_eve.groups.empty() && !m_eve.groups[0].empty()) {
-        m_vm.start_group(m_eve, 0);
-        m_vm.step_tick_25hz(
-            m_eve, m_msg, m_vfs, m_hdReady ? &m_hdManifest : nullptr,
-            m_cfg.pixelFormat, m_font20, m_campaign, m_map, m_dialogue, m_audio,
-            active_view_width(), active_view_height(), m_cfg.vwf, false);
+    } else if (m_vm.is_busy()) {
+        // Non-trivial group[0] started by load_map_and_scripts runs through the normal mapChain loop.
+        step_tick_25hz();
     }
 
     return true;
@@ -182,7 +186,12 @@ void FieldScene::shutdown() {
     m_binkAdvancedThisFrame = false;
 }
 
-bool FieldScene::load_map_and_scripts(const std::string& mapStem, int32_t playerX, int32_t playerY, int32_t dir) {
+bool FieldScene::load_map_and_scripts(
+    const std::string& mapStem,
+    int32_t playerX,
+    int32_t playerY,
+    int32_t dir,
+    bool resetVm) {
     const BucketBManifest* hdPtr = m_hdReady ? &m_hdManifest : nullptr;
     if (!m_map.load_map(m_vfs, mapStem, m_cfg.pixelFormat, hdPtr, m_campaign.active_leader_char_id())) {
         m_lastError = "FieldScene: failed to load map '" + mapStem + "'";
@@ -191,7 +200,22 @@ bool FieldScene::load_map_and_scripts(const std::string& mapStem, int32_t player
 
     m_eve.load_from_vfs(m_vfs, m_map.map_stem());
     m_msg.load_from_vfs(m_vfs, m_map.map_stem());
-    m_vm.reset();
+    if (resetVm) {
+        m_vm.reset();
+        if (!m_eve.groups.empty()) {
+            // Skip pure [0x35, 0x00] no-op stubs so input stays unlocked on frame 0 after map load.
+            bool hasWork = false;
+            for (const auto& ins : m_eve.groups[0]) {
+                if (ins.opcode != 0x00u && ins.opcode != 0x35u) {
+                    hasWork = true;
+                    break;
+                }
+            }
+            if (hasWork) {
+                m_vm.start_group(m_eve, 0);
+            }
+        }
+    }
     m_dialogue.clear();
 
     if (playerX >= 0 && playerY >= 0) {
@@ -201,6 +225,8 @@ bool FieldScene::load_map_and_scripts(const std::string& mapStem, int32_t player
         m_map.set_player_position(m_map.map_width() / 2, (m_map.map_height() * 2) / 3, dir);
     }
     m_map.update_camera(active_view_width(), active_view_height());
+    // Disarm any portal overlapping spawn until the player leaves its hysteresis radius.
+    m_lastTouchedPortalGroup = m_map.find_touch_portal_group(56);
     sync_campaign_location();
     return true;
 }
@@ -341,47 +367,59 @@ void FieldScene::step_tick_25hz() {
     const int viewW = active_view_width();
     const int viewH = active_view_height();
     const BucketBManifest* hdPtr = m_hdReady ? &m_hdManifest : nullptr;
-    m_vm.step_tick_25hz(
-        m_eve, m_msg, m_vfs, hdPtr, m_cfg.pixelFormat, m_font20,
-        m_campaign, m_map, m_dialogue, m_audio, viewW, viewH, m_cfg.vwf, false);
+    for (int mapChain = 0; mapChain < 8; ++mapChain) {
+        m_vm.step_tick_25hz(
+            m_vm.active_script(m_eve), m_vm.active_msg(m_msg), m_vfs, hdPtr, m_cfg.pixelFormat, m_font20,
+            m_campaign, m_map, m_dialogue, m_audio, viewW, viewH, m_cfg.vwf, false);
 
-    for (const auto& ev : m_vm.consume_hook_events()) {
-        if (ev.kind == "shop") {
+        for (const auto& ev : m_vm.consume_hook_events()) {
+            if (ev.kind == "shop") {
+                sync_campaign_location();
+                m_campMenu.open_shop(ev.id, m_campaign, m_tables);
+                return;
+            }
+            if (ev.kind == "alchemy") {
+                sync_campaign_location();
+                m_campMenu.open_alchemy(m_campaign, m_tables);
+                return;
+            }
+            if (ev.kind == "battle") {
+                m_pendingBattleId = ev.id;
+            }
+        }
+
+        const EvePendingBattle bat = m_vm.consume_pending_battle();
+        if (bat.pending) {
+            m_pendingBattleId = bat.encounterId;
             sync_campaign_location();
-            m_campMenu.open_shop(ev.id, m_campaign, m_tables);
+            if (!m_battle.start_encounter(bat.encounterId, m_vfs, m_campaign, m_tables, m_audio, bat.modeFlag != 0u)) {
+                m_pendingBattleId = 0;
+                m_vm.notify_battle_finished(false);
+            }
             return;
         }
-        if (ev.kind == "alchemy") {
-            sync_campaign_location();
-            m_campMenu.open_alchemy(m_campaign, m_tables);
-            return;
-        }
-        if (ev.kind == "battle") {
-            m_pendingBattleId = ev.id;
-        }
-    }
 
-    const EvePendingBattle bat = m_vm.consume_pending_battle();
-    if (bat.pending) {
-        m_pendingBattleId = bat.encounterId;
-        sync_campaign_location();
-        if (!m_battle.start_encounter(bat.encounterId, m_vfs, m_campaign, m_tables, m_audio, bat.modeFlag != 0u)) {
-            m_pendingBattleId = 0;
-            m_vm.notify_battle_finished(false);
+        const EvePendingFmv fmv = m_vm.consume_pending_fmv();
+        if (fmv.pending) {
+            if (!open_fmv_movie_id(fmv.movieId)) {
+                m_vm.notify_fmv_finished();
+            }
+            break;
         }
-        return;
-    }
 
-    const EvePendingFmv fmv = m_vm.consume_pending_fmv();
-    if (fmv.pending) {
-        if (!open_fmv_movie_id(fmv.movieId)) {
-            m_vm.notify_fmv_finished();
+        const EvePendingMapChange mc = m_vm.consume_pending_map_change();
+        if (mc.pending && !mc.mapStem.empty()) {
+            // Preserve caller .EVE/.MSG across 0x3A so trailing fade-in/NPC/dialogue instructions run on the new map.
+            m_vm.retain_caller_context(m_eve, m_msg);
+            if (!load_map_and_scripts(mc.mapStem, mc.x, mc.y, mc.dir, false)) {
+                m_vm.stop();
+                break;
+            }
+            if (m_vm.state() == EveVmState::Running) {
+                continue;
+            }
         }
-    }
-
-    const EvePendingMapChange mc = m_vm.consume_pending_map_change();
-    if (mc.pending && !mc.mapStem.empty()) {
-        load_map_and_scripts(mc.mapStem, mc.x, mc.y, mc.dir);
+        break;
     }
 
     if (!m_dialogue.is_active() && !m_vm.is_input_locked() && !m_cfg.headless) {
@@ -397,6 +435,17 @@ void FieldScene::step_tick_25hz() {
 
     m_map.step_actors_25hz();
     m_map.update_camera(viewW, viewH);
+
+    // Edge-triggered touch portal (NP*.SCI triggerKind == 4) after movement.
+    if (!m_dialogue.is_active() && !m_vm.is_busy() && !m_vm.is_input_locked()) {
+        const int touchGrp = m_map.find_touch_portal_group(40);
+        if (touchGrp >= 0 && touchGrp != m_lastTouchedPortalGroup) {
+            m_lastTouchedPortalGroup = touchGrp;
+            m_vm.start_group(m_eve, touchGrp);
+        } else if (touchGrp < 0 && m_map.find_touch_portal_group(56) < 0) {
+            m_lastTouchedPortalGroup = -1;
+        }
+    }
 }
 
 void FieldScene::render(TitleFrameOutput& out) {
