@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import struct
 import tempfile
 import unittest
 import zlib
@@ -13,9 +14,10 @@ from PIL import Image
 
 from tools.ychjl import classify_assets, dat_codec, fmv_subtitles, sf2_codec
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
 GAME_DIR_CANDIDATES = [
+    REPO_ROOT / "work" / "ychjl" / "game",
     Path(r"C:\src\Tiandi Jie Project-ychjl\work\ychjl\game"),
-    Path(r"C:\src\Tiandi Jie Project\work\ychjl\game"),
 ]
 
 
@@ -106,6 +108,38 @@ class TestSf2CodecSynthetic(unittest.TestCase):
         f1_arr = np.asarray(sf2_codec.decode_sf2_frame_rgba(parsed, 1))
         self.assertEqual(tuple(f1_arr[0, 0]), (0, 255, 0, 255))
 
+    def test_replace_sf2_frame_tile_limit_is_atomic(self) -> None:
+        header = bytearray(sf2_codec.SF2_HEADER_SIZE)
+        header[0:4] = sf2_codec.SF2_MAGIC
+        header[4] = 0x02
+        t0 = sf2_codec.encode_sf2_tile_rgba(np.full((48, 64, 4), [248, 0, 0, 255], dtype=np.uint8))
+        # Pre-populate 32767 distinct dummy tiles all referenced by frame 1 so adding 1 new tile overflows int16 limit
+        tiles = [t0] + [struct.pack("<I", i) for i in range(1, 32767)]
+        sf2 = sf2_codec.Sf2File(
+            header_raw=bytes(header),
+            tile_w=64,
+            tile_h=48,
+            compression_flag=sf2_codec.SF2_COMP_NONE,
+            canvas_w=64,
+            canvas_h=48,
+            anim_section_raw=b"",
+            frames=[
+                sf2_codec.Sf2Frame(1, 1, 64, 48, 0, 0, 0, [0]),
+                sf2_codec.Sf2Frame(32767, 1, 64, 48, 0, 0, 0, list(range(32767))),
+            ],
+            tiles_raw=list(tiles),
+            sound_section_raw=b"",
+            sound_count=0,
+        )
+        orig_grid0 = list(sf2.frames[0].tile_grid)
+        orig_tile_count = len(sf2.tiles_raw)
+        im_new = Image.new("RGBA", (64, 48), (0, 248, 0, 255))
+        with self.assertRaises(ValueError):
+            sf2_codec.replace_sf2_frame_rgba(sf2, 0, im_new)
+        # Sf2File must remain completely unmutated on ValueError
+        self.assertFalse(sf2.modified)
+        self.assertEqual(len(sf2.tiles_raw), orig_tile_count)
+        self.assertEqual(sf2.frames[0].tile_grid, orig_grid0)
 
 class TestBucketClassificationInvariants(unittest.TestCase):
     def test_bucket_c_strict_exclusions(self) -> None:

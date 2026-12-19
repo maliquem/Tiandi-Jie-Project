@@ -543,40 +543,47 @@ def replace_sf2_frame_rgba(
     cols, rows, new_tiles, local_grid = encode_sf2_frame_rgba(
         img, tile_w=sf2.tile_w, tile_h=sf2.tile_h, alpha_threshold=alpha_threshold
     )
-    existing_map: Dict[bytes, int] = {tb: i for i, tb in enumerate(sf2.tiles_raw)}
+    candidate_tiles = list(sf2.tiles_raw)
+    existing_map: Dict[bytes, int] = {tb: i for i, tb in enumerate(candidate_tiles)}
     global_grid: List[int] = []
     for local_idx in local_grid:
         tb = new_tiles[local_idx]
         g_idx = existing_map.get(tb)
         if g_idx is None:
-            g_idx = len(sf2.tiles_raw)
+            g_idx = len(candidate_tiles)
             existing_map[tb] = g_idx
-            sf2.tiles_raw.append(tb)
+            candidate_tiles.append(tb)
         global_grid.append(g_idx)
+
+    # Compute compacted tiles & remapped grids locally before mutating `sf2` so any ValueError leaves `sf2` intact.
+    candidate_grids = [
+        global_grid if i == frame_idx else f.tile_grid
+        for i, f in enumerate(sf2.frames)
+    ]
+    used_indices = {t for g in candidate_grids for t in g if 0 <= t < len(candidate_tiles)}
+    if len(used_indices) < len(candidate_tiles):
+        remap: Dict[int, int] = {}
+        final_tiles: List[bytes] = []
+        for old_i, tb in enumerate(candidate_tiles):
+            if old_i in used_indices:
+                remap[old_i] = len(final_tiles)
+                final_tiles.append(tb)
+        final_grids = [[remap[t] if t in remap else t for t in g] for g in candidate_grids]
+    else:
+        final_tiles = candidate_tiles
+        final_grids = candidate_grids
+
+    if len(final_tiles) > 32767:
+        raise ValueError(f"SF2 tile count {len(final_tiles)} exceeds signed int16 grid limit (32767)")
 
     frm = sf2.frames[frame_idx]
     frm.grid_cols = cols
     frm.grid_rows = rows
     frm.pixel_w = img.width
     frm.pixel_h = img.height
-    frm.tile_grid = global_grid
-
-    # Compact tiles_raw to prune tiles orphaned by the replacement without disturbing shared tiles.
-    used_indices = {t for f in sf2.frames for t in f.tile_grid if 0 <= t < len(sf2.tiles_raw)}
-    if len(used_indices) < len(sf2.tiles_raw):
-        remap: Dict[int, int] = {}
-        compacted: List[bytes] = []
-        for old_i, tb in enumerate(sf2.tiles_raw):
-            if old_i in used_indices:
-                remap[old_i] = len(compacted)
-                compacted.append(tb)
-        for f in sf2.frames:
-            f.tile_grid = [remap[t] if t in remap else t for t in f.tile_grid]
-        sf2.tiles_raw = compacted
-
-    if len(sf2.tiles_raw) > 32767:
-        raise ValueError(f"SF2 tile count {len(sf2.tiles_raw)} exceeds signed int16 grid limit (32767)")
-
+    for f, new_grid in zip(sf2.frames, final_grids):
+        f.tile_grid = new_grid
+    sf2.tiles_raw = final_tiles
     sf2.canvas_w = max(sf2.canvas_w, img.width)
     sf2.canvas_h = max(sf2.canvas_h, img.height)
     sf2.modified = True

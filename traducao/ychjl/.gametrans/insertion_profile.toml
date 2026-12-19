@@ -1,0 +1,106 @@
+schema_version = 1
+
+[game]
+slug = "ychjl"
+title = "Tiandi Jie Prequel: Youcheng Huanjian Lu (天地劫序傳：幽城幻劍錄)"
+platform = "pc_win32_cp950"
+source_lang = "zh"
+target_langs = ["en"]
+base_rom_region = "tw"
+writing_direction = "horizontal_ltr"
+endianness = "little"
+quirks = []
+
+[encoding]
+kind = "big5"
+bom = false
+unit_bytes = 1
+newline_token = """
+
+"""
+page_token = "{PAGE}"
+string_align = 1
+pad_byte = 0
+forbid_embedded_terminator = true
+allow_raw_escapes = true
+u16_escape_endian = "little"
+
+[normalization]
+line_endings = "lf"
+fold_smart_quotes = true
+fold_dashes = "--"
+fold_ellipsis = "..."
+fold_cjk_punctuation = true
+strip_invisible = true
+width_mode = "keep"
+diacritics = "keep"
+collapse_spaces = false
+trim_lines = false
+
+[font]
+mode = "vwf"
+metrics_path = "font_widths.json"
+default_glyph_px = 12
+space_px = 6
+halfwidth_px = 12
+fullwidth_px = 24
+tracking_px = 0
+line_height_px = 22
+cell_w = 24
+cell_h = 24
+bpp = 1
+has_diacritics_pt = false
+has_diacritics_es = false
+needs_vwf_hack = false
+
+[tags]
+ordered_tags = [
+    "%s",
+    "%d",
+    "#c%x",
+    "=0",
+    "=b",
+    "=r",
+    "/z",
+    "/t",
+    "/q",
+]
+default_var_px = 0
+default_var_chars = 0
+forbid_literal_escapes = true
+
+[wrap]
+mode = "preserve_manual"
+prefer_balanced = false
+hyphenate = false
+min_hyphen_left = 3
+min_hyphen_right = 3
+non_breaking_prefixes = [
+    "Mr.",
+    "Mrs.",
+    "Ms.",
+    "Dr.",
+    "St.",
+    "Sr.",
+    "Sra.",
+    "HP",
+    "MP",
+    "Lv.",
+    "No.",
+]
+allow_page_split = false
+max_pages_default = 1
+strip_trailing_space_per_line = true
+
+[boxes]
+
+[rules]
+block_on_unreviewed_scenes = true
+block_on_missing_glyph = true
+block_on_overflow = true
+block_on_byte_overflow = true
+block_on_tag_error = true
+block_on_residual_eastern = true
+block_on_roundtrip_mismatch = true
+block_on_unverified_critical_quirks = true
+require_approved_fmv_if_present = true

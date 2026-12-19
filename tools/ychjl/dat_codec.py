@@ -227,6 +227,51 @@ def pack_dat_bytes(
     return bytes(header) + bytes(toc) + bytes(payloads)
 
 
+def list_dat_toc(path: Path) -> List[Tuple[str, int, int]]:
+    """Read only the TOC of a VFS .DAT file without loading payloads into RAM."""
+    with path.open("rb") as fp:
+        hdr = fp.read(VFS_HEADER_SIZE)
+        if not is_vfs_dat_bytes(hdr):
+            raise ValueError(f"{path}: not a VFS .DAT archive")
+        toc_end_quirk = struct.unpack_from("<I", hdr, 6)[0]
+        top_count = struct.unpack_from("<I", hdr, 12)[0]
+        n_recs = (toc_end_quirk - VFS_RECORD_SIZE) // VFS_RECORD_SIZE
+        fp.seek(VFS_HEADER_SIZE)
+        expected_toc_bytes = n_recs * VFS_RECORD_SIZE
+        toc_buf = fp.read(expected_toc_bytes)
+        if len(toc_buf) < expected_toc_bytes:
+            raise ValueError(f"{path}: truncated VFS .DAT TOC ({len(toc_buf)} < {expected_toc_bytes} B)")
+
+    raw_recs: List[Tuple[int, int, str, int]] = []
+    for i in range(n_recs):
+        base = i * VFS_RECORD_SIZE
+        is_dir_val, size_or_cnt, _ = struct.unpack_from("<HII", toc_buf, base)
+        name = _decode_fixed_cp950(toc_buf[base + 10 : base + 35])
+        off = struct.unpack_from("<I", toc_buf, base + 35)[0]
+        raw_recs.append((is_dir_val, size_or_cnt, name, off))
+
+    out: List[Tuple[str, int, int]] = []
+
+    def _walk(idx: int, count: int, prefix: str) -> int:
+        cur = idx
+        for _ in range(count):
+            if cur >= n_recs:
+                raise ValueError(f"{path}: VFS .DAT directory walk exceeded record count {n_recs}")
+            is_dir_val, size_or_cnt, name, off = raw_recs[cur]
+            rel = f"{prefix}/{name}" if prefix else name
+            if is_dir_val:
+                cur = _walk(cur + 1, size_or_cnt, rel)
+            else:
+                out.append((rel, off, size_or_cnt))
+                cur += 1
+        return cur
+
+    end_idx = _walk(0, top_count, "")
+    if end_idx != n_recs:
+        raise ValueError(f"{path}: VFS .DAT record tree consumed {end_idx} of {n_recs} records")
+    return out
+
+
 def discover_vfs_dat_files(game_dir: Path, max_size_bytes: Optional[int] = None) -> List[Path]:
     """Discover all VFS .DAT archives in work/ychjl/game/ (excluding localization overlays and Bink/Shopitem)."""
     found: List[Path] = []
