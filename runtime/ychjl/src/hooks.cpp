@@ -13,6 +13,7 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cstring>
@@ -57,7 +58,74 @@ void* g_activeBinkHandle = nullptr;
 std::string g_activeBinkMovie;
 std::atomic<bool> g_binkActive{false};
 std::atomic<int> g_binkFrameNum{0};
+std::atomic<bool> g_qaMovieRedirected{false};
+void* g_pendingQaSeekHandle = nullptr;
+int g_pendingQaSeekFrame = 0;
 std::vector<uint8_t> g_cropScratchBgra;
+
+// Virtual headless input state (never reads physical keyboard/mouse or steals focus)
+std::atomic<int> g_headlessCursorX{320};
+std::atomic<int> g_headlessCursorY{240};
+std::array<std::atomic<uint8_t>, 256> g_headlessKeyDown{};
+std::atomic<bool> g_qaWarpTriggered{false};
+std::atomic<bool> g_qaBattleTriggered{false};
+std::atomic<int> g_qaFieldSteadyFrames{0};
+
+bool try_trigger_qa_warp_seh(HMODULE mainExe, const std::string& warpSci) {
+    if (!mainExe || warpSci.empty() || warpSci.size() > 19u) return false;
+    __try {
+        auto* base = reinterpret_cast<uint8_t*>(mainExe);
+        const uint8_t uiFlag = *reinterpret_cast<const uint8_t*>(base + 0x0049F81Eu);
+        const void* menuPtr = *reinterpret_cast<void* const*>(base + 0x004B01F0u);
+        auto* gameState = *reinterpret_cast<uint8_t**>(base + 0x004E1C48u);
+        if (uiFlag != 0u || menuPtr != nullptr || !gameState) return false;
+        // Overwrite .data string at VA 0x00468484 ("MP0000\\MPMP0000.SCI", 20 B slot) and request action=2 (map warp).
+        char* warpSlot = reinterpret_cast<char*>(base + 0x00068484u);
+        std::memset(warpSlot, 0, 20u);
+        std::memcpy(warpSlot, warpSci.c_str(), warpSci.size());
+        *reinterpret_cast<int32_t*>(gameState + 0x118u) = 2;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool try_trigger_qa_battle_seh(HMODULE mainExe, int battleGroupId) {
+    if (!mainExe || battleGroupId <= 0) return false;
+    __try {
+        auto* base = reinterpret_cast<uint8_t*>(mainExe);
+        const uint8_t uiFlag = *reinterpret_cast<const uint8_t*>(base + 0x0049F81Eu);
+        const void* menuPtr = *reinterpret_cast<void* const*>(base + 0x004B01F0u);
+        const auto* gameState = *reinterpret_cast<const uint8_t* const*>(base + 0x004E1C48u);
+        const int32_t pendingAct = gameState ? *reinterpret_cast<const int32_t*>(gameState + 0x118u) : -1;
+        const int32_t blockFlag = *reinterpret_cast<const int32_t*>(base + 0x0049F808u);
+        if (uiFlag != 0u || menuPtr != nullptr || !gameState || pendingAct != 0 || blockFlag != 0) return false;
+        // Verified at RPG.exe 0x004036DE..0x0040388C: encounter step threshold/range + mapHasBattles + battleGroupId -> CFightSystem.
+        *reinterpret_cast<int32_t*>(base + 0x0006F610u) = 10; // non-zero divisor for `idiv ([0x46F610]*3)` @ 0x00403728
+        *reinterpret_cast<int32_t*>(base + 0x0006F614u) = 1;
+        *reinterpret_cast<int32_t*>(base + 0x0006F618u) = 100;
+        *reinterpret_cast<uint8_t*>(base + 0x0006846Cu) = 1u;
+        *reinterpret_cast<uint8_t*>(base + 0x0006F624u) = 0u;
+        *reinterpret_cast<int32_t*>(base + 0x0006F608u) = battleGroupId;
+        *reinterpret_cast<int32_t*>(base + 0x00068BF0u) = 1;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+uint32_t read_bink_total_frames_seh(void* hBink) {
+    if (!hBink) return 0u;
+    __try {
+        const auto* raw = static_cast<const uint8_t*>(hBink);
+        const uint32_t totalFrames = *reinterpret_cast<const uint32_t*>(raw + 0x08);
+        if (totalFrames > 0u && totalFrames <= 1000000u) {
+            return totalFrames;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return 0u;
+}
 
 int read_bink_frame_num_seh(void* hBink, int fallbackFrame) {
     if (!hBink) return fallbackFrame;
@@ -128,6 +196,8 @@ using FnClientToScreen = BOOL(WINAPI*)(HWND, LPPOINT);
 using FnGetCursorPos = BOOL(WINAPI*)(LPPOINT);
 using FnSetCursorPos = BOOL(WINAPI*)(int, int);
 using FnShowCursor = int(WINAPI*)(BOOL);
+using FnGetAsyncKeyState = SHORT(WINAPI*)(int);
+using FnGetKeyState = SHORT(WINAPI*)(int);
 using FnMessageBoxA = int(WINAPI*)(HWND, LPCSTR, LPCSTR, UINT);
 
 // BASS 1.x exact x86 __stdcall signatures verified in RPG.exe (0x00404EA2, 0x0040505B, 0x00404FEF, 0x00404FAF).
@@ -143,6 +213,9 @@ using FnBinkClose = void(WINAPI*)(void*);
 using FnBinkDoFrame = int32_t(WINAPI*)(void*);
 using FnBinkCopyToBuffer = int32_t(WINAPI*)(void*, void*, int32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 using FnBinkSetSoundOnOff = int32_t(WINAPI*)(void*, int32_t);
+using FnBinkGoto = void(WINAPI*)(void*, uint32_t, int32_t);
+using FnBinkGetKeyFrame = uint32_t(WINAPI*)(void*, uint32_t, int32_t);
+using FnBinkNextFrame = void(WINAPI*)(void*);
 
 FnGetDriveTypeA g_origGetDriveTypeA = nullptr;
 FnCreateFileA g_origCreateFileA = nullptr;
@@ -166,6 +239,8 @@ FnClientToScreen g_origClientToScreen = nullptr;
 FnGetCursorPos g_origGetCursorPos = nullptr;
 FnSetCursorPos g_origSetCursorPos = nullptr;
 FnShowCursor g_origShowCursor = nullptr;
+FnGetAsyncKeyState g_origGetAsyncKeyState = nullptr;
+FnGetKeyState g_origGetKeyState = nullptr;
 FnMessageBoxA g_origMessageBoxA = nullptr;
 
 FnBassInit g_origBassInit = nullptr;
@@ -408,7 +483,11 @@ LRESULT CALLBACK Hook_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             break;
 
         case WM_KEYDOWN:
-            if (g_presenterActive.load(std::memory_order_acquire)) {
+        case WM_SYSKEYDOWN:
+            if (g_cfg.headless && wParam < 256u) {
+                g_headlessKeyDown[static_cast<size_t>(wParam)].store(1u, std::memory_order_relaxed);
+            }
+            if (msg == WM_KEYDOWN && g_presenterActive.load(std::memory_order_acquire)) {
                 if (wParam == VK_F11) {
                     toggle_borderless_fullscreen(hwnd);
                     return 0;
@@ -418,6 +497,13 @@ LRESULT CALLBACK Hook_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                     RuntimeLogger::instance().logf("CRT mode switched to %s", crt_mode_name(m));
                     return 0;
                 }
+            }
+            break;
+
+        case WM_KEYUP:
+        case WM_SYSKEYUP:
+            if (g_cfg.headless && wParam < 256u) {
+                g_headlessKeyDown[static_cast<size_t>(wParam)].store(0u, std::memory_order_relaxed);
             }
             break;
 
@@ -435,6 +521,19 @@ LRESULT CALLBACK Hook_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 int logW = kOriginalWidth, logH = kOriginalHeight;
                 get_presenter().active_geometry(vp, logW, logH);
                 const Point2i pt = remap_mouse_to_engine(wx, wy, vp, logW, logH);
+                if (g_cfg.headless) {
+                    g_headlessCursorX.store(pt.x, std::memory_order_relaxed);
+                    g_headlessCursorY.store(pt.y, std::memory_order_relaxed);
+                    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
+                        g_headlessKeyDown[VK_LBUTTON].store(1u, std::memory_order_relaxed);
+                    } else if (msg == WM_LBUTTONUP) {
+                        g_headlessKeyDown[VK_LBUTTON].store(0u, std::memory_order_relaxed);
+                    } else if (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONDBLCLK) {
+                        g_headlessKeyDown[VK_RBUTTON].store(1u, std::memory_order_relaxed);
+                    } else if (msg == WM_RBUTTONUP) {
+                        g_headlessKeyDown[VK_RBUTTON].store(0u, std::memory_order_relaxed);
+                    }
+                }
                 lParam = MAKELPARAM(pt.x, pt.y);
             }
             break;
@@ -797,8 +896,8 @@ BOOL WINAPI Hook_GetCursorPos(LPPOINT lpPoint) {
     ensure_config_loaded();
     if (!lpPoint) return FALSE;
     if (g_cfg.headless) {
-        lpPoint->x = 320;
-        lpPoint->y = 240;
+        lpPoint->x = g_headlessCursorX.load(std::memory_order_relaxed);
+        lpPoint->y = g_headlessCursorY.load(std::memory_order_relaxed);
         return TRUE;
     }
     const BOOL ok = g_origGetCursorPos ? g_origGetCursorPos(lpPoint) : GetCursorPos(lpPoint);
@@ -842,6 +941,35 @@ int WINAPI Hook_ShowCursor(BOOL bShow) {
     ensure_config_loaded();
     if (g_cfg.headless) return bShow ? 0 : -1;
     return g_origShowCursor ? g_origShowCursor(bShow) : ShowCursor(bShow);
+}
+
+bool is_headless_vkey_down(int vKey) {
+    if (vKey < 0 || vKey >= 256) return false;
+    if (g_headlessKeyDown[static_cast<size_t>(vKey)].load(std::memory_order_relaxed) != 0u) return true;
+    if (vKey == VK_LCONTROL || vKey == VK_RCONTROL) {
+        return g_headlessKeyDown[VK_CONTROL].load(std::memory_order_relaxed) != 0u;
+    }
+    if (vKey == VK_CONTROL) {
+        return g_headlessKeyDown[VK_LCONTROL].load(std::memory_order_relaxed) != 0u ||
+               g_headlessKeyDown[VK_RCONTROL].load(std::memory_order_relaxed) != 0u;
+    }
+    return false;
+}
+
+SHORT WINAPI Hook_GetAsyncKeyState(int vKey) {
+    ensure_config_loaded();
+    if (g_cfg.headless) {
+        return is_headless_vkey_down(vKey) ? static_cast<SHORT>(0x8001) : static_cast<SHORT>(0);
+    }
+    return g_origGetAsyncKeyState ? g_origGetAsyncKeyState(vKey) : GetAsyncKeyState(vKey);
+}
+
+SHORT WINAPI Hook_GetKeyState(int vKey) {
+    ensure_config_loaded();
+    if (g_cfg.headless) {
+        return is_headless_vkey_down(vKey) ? static_cast<SHORT>(0x8000) : static_cast<SHORT>(0);
+    }
+    return g_origGetKeyState ? g_origGetKeyState(vKey) : GetKeyState(vKey);
 }
 
 int WINAPI Hook_MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uType) {
@@ -906,12 +1034,29 @@ int32_t WINAPI Hook_BinkSetSoundSystem(void* openFn, uint32_t param) {
 
 void* WINAPI Hook_BinkOpen(const char* name, uint32_t flags) {
     ensure_config_loaded();
-    if (g_cfg.headless && g_cfg.qaSkipIntro) {
+    std::string qaOverridePath;
+    bool didQaMovieOverride = false;
+    if (g_cfg.headless && !g_cfg.qaMovie.empty()) {
+        if (!g_qaMovieRedirected.exchange(true, std::memory_order_acq_rel)) {
+            if (is_safe_qa_movie_basename(g_cfg.qaMovie)) {
+                qaOverridePath = (!g_gameRootA.empty() ? (g_gameRootA + "\\MultiMedia\\Mov\\") : std::string("..\\MultiMedia\\Mov\\")) + g_cfg.qaMovie;
+                didQaMovieOverride = true;
+                RuntimeLogger::instance().logf(
+                    "_BinkOpen@8 '%s' redirected via --qa-movie -> '%s' (frame=%d)",
+                    name ? name : "", qaOverridePath.c_str(), g_cfg.qaMovieFrame);
+            } else {
+                RuntimeLogger::instance().logf(
+                    "_BinkOpen@8 ignored unsafe --qa-movie='%s'", g_cfg.qaMovie.c_str());
+            }
+        }
+    }
+    if (!didQaMovieOverride && g_cfg.headless && g_cfg.qaSkipIntro) {
         RuntimeLogger::instance().logf("_BinkOpen@8 '%s' skipped via --qa-skip-intro", name ? name : "");
         return nullptr;
     }
+    const char* reqName = didQaMovieOverride ? qaOverridePath.c_str() : name;
     std::string rewritten;
-    const char* effective = apply_nocd_and_l10n_path(name, false, rewritten) ? rewritten.c_str() : name;
+    const char* effective = apply_nocd_and_l10n_path(reqName, false, rewritten) ? rewritten.c_str() : reqName;
     void* hBink = g_origBinkOpen ? g_origBinkOpen(effective, flags) : nullptr;
     if (hBink) {
         clear_active_hd_quads();
@@ -922,6 +1067,13 @@ void* WINAPI Hook_BinkOpen(const char* name, uint32_t flags) {
             g_activeBinkMovie = effective ? std::string(effective) : std::string{};
             g_binkFrameNum.store(0, std::memory_order_relaxed);
             g_binkActive.store(true, std::memory_order_release);
+            if (didQaMovieOverride && g_cfg.qaMovieFrame > 1) {
+                g_pendingQaSeekHandle = hBink;
+                g_pendingQaSeekFrame = g_cfg.qaMovieFrame;
+            } else {
+                g_pendingQaSeekHandle = nullptr;
+                g_pendingQaSeekFrame = 0;
+            }
         }
         if (g_cfg.headless) {
             if (HMODULE binkMod = GetModuleHandleA("binkw32.dll")) {
@@ -938,6 +1090,10 @@ void* WINAPI Hook_BinkOpen(const char* name, uint32_t flags) {
 void WINAPI Hook_BinkClose(void* hBink) {
     if (hBink) {
         std::lock_guard<std::mutex> blk(g_binkMutex);
+        if (hBink == g_pendingQaSeekHandle) {
+            g_pendingQaSeekHandle = nullptr;
+            g_pendingQaSeekFrame = 0;
+        }
         if (hBink == g_activeBinkHandle) {
             g_activeBinkHandle = nullptr;
             g_activeBinkMovie.clear();
@@ -970,6 +1126,41 @@ int32_t WINAPI Hook_BinkCopyToBuffer(
     uint32_t destX,
     uint32_t destY,
     uint32_t flags) {
+    int seekTarget = 0;
+    if (hBink) {
+        std::lock_guard<std::mutex> blk(g_binkMutex);
+        if (hBink == g_pendingQaSeekHandle && g_pendingQaSeekFrame > 1) {
+            seekTarget = g_pendingQaSeekFrame;
+            g_pendingQaSeekHandle = nullptr;
+            g_pendingQaSeekFrame = 0;
+        }
+    }
+    if (seekTarget > 1 && g_origBinkDoFrame && g_origBinkCopyToBuffer) {
+        // Seed `dest` directly from the preceding Bink keyframe up to `clampedTarget` so delta macroblocks are 100% clean.
+        const uint32_t totalFrames = read_bink_total_frames_seh(hBink);
+        const uint32_t clampedTarget = clamp_bink_seek_frame(seekTarget, totalFrames);
+        if (clampedTarget > 1u) {
+            if (HMODULE binkMod = GetModuleHandleA("binkw32.dll")) {
+                auto pGoto = reinterpret_cast<FnBinkGoto>(GetProcAddress(binkMod, "_BinkGoto@12"));
+                auto pKeyFrame = reinterpret_cast<FnBinkGetKeyFrame>(GetProcAddress(binkMod, "_BinkGetKeyFrame@12"));
+                auto pNextFrame = reinterpret_cast<FnBinkNextFrame>(GetProcAddress(binkMod, "_BinkNextFrame@4"));
+                if (pGoto && pNextFrame) {
+                    uint32_t kf = pKeyFrame ? pKeyFrame(hBink, clampedTarget, 0) : 1u;
+                    if (kf < 1u || kf > clampedTarget) kf = 1u;
+                    pGoto(hBink, kf, 1); // BINKGOTOQUICK to keyframe
+                    for (uint32_t f = kf; f < clampedTarget; ++f) {
+                        g_origBinkDoFrame(hBink);
+                        g_origBinkCopyToBuffer(hBink, dest, destPitch, destHeight, destX, destY, flags);
+                        pNextFrame(hBink);
+                    }
+                    g_origBinkDoFrame(hBink);
+                    RuntimeLogger::instance().logf(
+                        "Bink keyframe-seeded seek: kf=%u -> target=%u (req=%d, total=%u, actual=%d)",
+                        kf, clampedTarget, seekTarget, totalFrames, read_bink_frame_num_seh(hBink, static_cast<int>(clampedTarget)));
+                }
+            }
+        }
+    }
     if (hBink) {
         std::lock_guard<std::mutex> blk(g_binkMutex);
         if (hBink == g_activeBinkHandle) {
@@ -1038,6 +1229,8 @@ void install_runtime_hooks(HMODULE selfDll) {
     patch_module_iat(g_mainExe, "USER32.dll", "GetCursorPos", reinterpret_cast<void*>(&Hook_GetCursorPos), reinterpret_cast<void**>(&g_origGetCursorPos));
     patch_module_iat(g_mainExe, "USER32.dll", "SetCursorPos", reinterpret_cast<void*>(&Hook_SetCursorPos), reinterpret_cast<void**>(&g_origSetCursorPos));
     patch_module_iat(g_mainExe, "USER32.dll", "ShowCursor", reinterpret_cast<void*>(&Hook_ShowCursor), reinterpret_cast<void**>(&g_origShowCursor));
+    patch_module_iat(g_mainExe, "USER32.dll", "GetAsyncKeyState", reinterpret_cast<void*>(&Hook_GetAsyncKeyState), reinterpret_cast<void**>(&g_origGetAsyncKeyState));
+    patch_module_iat(g_mainExe, "USER32.dll", "GetKeyState", reinterpret_cast<void*>(&Hook_GetKeyState), reinterpret_cast<void**>(&g_origGetKeyState));
     patch_module_iat(g_mainExe, "USER32.dll", "MessageBoxA", reinterpret_cast<void*>(&Hook_MessageBoxA), reinterpret_cast<void**>(&g_origMessageBoxA));
 
     patch_module_iat(g_mainExe, "BASS.dll", "BASS_Init", reinterpret_cast<void*>(&Hook_BassInit), reinterpret_cast<void**>(&g_origBassInit));
@@ -1068,6 +1261,29 @@ DirectDrawCallbacks get_ddraw_callbacks() {
         const bool binkActive = g_binkActive.load(std::memory_order_acquire);
         const SceneGeometry geom = detect_active_scene_geometry(
             g_mainExe, g_widescreenApplied.load(std::memory_order_acquire), width, height, binkActive);
+
+        // Headless-only deterministic QA warp / battle triggers (never active in normal gameplay)
+        if (g_cfg.headless && !binkActive && (!g_cfg.qaWarpMap.empty() || g_cfg.qaTriggerBattle > 0)) {
+            if (geom.mapWidth > 0 && geom.mode != ActiveSceneMode::Fixed43_640) {
+                const int steady = g_qaFieldSteadyFrames.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (steady >= 25) {
+                    if (!g_cfg.qaWarpMap.empty() && !g_qaWarpTriggered.load(std::memory_order_acquire)) {
+                        if (try_trigger_qa_warp_seh(g_mainExe, g_cfg.qaWarpMap)) {
+                            g_qaWarpTriggered.store(true, std::memory_order_release);
+                            g_qaFieldSteadyFrames.store(0, std::memory_order_relaxed);
+                            RuntimeLogger::instance().logf("QA warp triggered -> '%s'", g_cfg.qaWarpMap.c_str());
+                        }
+                    } else if (g_cfg.qaTriggerBattle > 0 && !g_qaBattleTriggered.load(std::memory_order_acquire)) {
+                        if (try_trigger_qa_battle_seh(g_mainExe, g_cfg.qaTriggerBattle)) {
+                            g_qaBattleTriggered.store(true, std::memory_order_release);
+                            RuntimeLogger::instance().logf("QA battle triggered -> group=%d", g_cfg.qaTriggerBattle);
+                        }
+                    }
+                }
+            } else {
+                g_qaFieldSteadyFrames.store(0, std::memory_order_relaxed);
+            }
+        }
 
         static int s_lastLoggedCropW = -1;
         static int s_lastLoggedMode = -1;
@@ -1146,6 +1362,24 @@ void notify_process_detach() {
             p->request_stop();
         }
     }
+}
+
+bool is_safe_qa_movie_basename(const std::string& name) {
+    if (name.empty() || name.size() > 64u) return false;
+    if (name.find("..") != std::string::npos) return false;
+    for (unsigned char c : name) {
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+uint32_t clamp_bink_seek_frame(int requestedFrame, uint32_t totalFrames) {
+    if (requestedFrame <= 1) return 1u;
+    const uint32_t req = static_cast<uint32_t>(std::min(requestedFrame, 100000));
+    if (totalFrames == 0u) return req;
+    return std::min(req, totalFrames);
 }
 
 bool is_ychjl_host_process() {

@@ -42,6 +42,10 @@ struct RuntimeConfig {
     int qaDumpMaxFrames = 60;
     int qaExitAfterDumps = 0;
     bool qaSkipIntro = false;
+    std::string qaMovie;
+    int qaMovieFrame = 0;
+    std::string qaWarpMap;
+    int qaTriggerBattle = 0;
 
     std::string logFile = "ychjl_runtime.log";
 };

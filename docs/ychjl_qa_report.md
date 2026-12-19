@@ -1,0 +1,44 @@
+# Relatório QA Fase 5 e Certificação Win11 — `ychjl` (`天地劫序傳：幽城幻劍錄`, 2001)
+Conferência visual multi-tela `--headless --qa-dump` (`1920×1080`), gate determinístico `agy-vision` (`av_check_dump` + `av_check_l10n` PaddleOCR v4 `onnx_full`) e fechamento local Win11 x86.
+Estado atual: **Fase 5 concluída** — `ychjl` (2001) certificado localmente em `work/ychjl/game/` (`0` erros / `0` warnings `/W4`, `ychjl_runtime_tests` `ALL PASSED`, `17/17` testes Python OK, `15/15` capturas `1920×1080` com `.rqabuf` nas `6` famílias visuais, `7/7` dumps `av_check_dump` verdes e **`0` vazamentos CJK reais em runtime**).
+Próximo passo: seguir cronograma da trilogia (`hsj` — *Tiandi Jie Gaiden: Huan Shen Jie*, 2002) conforme `docs/PLANO.md`.
+
+## 1. Gates Determinísticos (medido em 2026-12-18)
+| Gate / Suíte | Comando / Ferramenta | Resultado | Observações |
+| :--- | :--- | :--- | :--- |
+| Build Win32 x86 Release | `cmake --build runtime/ychjl/build --config Release` | **PASS (`0` erros, `0` warnings `/W4`)** | Instalado em `work/ychjl/game/exe/ddraw.dll` (`339.456 B`) |
+| Testes C++ Runtime | `runtime/ychjl/build/Release/ychjl_runtime_tests.exe` | **PASS (`ALL PASSED`, `0` falhas)** | Fase 2A + `25` sítios WS + `11` prologues HD2D no `RPG.exe` real (`CRC32 0x96F835A0`) + paridade fingerprint `.SF2` + clamp `--qa-movie-frame` + `--qa-warp-map`/`--qa-trigger-battle` + tiling `mp1406` (`<= 2048 px << 16384 px`) |
+| Testes Python Toolchain | `python -m unittest discover -s tools/ychjl -p "test_*.py" -v` | **17/17 PASS (`0` falhas)** | `test_sf2_codec` (incl. `load_fmv_subtitles_catalog` `7` filmes / `80` cues), `test_hd_pack` (`86` SF2 ZH+EN, `324+31=355` `.JPG` dedup SHA-256, `7.838` Bucket-C excluídos), `test_ychjl_qa_harness` |
+| Pack HD 4× Bucket B (ZH+EN) | `tools/ychjl/build_hd_pack.py` (`hd/bucket_b_manifest.json`) | **PASS (`0` vazamentos Bucket C)** | `70` Bucket-B `.SF2` + `8` híbridos A+B ZH + `8` híbridos A+B EN (`hd/sf2_en/`, incl. `MEN9300`, `MEN0001`, `MEN4010..4014`, solto `men4010`) = `86` `.SF2`; `355` `.JPG` (`324` únicos + `31` deduplicados SHA-256, `19` starter gerados incl. `mp0101..mp0107`, `mp0201a`, `mp0202`, `mp1406`) |
+| `agy-vision` `av_check_dump` (`--profile visual`) | `7` manifests representativos em `work/ychjl/_diag/qa_phase5_full/` | **7/7 PASS (`0` falhas)** | `01_fmv_1dat`, `04_fmv_7dat_mask`, `06_title_and_load`, `08_field_ws_mp0101`, `09_dialogue_only`, `09_dialogue_and_camp`, `15_combat_itf_en_1x`; `delta_black=0.000`, `delta_white=0.000` em todos |
+| `agy-vision` `av_check_l10n` (`onnx_full` PaddleOCR v4) | Todas as `15` capturas `1920×1080` (`source_lang=zh`, `target_lang=en`) | **PASS (`0` vazamentos CJK reais em runtime)** | `09`/`10` (diálogos VWF + retratos `4×`) passaram `7/7` regras sem ressalvas; `04`..`08` e `15` com `0` chars CJK via OCR; `11`..`14` com `LV \ 1` limpo (`0` CJK reais); `01`..`03` têm caligrafia queimada no vídeo Bink com legenda EN abaixo (ver Seção 4) |
+
+## 2. Cobertura das 6 Famílias Visuais (`1920×1080` Headless)
+Manifesto completo: `work/ychjl/_diag/qa_phase5_full/captures_manifest.json` (`15` capturas `.png` + `_final.rqabuf` + `_native_1x.rqabuf` geradas por `tools/ychjl/qa_harness.py` sob `--headless --lang=en --hd-2d=1 --crt=off`, zero janela visível e zero áudio) e auditoria estruturada em `work/ychjl/_diag/qa_phase5_full/qa_audit_summary.json` (conferidas via 4 pranchas `2×2` em `_sheets/`).
+
+| Família | Capturas (`1920×1080`) | Geometria | Veredito Visual (Inspeção Independente) |
+| :--- | :--- | :--- | :--- |
+| 1. FMVs + Legendas EN (`80` cues / `7` filmes) | `01_fmv_1dat`, `02_fmv_2dat`, `03_fmv_3dat`, `04_fmv_7dat_mask`, `05_fmv_8dat_mask` | `4:3` pillarbox (`1440×1080`, bordas `L=0, R=0`) | **PASS** — `1.Dat`/`2.Dat`/`3.Dat` com legendas EN nítidas; `7.Dat` e `8.Dat` com tarja opaca `mask_bottom_bar=true` ocultando `100%` das legendas ZH queimadas e exibindo EN legível sem macroblocos (seek keyframe-seeded com clamp em `BINK.Frames`) |
+| 2. Tela de Título `4×` EN | `06_title_4x_en` | `4:3` pillarbox | **PASS** — `MEN9300 4×` EN (`hd/sf2_en/`, *GHOSTLY UNDERWORLD CASTLE / TIANDI JIE PREQUEL*) + botões `MEN9301..9303` (*New Game / Load Game / Quit*) sem CJK nem artefatos |
+| 3. Exploração Widescreen `16:9` + `4×` / `1×` | `08_field_ws_mp0101_4x` | **`16:9` real (`856×480 -> 1920×1080`, `L=89.12, R=68.79`)** | **PASS** — mapa `mp0101` preenchido de ponta a ponta sem esticar, backdrop pintado em tiles `4×` (`<= 2048 px`) e sprites/NPCs Bucket C estritamente `1×` sharp-pixel |
+| 4. Diálogo VWF + Retratos `4×` (`Sys.dat`) | `09_dialogue_portrait_4x_1`, `10_dialogue_portrait_4x_2` | `4:3` pillarbox | **PASS (`7/7` `av_check_l10n`)** — retratos pintados `4×` (Madam Xiahou e Xiahou Yi) nítidos + texto EN `Font24` VWF proporcional em 2–3 linhas sem corte nem CJK |
+| 5. Menus / Load / Camp (`MenusDir.DAT`) | `07_title_load_men9304`, `11_camp_status_en`, `12_camp_items_4x_en`, `13_camp_five_souls_men6001`, `14_camp_system_save_men8001` | `4:3` pillarbox | **PASS** — `MEN9304` (*Lan Zhou* / *Empty Slot*), barras de abas `MEN0003`/`MEN0009`, numerais árabes `0..9`, `MEN0001 4×` EN (`LV \ 1` corrigindo `位階`), *Status/Items/Five Souls/System* legíveis sem CJK real |
+| 6. Combate Ao Vivo (`CFightSystem`, `ItfDir.DAT`) | `15_combat_itf_en_1x` | `4:3` pillarbox | **PASS** — batalha disparada via `--qa-trigger-battle=1`, sprites e arena `FlrDir.DAT` estritamente `1×` sharp-pixel, HUD EN (`LV 1`, `38 / 200`, `50 / 50`) e menu de comandos (*Attack/Items/Skills/Status/Defend/Flee*) limpo |
+
+## 3. Correções Aplicadas na Fase 5 e Pós-`/analise`
+- `runtime/ychjl/src/hooks.{h,cpp}`: clamp determinístico de `--qa-movie-frame` em `BINK.Frames` (`read_bink_total_frames_seh` + `clamp_bink_seek_frame`) evitando loop/seek fora de faixa no Bink; resolução de `--qa-movie` via `g_gameRootA` (independente de CWD); guarda `wParam < 256u` e espelhamento `VK_CONTROL` <-> `VK_LCONTROL`/`VK_RCONTROL` nos hooks headless `GetAsyncKeyState`/`GetKeyState`; triggers estritamente headless `--qa-warp-map` e `--qa-trigger-battle` sob `ActiveSceneMode`.
+- `runtime/ychjl/tests/ychjl_runtime_tests.cpp`: testes unitários de `is_safe_qa_movie_basename`, `clamp_bink_seek_frame`, limites de `--qa-movie-frame`, `--qa-warp-map`/`--qa-trigger-battle` e manifesto duplo ZH+EN (`86` `.SF2`).
+- `tools/ychjl/classify_assets.py` + `tools/ychjl/localize_bucket_a_sf2.py` + `tools/ychjl/build_hd_pack.py`: expansão da cobertura Bucket A para `72` ativos (incluindo `MEN9302`/`MEN9303`, `MEN0001` `LV` híbrido `4×` EN, abas `MEN0003`/`MEN0009` e numerais árabes `MEN0028..1029`), geração dupla ZH+EN em `hd/sf2_en/` (`8` híbridos) e deduplicação SHA-256 de `.JPG` (`324` únicos + `31` deduplicados = `355`), com escrita atômica protegida por cleanup em exceção.
+- `traducao/ychjl/fmv_subtitles_en.json` + `tools/ychjl/test_sf2_codec.py`: sincronização do catálogo fonte canônico (`7` filmes, `80` cues) em `master` e validação automática via `load_fmv_subtitles_catalog()`.
+- `tools/ychjl/qa_harness.py` + `tools/ychjl/test_ychjl_qa_harness.py`: harness headless determinístico multi-tela com backup/restauração atômica de `multimedia/save/*.TSF`, término estrito por PID filho, captura das `6` famílias em `1920×1080` com `.rqabuf` e suíte unitária dedicada.
+
+## 4. Notas e Limitações Conhecidas (Não Bloqueantes)
+- Vídeos Bink `1.Dat`, `2.Dat` e `3.Dat` exibem logotipo/caligrafia/cartões queimados no fluxo de vídeo original (sem re-encode destrutivo de Bink); o overlay de legendas EN em alta resolução traduz integralmente cada cena abaixo, e `7.Dat`/`8.Dat` cobrem `100%` do CJK queimado via tarja opaca `mask_bottom_bar=true`.
+- Heurísticas geométricas de `av_check_l10n` (blocos quadrados densos/tofu em molduras esculpidas, vegetação `4×` e arestas de fontes `1×`) e leituras isoladas de 1 caractere kana (`'プ'`/`'も'` sobre `LV \ 1` e `50 \ 50`) foram verificadas visualmente nas pranchas e recortes: **`0` caracteres CJK reais remanescentes na UI/diálogos/combate**.
+- Backdrops `.JPG` do pacote HD estão no modo `starter` (`19` mapas iniciais + `mp1406` gerados em `4×` `<= 2048 px`, `355/355` registrados no manifesto); `--jpg-mode all` pode gerar os demais `305` mapas únicos sob demanda sem alterar código.
+
+## 5. Checklist de Fechamento Local Win11 (`work/ychjl/game/`)
+- Execução nativa Windows 11 No-CD sem ISO montada nem troca de System Locale (`exe/ddraw.dll` + `exe/ychjl_runtime.ini`).
+- Overlay `en/` 100% não-destrutivo (`72/72` Bucket-A `.SF2`, `20/20` strings `.EXE` RAM, `80` legendas EN em `7` FMVs, `Font24` VWF proporcional, `.MSG`/`.ENC`/`.LIS`).
+- Overlay `4×` HD estrito em `hd/` + `hd/sf2_en/` (`70` Bucket B `.SF2` + `8` híbridos ZH+EN + `355` `.JPG` catalogados com tiling `<= 2048 px << 16384 px`, `0` dos `7.838` itens Bucket C tocados).
+- Widescreen real `856×480 -> 1920×1080` em mapas largos + `4:3` pillarbox limpo em FMV/Title/Menus/Combate + `60 Hz` D3D11 + shaders CRT (`F9` / `F11`).

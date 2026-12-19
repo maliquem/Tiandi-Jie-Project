@@ -2,7 +2,7 @@
 
 Finalidade: especificação binária do formato `.SF2` (`SF2\x05`), manifesto determinístico Bucket A/B/C dos `348` containers VFS `.DAT`, mapa de disassembly de widescreen `16:9` (`856×480` + pillarbox `4:3` automático) em `RPG.exe` e auditoria dos `10` vídeos Bink (`1.Dat..10.Dat`).
 Estado atual: Fases 2B e 4A implementadas e validadas (`1.366/1.366` `.SF2` SHA-256 byte-idênticos, `8.335` assets visuais classificados com `0` violações de Bucket C, `25` patch sites widescreen verificados em `RPG.exe`, `ddraw.dll` Win32 Release `/W4` `0` warnings, `ychjl_runtime_tests` + `test_sf2_codec` 100% verdes, smokes FMV e Title verdes no `agy-vision`).
-Próximo passo: Fase 3/4B — tradução completa do corpus e redesenho EN dos `57` gráficos Bucket A via `sf2_codec.py`, upscale HD `4×` exclusivo dos `426` ativos Bucket B (arte 2D ilustrada) e expansão dos cues de diálogo de `7.Dat`/`8.Dat`/`9.Dat`.
+Próximo passo: Fase 5 concluída em `docs/ychjl_qa_report.md` (`72` gráficos Bucket A localizados, `86` `.SF2` + `355` `.JPG` Bucket B catalogados com deduplicação SHA-256, `80` cues de legenda em `7` FMVs).
 Referências: `docs/ychjl.md`, `docs/ychjl_runtime.md`, `tools/ychjl/sf2_codec.py`, `tools/ychjl/classify_assets.py`, `tools/ychjl/fmv_subtitles.py`, `runtime/ychjl/src/widescreen_patch.{h,cpp}`, `runtime/ychjl/src/fmv_subtitles.{h,cpp}`.
 
 ---
@@ -47,11 +47,11 @@ Varredura completa sobre `work/ychjl/game/`: **`348` VFS `.DAT`s + arquivos solt
 
 | Bucket | Política | Total | Subcategorias medidas |
 | :--- | :--- | ---: | :--- |
-| **Bucket A** (`UI_TEXT_ZH`) | Redesenho / localização `ZH -> EN` via `sf2_codec.py` | **57** | `MenusDir.DAT` + solto `men4010.SF2` (`36`), `ItfDir.DAT` (`20`), `Sys.dat` `F-YESNO.SF2` (`1`). Obs.: `7` itens ilustrados (`MEN4010..MEN4014`, `MEN9300`, solto `men4010`) têm flag dupla (`localize_zh_en=True`, `upscale_4x=True`). |
-| **Bucket B** (`ART_2D_4X_ELIGIBLE`) | **Único grupo elegível a upscale HD `4×`** (arte 2D ilustrada) | **426** | `Map/*.DAT` backdrops `.JPG` (`355`: `259 >= 856 px`, até `4480 px`), `Sys.dat` retratos de diálogo `*-2.SF2`/`1-21`/`50-1` (`57`), `ItfDir.DAT` retratos/painéis (`8`), `MenusDir.DAT` arte 2D/retratos (`6`). |
-| **Bucket C** (`PIXEL_ART_1X_UNTOUCHABLE`) | **`1×` nativo INTOCÁVEL (`0%` upscale)** | **7.852** | `Map/*.DAT` sprites/props `.SF2` (`4.832`), combate sprites/FX em `Att/Def/Eff/End/Hit/Lup/Mag/Mis/Mov/Red/Sho/Stn/Use/WekDir.DAT` (`2.326`), **`BakDir.DAT` animações de recuo em combate (`190` — NÃO são fundos!)**, `FlrDir.DAT` arenas (`174`), stubs vazios/`SAF\x05` (`98`), `ItfDir` chrome/barras (`72`), `Fight/*` soltos (`68`), `MenusDir` chrome/ícones (`63`), `Sys.dat` sprites `1..8.SF2`/cursores (`21`), fallback seguro (`8`). |
+| **Bucket A** (`UI_TEXT_ZH`) | Redesenho / localização `ZH -> EN` via `sf2_codec.py` | **72** | `MenusDir.DAT` (`50`, incl. `MEN0001`, `MEN0003`/`MEN0009`, numerais `MEN0028..1029`, `MEN9301..9303`) + solto `men4010.SF2` (`1`) = `51`, `ItfDir.DAT` (`20`), `Sys.dat` `F-YESNO.SF2` (`1`). Obs.: `8` itens ilustrados (`MEN0001`, `MEN4010..MEN4014`, `MEN9300`, solto `men4010`) têm flag dupla (`localize_zh_en=True`, `upscale_4x=True`). |
+| **Bucket B** (`ART_2D_4X_ELIGIBLE`) | **Único grupo elegível a upscale HD `4×`** (arte 2D ilustrada) | **425** | `Map/*.DAT` backdrops `.JPG` (`355`: `324` únicos SHA-256 + `31` deduplicados; `259 >= 856 px`, até `4480 px`), `Sys.dat` retratos de diálogo `*-2.SF2`/`1-21`/`50-1` (`57`), `ItfDir.DAT` retratos/painéis (`8`), `MenusDir.DAT` arte 2D/retratos (`5`). |
+| **Bucket C** (`PIXEL_ART_1X_UNTOUCHABLE`) | **`1×` nativo INTOCÁVEL (`0%` upscale)** | **7.838** | `Map/*.DAT` sprites/props `.SF2` (`4.832`), combate sprites/FX em `Att/Def/Eff/End/Hit/Lup/Mag/Mis/Mov/Red/Sho/Stn/Use/WekDir.DAT` (`2.326`), **`BakDir.DAT` animações de recuo em combate (`190` — NÃO são fundos!)**, `FlrDir.DAT` arenas (`174`), stubs vazios/`SAF\x05` (`98`), `ItfDir` chrome/barras (`72`), `Fight/*` soltos (`68`), `MenusDir` chrome/ícones (`49`), `Sys.dat` sprites `1..8.SF2`/cursores (`21`), fallback seguro (`8`). |
 
-- Auditoria visual + OCR determinístico (`agy-vision` PaddleOCR v4 `onnx_full`): confirmados todos os `57` gráficos Bucket A (ex.: `MEN0005` `確定使用`, `F-YESNO` `是/否`).
+- Auditoria visual + OCR determinístico (`agy-vision` PaddleOCR v4 `onnx_full`): confirmados todos os `72` gráficos Bucket A (ex.: `MEN0001` `LV`, `MEN0003`/`MEN0009` abas de Camp, `MEN0005` `確定使用`, `MEN9301..9303` botões de título, `F-YESNO` `是/否`).
 - Invariante de código (`assert_bucket_c_exclusions` + `test_sf2_codec.py`): bloqueia qualquer `upscale_4x=True` em `FORBIDDEN_BUCKET_C_DATS` (`16` `.DAT`s de combate incl. `BakDir.DAT` e `FlrDir.DAT`), qualquer `.SF2` sob `Map/` e qualquer stub `SAF\x05`.
 
 ---

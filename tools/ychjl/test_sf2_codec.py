@@ -175,12 +175,17 @@ class TestBucketClassificationInvariants(unittest.TestCase):
 class TestFmvSubtitlesCatalog(unittest.TestCase):
     def test_fmv_audit_and_export(self) -> None:
         self.assertEqual(len(fmv_subtitles.YCHJL_FMV_AUDIT), 10)
-        issues = fmv_subtitles.validate_fmv_subtitles_catalog()
+        issues = fmv_subtitles.validate_fmv_subtitles_catalog(require_all_zh_movies=True)
         self.assertEqual(issues, [])
+        src_cat = fmv_subtitles.load_fmv_subtitles_catalog()
+        self.assertEqual(len(src_cat), 7)
+        self.assertEqual(sum(len(v) for v in src_cat.values()), 80)
+        self.assertEqual(fmv_subtitles.validate_fmv_subtitles_catalog(src_cat, require_all_zh_movies=True), [])
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "ychjl_fmv_subtitles.json"
-            res = fmv_subtitles.export_fmv_subtitles_json(out)
-            self.assertGreaterEqual(res["movie_count"], 5)
+            res = fmv_subtitles.export_fmv_subtitles_json(out, require_all_zh_movies=True)
+            self.assertEqual(res["movie_count"], 7)
+            self.assertEqual(res["total_cues"], 80)
             self.assertTrue(out.is_file())
 
             # Cue omitting optional "zh" key must export cleanly without KeyError

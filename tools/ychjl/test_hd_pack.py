@@ -142,12 +142,16 @@ class TestYchjlHdPack(unittest.TestCase):
         man = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(man["version"], 1)
         self.assertEqual(man["scale"], 4)
-        self.assertEqual(man["bucket_b_sf2_count"], 71)
-        self.assertEqual(man["hybrid_ab_sf2_count"], 7)
+        self.assertEqual(man["bucket_b_sf2_count"], 70)
+        self.assertEqual(man["hybrid_ab_sf2_count"], 8)
         self.assertEqual(man["bucket_b_jpg_count"], 355)
-        self.assertEqual(man["bucket_c_excluded_count"], 7852)
-        self.assertEqual(len(man["sf2_entries"]), 78)
+        self.assertEqual(man["bucket_c_excluded_count"], 7838)
+        en_hybrid_expected = 8 if (game_dir / "en" / "multimedia" / "MenusDir.DAT").is_file() else 0
+        self.assertEqual(man.get("hybrid_ab_en_sf2_count", 0), en_hybrid_expected)
+        self.assertEqual(len(man["sf2_entries"]), 78 + en_hybrid_expected)
         self.assertEqual(len(man["jpg_entries"]), 355)
+        self.assertEqual(man["jpg_unique_sha256_count"] + man["jpg_deduplicated_count"], 355)
+        self.assertGreater(man["jpg_deduplicated_count"], 0)
 
         # Verify ZERO Bucket-C leakage in manifest
         for e in man["sf2_entries"] + man["jpg_entries"]:
@@ -159,7 +163,34 @@ class TestYchjlHdPack(unittest.TestCase):
                 self.assertNotIn("/map/", f"/{e['container'].lower()}")
                 self.assertNotIn("/map/", f"/{e['entry_path'].lower()}")
 
-        # Verify all 78 SF2 assets have their f000.png generated at 4x <= 4096 px
+        # Verify dual ZH + EN fingerprints and 4x frames for hybrid MEN9300 (Title), MEN0001 (Camp), and MEN4010..4014
+        if en_hybrid_expected == 8:
+            en_entries = [e for e in man["sf2_entries"] if e["lang"] == "en"]
+            self.assertEqual(len(en_entries), 8)
+            for stem_chk in ("MEN9300", "MEN0001"):
+                pair = [e for e in man["sf2_entries"] if Path(e["entry_path"]).stem.upper() == stem_chk]
+                self.assertEqual({e["lang"] for e in pair}, {"zh", "en"})
+                self.assertNotEqual(pair[0]["tile_crc32"], pair[1]["tile_crc32"])
+            for e in en_entries:
+                self.assertTrue(e["hd_dir"].startswith("hd/sf2_en/"))
+                self.assertTrue((game_dir / e["hd_dir"] / "f000.png").is_file())
+
+        # Verify SHA-256 JPG deduplication: identical SHA-256 share one hd_dir; distinct SHA-256 never share hd_dir
+        sha_to_dir: dict[str, str] = {}
+        dir_to_sha: dict[str, str] = {}
+        for j in man["jpg_entries"]:
+            sha = j["jpg_sha256"]
+            hd_dir = j["hd_dir"]
+            if sha in sha_to_dir:
+                self.assertEqual(sha_to_dir[sha], hd_dir)
+            else:
+                sha_to_dir[sha] = hd_dir
+            if hd_dir in dir_to_sha:
+                self.assertEqual(dir_to_sha[hd_dir], sha)
+            else:
+                dir_to_sha[hd_dir] = sha
+
+        # Verify all SF2 assets (ZH + EN hybrids) have their f000.png generated at 4x <= 4096 px
         for e in man["sf2_entries"]:
             f0 = game_dir / e["hd_dir"] / "f000.png"
             self.assertTrue(f0.exists(), f"Missing generated SF2 4x frame: {f0}")

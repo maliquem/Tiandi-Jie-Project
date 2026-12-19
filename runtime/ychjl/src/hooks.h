@@ -2,9 +2,17 @@
 
 #include "ddraw_com.h"
 
+#include <cstdint>
+#include <string>
 #include <windows.h>
 
 namespace ychjl {
+
+// Validates --qa-movie basename (alphanumeric + ._- only, no path separators or traversal).
+bool is_safe_qa_movie_basename(const std::string& name);
+
+// Clamps a 1-based --qa-movie-frame target safely to [1, totalFrames] (or [1, 100000] if totalFrames == 0).
+uint32_t clamp_bink_seek_frame(int requestedFrame, uint32_t totalFrames);
 
 // Installs Win11 shims (No-CD, Virtual Registry, Big5 UTF-16, en/ Overlay, VWF, EXE strings, Headless mute).
 // Safe to call from DllMain(DLL_PROCESS_ATTACH): performs no LoadLibrary or thread creation.

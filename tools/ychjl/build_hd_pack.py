@@ -2,11 +2,11 @@
 
 Strict Art Policy (0% exceptions):
   - Upscales 4x EXCLUSIVELY Bucket-B illustrated 2D art:
-      * 71 Bucket-B .SF2 assets (57 Sys.dat portraits, 8 ItfDir.DAT, 6 MenusDir.DAT)
-      *  7 Hybrid A+B illustrated plates (MEN4010..MEN4014, MEN9300, loose men4010.SF2)
-      * 355 Bucket-B Map/*.DAT *.JPG pre-rendered/painted 2D backdrops (tiled at 512x512 1x -> <=2048x2048 4x
+      * 70 Bucket-B .SF2 assets (57 Sys.dat portraits, 8 ItfDir.DAT, 5 MenusDir.DAT)
+      *  8 Hybrid A+B illustrated plates (MEN0001, MEN4010..MEN4014, MEN9300, loose men4010.SF2; dual ZH + EN in hd/sf2_en/)
+      * 355 Bucket-B Map/*.DAT *.JPG pre-rendered/painted 2D backdrops (SHA-256 deduplicated: 324 unique + 31 dedup; tiled at 512x512 1x -> <=2048x2048 4x
         so maps up to 4480x1968 [17920x7872 @ 4x] NEVER exceed D3D11's 16384 px texture limit)
-  - STRICTLY FORBIDS all 7,852 Bucket-C pixel-art/sprite/tile/combat/BakDir.DAT/FlrDir.DAT/Map-*.SF2 assets
+  - STRICTLY FORBIDS all 7,838 Bucket-C pixel-art/sprite/tile/combat/BakDir.DAT/FlrDir.DAT/Map-*.SF2 assets
     via `classify_assets.assert_bucket_c_exclusions` before writing a single byte.
 """
 
@@ -34,10 +34,14 @@ DEFAULT_TILE_SIZE_1X = 512  # 512x512 @ 1x => 2048x2048 @ 4x (<< 16384 D3D11 lim
 MAX_TILE_DIM_4X = 4096
 D3D11_MAX_TEXTURE_DIM = 16384
 
-# Starter set of painted map backdrops: opening maps + widest map in the game (mp1406: 4480x1968 -> 17920x7872 @ 4x)
+# Starter set of painted map backdrops: opening maps (incl. NewGame start mp0102b + wide maps >=856px)
+# plus widest map in the game (mp1406: 4480x1968 -> 17920x7872 @ 4x).
 STARTER_JPG_STEMS = frozenset({
-    "mp0000", "mp0101", "mp0102", "mp0102a", "mp0103", "mp0104",
-    "mp0105", "mp0106", "mp0107", "mp1406",
+    "mp0000", "mp0101",
+    "mp0102", "mp0102a", "mp0102b", "mp0102c", "mp0102d", "mp0102e",
+    "mp0103", "mp0104", "mp0104a", "mp0105", "mp0105a", "mp0106",
+    "mp0107", "mp0107a", "mp0107b", "mp0107c", "mp0107d", "mp0107e",
+    "mp0201a", "mp0202", "mp0211d", "mp1406",
 })
 
 
@@ -336,10 +340,11 @@ def compute_jpg_thumb_rgb_hex(jpg_bytes: bytes) -> str:
     return out.hex()
 
 
-def _sf2_hd_rel_dir(container: str, entry_path: str) -> str:
+def _sf2_hd_rel_dir(container: str, entry_path: str, lang: str = "zh") -> str:
     c_slug = "loose" if container == "<loose>" else _safe_slug(Path(container).stem)
     e_slug = _safe_slug(Path(entry_path).stem)
-    return f"hd/sf2/{c_slug}/{e_slug}"
+    prefix = "hd/sf2_en" if lang == "en" else "hd/sf2"
+    return f"{prefix}/{c_slug}/{e_slug}"
 
 
 def _jpg_hd_rel_dir(container: str, entry_path: str) -> str:
@@ -357,6 +362,68 @@ def _load_asset_payload(game_dir: Path, container: str, entry_path: str, dat_cac
         bucket = {e.rel_path: e.payload for e in arc.iter_files()}
         dat_cache[container] = bucket
     return bucket[entry_path]
+
+
+def _load_en_asset_payload(
+    game_dir: Path,
+    container: str,
+    entry_path: str,
+    en_dat_cache: Dict[str, Optional[Dict[str, bytes]]],
+) -> Optional[bytes]:
+    """Load localized EN counterpart from `<game_dir>/en/` if present (used for 7 Hybrid A+B SF2 assets)."""
+    en_root = game_dir / "en"
+    if not en_root.is_dir():
+        return None
+    if container == "<loose>":
+        p = en_root / entry_path
+        return p.read_bytes() if p.is_file() else None
+    bucket = en_dat_cache.get(container)
+    if container not in en_dat_cache:
+        en_dat_path = en_root / container
+        if en_dat_path.is_file():
+            arc = dat_codec.parse_dat_bytes(en_dat_path.read_bytes())
+            bucket = {e.rel_path.lower(): e.payload for e in arc.iter_files()}
+        else:
+            bucket = None
+        en_dat_cache[container] = bucket
+    if bucket is None:
+        return None
+    return bucket.get(entry_path.lower())
+
+
+def _upscale_sf2_frames(
+    raw: bytes,
+    out_dir: Path,
+    entry_label: str,
+    skip_existing: bool = False,
+) -> Tuple[int, int, int]:
+    """Decode and upscale all frames of one SF2 buffer to 4x PNGs, deduplicating identical frames within the asset."""
+    sf2 = sf2_codec.parse_sf2_bytes(raw)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    frame_png_cache: Dict[bytes, bytes] = {}
+    frames_written = 0
+    unique_upscaled = 0
+    for fid in range(sf2.frame_count):
+        dst_png = out_dir / f"f{fid:03d}.png"
+        if skip_existing and dst_png.exists():
+            frames_written += 1
+            continue
+        # Decode FULL tile grid (crop_to_pixel_dims=False) so dimensions match RPG.exe draw & C++ decode_sf2_frame_1x 1:1
+        im1x = sf2_codec.decode_sf2_frame_rgba(sf2, fid, crop_to_pixel_dims=False)
+        arr1x = np.asarray(im1x, dtype=np.uint8)
+        sig = hashlib.md5(arr1x.tobytes()).digest()
+        cached = frame_png_cache.get(sig)
+        if cached is None:
+            hd4 = upscale_illustration_4x(arr1x, deband=True)
+            if hd4.shape[1] > MAX_TILE_DIM_4X or hd4.shape[0] > MAX_TILE_DIM_4X:
+                raise ValueError(f"SF2 4x frame exceeds {MAX_TILE_DIM_4X} px: {entry_label} f{fid}")
+            Image.fromarray(hd4, mode="RGBA").save(dst_png, format="PNG", compress_level=4)
+            frame_png_cache[sig] = dst_png.read_bytes()
+            unique_upscaled += 1
+        else:
+            dst_png.write_bytes(cached)
+        frames_written += 1
+    return sf2.frame_count, frames_written, unique_upscaled
 
 
 def build_ychjl_hd_pack(
@@ -402,39 +469,21 @@ def build_ychjl_hd_pack(
             raise ValueError(f"Refusing non-upscale Bucket-C item: {it.container}:{it.entry_path}")
 
     dat_cache: Dict[str, Dict[str, bytes]] = {}
+    en_dat_cache: Dict[str, Optional[Dict[str, bytes]]] = {}
     sf2_manifest_entries: List[Dict] = []
     sf2_frames_written = 0
     sf2_unique_upscaled = 0
+    sf2_en_hybrid_count = 0
+    en_sf2_sha_to_hd_dir: Dict[str, str] = {}
 
     for it in sf2_items:
         raw = _load_asset_payload(root, it.container, it.entry_path, dat_cache)
-        sf2 = sf2_codec.parse_sf2_bytes(raw)
         fp = compute_sf2_fingerprint(raw)
-        rel_hd_dir = _sf2_hd_rel_dir(it.container, it.entry_path)
+        rel_hd_dir = _sf2_hd_rel_dir(it.container, it.entry_path, lang="zh")
         out_dir = hd_root / Path(rel_hd_dir).relative_to("hd")
-        out_dir.mkdir(parents=True, exist_ok=True)
-
-        frame_png_cache: Dict[bytes, bytes] = {}
-        for fid in range(sf2.frame_count):
-            dst_png = out_dir / f"f{fid:03d}.png"
-            if skip_existing and dst_png.exists():
-                sf2_frames_written += 1
-                continue
-            # Decode FULL tile grid (crop_to_pixel_dims=False) so dimensions match RPG.exe draw & C++ decode_sf2_frame_1x 1:1
-            im1x = sf2_codec.decode_sf2_frame_rgba(sf2, fid, crop_to_pixel_dims=False)
-            arr1x = np.asarray(im1x, dtype=np.uint8)
-            sig = hashlib.md5(arr1x.tobytes()).digest()
-            cached = frame_png_cache.get(sig)
-            if cached is None:
-                hd4 = upscale_illustration_4x(arr1x, deband=True)
-                if hd4.shape[1] > MAX_TILE_DIM_4X or hd4.shape[0] > MAX_TILE_DIM_4X:
-                    raise ValueError(f"SF2 4x frame exceeds {MAX_TILE_DIM_4X} px: {it.entry_path} f{fid}")
-                Image.fromarray(hd4, mode="RGBA").save(dst_png, format="PNG", compress_level=4)
-                frame_png_cache[sig] = dst_png.read_bytes()
-                sf2_unique_upscaled += 1
-            else:
-                dst_png.write_bytes(cached)
-            sf2_frames_written += 1
+        frame_count, fw, uu = _upscale_sf2_frames(raw, out_dir, it.entry_path, skip_existing=skip_existing)
+        sf2_frames_written += fw
+        sf2_unique_upscaled += uu
 
         sf2_manifest_entries.append({
             "container": it.container,
@@ -448,12 +497,53 @@ def build_ychjl_hd_pack(
             "hdr_crc32": f"0x{fp['hdr_crc32']:08X}",
             "struct_crc32": f"0x{fp['struct_crc32']:08X}",
             "tile_crc32": f"0x{fp['tile_crc32']:08X}",
-            "frame_count": sf2.frame_count,
+            "frame_count": frame_count,
             "width": it.width,
             "height": it.height,
         })
 
-    # Process Bucket-B painted Map .JPG backdrops (all 355 registered in manifest; selected mode generated on disk)
+        # Dual ZH+EN support for the 7 Hybrid A+B SF2 assets (MEN9300 title + MEN4010..4014 + loose men4010.SF2):
+        # upscale localized EN counterpart from `<game_dir>/en/` so language=en + hd_2d=1 renders 4x HD English!
+        if it.localize_zh_en:
+            en_raw = _load_en_asset_payload(root, it.container, it.entry_path, en_dat_cache)
+            if en_raw is not None and sf2_codec.is_sf2_bytes(en_raw):
+                en_fp = compute_sf2_fingerprint(en_raw)
+                if en_fp != fp:
+                    en_sha = hashlib.sha256(en_raw).hexdigest()
+                    shared_en_dir = en_sf2_sha_to_hd_dir.get(en_sha)
+                    if shared_en_dir is not None:
+                        en_rel_hd_dir = shared_en_dir
+                        en_sf2_parsed = sf2_codec.parse_sf2_bytes(en_raw)
+                        en_frame_count = en_sf2_parsed.frame_count
+                    else:
+                        en_rel_hd_dir = _sf2_hd_rel_dir(it.container, it.entry_path, lang="en")
+                        en_out_dir = hd_root / Path(en_rel_hd_dir).relative_to("hd")
+                        en_frame_count, en_fw, en_uu = _upscale_sf2_frames(
+                            en_raw, en_out_dir, f"en:{it.entry_path}", skip_existing=skip_existing
+                        )
+                        sf2_frames_written += en_fw
+                        sf2_unique_upscaled += en_uu
+                        en_sf2_sha_to_hd_dir[en_sha] = en_rel_hd_dir
+
+                    sf2_manifest_entries.append({
+                        "container": it.container,
+                        "entry_path": it.entry_path,
+                        "bucket": it.bucket,
+                        "upscale_4x": True,
+                        "lang": "en",
+                        "hd_dir": en_rel_hd_dir,
+                        "fallback_hd_dir": rel_hd_dir,
+                        "span_size": en_fp["span_size"],
+                        "hdr_crc32": f"0x{en_fp['hdr_crc32']:08X}",
+                        "struct_crc32": f"0x{en_fp['struct_crc32']:08X}",
+                        "tile_crc32": f"0x{en_fp['tile_crc32']:08X}",
+                        "frame_count": en_frame_count,
+                        "width": it.width,
+                        "height": it.height,
+                    })
+                    sf2_en_hybrid_count += 1
+
+    # Process Bucket-B painted Map .JPG backdrops (all 355 registered in manifest; SHA-256 deduplicated on disk)
     wanted_jpg_stems: Optional[Set[str]] = None
     if jpg_mode == "starter":
         wanted_jpg_stems = set(STARTER_JPG_STEMS)
@@ -470,31 +560,65 @@ def build_ychjl_hd_pack(
     jpg_generated_count = 0
     jpg_tiles_written = 0
     max_jpg_tile_dim = 0
-    seen_jpg_dirs: Set[str] = set()
+    seen_unique_jpg_dirs: Set[str] = set()
+    jpg_sha_to_hd_dir: Dict[str, str] = {}
+    jpg_sha_generated: Dict[str, bool] = {}
+    jpg_sha_entry_indices: Dict[str, List[int]] = {}
+    jpg_dedup_count = 0
 
     for it in jpg_items:
         raw = _load_asset_payload(root, it.container, it.entry_path, dat_cache)
         jpg_crc = zlib.crc32(raw) & 0xFFFFFFFF
+        jpg_sha256 = hashlib.sha256(raw).hexdigest()
         thumb_rgb = compute_jpg_thumb_rgb_hex(raw)
         stem_low = Path(it.entry_path).stem.lower()
+        c_stem_low = "loose" if it.container == "<loose>" else Path(it.container).stem.lower()
         base_low = Path(it.entry_path).name.lower()
-        rel_hd_dir = _jpg_hd_rel_dir(it.container, it.entry_path)
-        if rel_hd_dir in seen_jpg_dirs:
-            raise ValueError(f"Colliding JPG hd_dir {rel_hd_dir!r} for {it.container}:{it.entry_path}")
-        seen_jpg_dirs.add(rel_hd_dir)
+
+        if jpg_sha256 in jpg_sha_to_hd_dir:
+            rel_hd_dir = jpg_sha_to_hd_dir[jpg_sha256]
+            jpg_dedup_count += 1
+        else:
+            rel_hd_dir = _jpg_hd_rel_dir(it.container, it.entry_path)
+            if rel_hd_dir in seen_unique_jpg_dirs:
+                raise ValueError(f"Colliding JPG hd_dir {rel_hd_dir!r} for {it.container}:{it.entry_path}")
+            seen_unique_jpg_dirs.add(rel_hd_dir)
+            jpg_sha_to_hd_dir[jpg_sha256] = rel_hd_dir
+            jpg_sha_generated[jpg_sha256] = False
+            jpg_sha_entry_indices[jpg_sha256] = []
+
         cols = math.ceil(it.width / tile_size_1x)
         rows = math.ceil(it.height / tile_size_1x)
 
-        should_gen = (wanted_jpg_stems is None) or (stem_low in wanted_jpg_stems)
-        generated = False
-        if should_gen:
+        should_gen = (
+            (wanted_jpg_stems is None)
+            or (stem_low in wanted_jpg_stems)
+            or (c_stem_low in wanted_jpg_stems)
+        )
+        generated = jpg_sha_generated[jpg_sha256]
+        if should_gen and not generated:
             out_dir = hd_root / Path(rel_hd_dir).relative_to("hd")
-            info = generate_tiled_backdrop_4x(raw, out_dir, tile_size_1x, tile_size_1x)
-            jpg_generated_count += 1
-            jpg_tiles_written += info["tiles_written"]
-            max_jpg_tile_dim = max(max_jpg_tile_dim, info["max_tile_dim_4x"])
+            all_exist = (
+                skip_existing
+                and out_dir.is_dir()
+                and all((out_dir / f"t_{tx}_{ty}.png").is_file() for ty in range(rows) for tx in range(cols))
+            )
+            if all_exist:
+                jpg_generated_count += 1
+                jpg_tiles_written += cols * rows
+                max_jpg_tile_dim = max(max_jpg_tile_dim, min(it.width, tile_size_1x) * 4, min(it.height, tile_size_1x) * 4)
+            else:
+                info = generate_tiled_backdrop_4x(raw, out_dir, tile_size_1x, tile_size_1x)
+                jpg_generated_count += 1
+                jpg_tiles_written += info["tiles_written"]
+                max_jpg_tile_dim = max(max_jpg_tile_dim, info["max_tile_dim_4x"])
             generated = True
+            jpg_sha_generated[jpg_sha256] = True
+            for prev_idx in jpg_sha_entry_indices[jpg_sha256]:
+                jpg_manifest_entries[prev_idx]["generated"] = True
 
+        entry_idx = len(jpg_manifest_entries)
+        jpg_sha_entry_indices[jpg_sha256].append(entry_idx)
         jpg_manifest_entries.append({
             "container": it.container,
             "entry_path": it.entry_path,
@@ -503,6 +627,7 @@ def build_ychjl_hd_pack(
             "upscale_4x": True,
             "hd_dir": rel_hd_dir,
             "jpg_crc32": f"0x{jpg_crc:08X}",
+            "jpg_sha256": jpg_sha256,
             "thumb_rgb": thumb_rgb,
             "width": it.width,
             "height": it.height,
@@ -522,15 +647,22 @@ def build_ychjl_hd_pack(
         "d3d11_max_texture_dim": D3D11_MAX_TEXTURE_DIM,
         "bucket_b_sf2_count": sum(1 for it in sf2_items if it.bucket == "B"),
         "hybrid_ab_sf2_count": sum(1 for it in sf2_items if it.bucket == "A"),
+        "hybrid_ab_en_sf2_count": sf2_en_hybrid_count,
         "bucket_b_jpg_count": len(jpg_manifest_entries),
+        "jpg_unique_sha256_count": len(jpg_sha_to_hd_dir),
+        "jpg_deduplicated_count": jpg_dedup_count,
         "bucket_c_excluded_count": scan["bucket_counts"]["C"],
         "sf2_entries": sf2_manifest_entries,
         "jpg_entries": jpg_manifest_entries,
     }
     manifest_path = hd_root / "bucket_b_manifest.json"
     tmp_path = manifest_path.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp_path, manifest_path)
+    try:
+        tmp_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, manifest_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
     elapsed = time.perf_counter() - t0
     return {
@@ -538,9 +670,12 @@ def build_ychjl_hd_pack(
         "sf2_assets": len(sf2_manifest_entries),
         "bucket_b_sf2": manifest["bucket_b_sf2_count"],
         "hybrid_ab_sf2": manifest["hybrid_ab_sf2_count"],
+        "hybrid_ab_en_sf2": sf2_en_hybrid_count,
         "sf2_frames_written": sf2_frames_written,
         "sf2_unique_upscaled": sf2_unique_upscaled,
         "jpg_registered": len(jpg_manifest_entries),
+        "jpg_unique_sha256": len(jpg_sha_to_hd_dir),
+        "jpg_deduplicated": jpg_dedup_count,
         "jpg_generated": jpg_generated_count,
         "jpg_tiles_written": jpg_tiles_written,
         "max_jpg_tile_dim_4x": max_jpg_tile_dim,

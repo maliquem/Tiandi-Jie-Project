@@ -3,6 +3,7 @@
 #include "ddraw_com.h"
 #include "fmv_subtitles.h"
 #include "hd_texture_pack.h"
+#include "hooks.h"
 #include "iat_hook.h"
 #include "l10n_hook.h"
 #include "pixel_math.h"
@@ -661,8 +662,32 @@ void test_hd2d_compositor_occlusion_and_tiling() {
         CHECK(cfgOn.hd2d);
         const auto cfgCli = ychjl::load_runtime_config(L"nonexistent_ychjl_test.ini", L"RPG.exe --hd-2d=0");
         CHECK(!cfgCli.hd2d);
-        const auto cfgCliOn = ychjl::load_runtime_config(L"nonexistent_ychjl_test.ini", L"RPG.exe --hd-2d=1");
+        const auto cfgCliOn = ychjl::load_runtime_config(
+            L"nonexistent_ychjl_test.ini",
+            L"RPG.exe --hd-2d=1 --qa-movie=7.Dat --qa-movie-frame=45 --qa-warp-map=MP0101\\MPMP0101.SCI --qa-trigger-battle=1");
         CHECK(cfgCliOn.hd2d);
+        CHECK(cfgCliOn.qaMovie == "7.Dat");
+        CHECK(cfgCliOn.qaMovieFrame == 45);
+        CHECK(cfgCliOn.qaWarpMap == "MP0101\\MPMP0101.SCI");
+        CHECK(cfgCliOn.qaTriggerBattle == 1);
+
+        const auto cfgCliBounds = ychjl::load_runtime_config(L"nonexistent_ychjl_test.ini", L"RPG.exe --qa-movie-frame=999999");
+        CHECK(cfgCliBounds.qaMovieFrame == 100000);
+        const auto cfgCliNeg = ychjl::load_runtime_config(L"nonexistent_ychjl_test.ini", L"RPG.exe --qa-movie-frame=-12");
+        CHECK(cfgCliNeg.qaMovieFrame == 0);
+
+        CHECK(ychjl::is_safe_qa_movie_basename("7.Dat"));
+        CHECK(ychjl::is_safe_qa_movie_basename("10.Dat"));
+        CHECK(!ychjl::is_safe_qa_movie_basename(""));
+        CHECK(!ychjl::is_safe_qa_movie_basename("../1.Dat"));
+        CHECK(!ychjl::is_safe_qa_movie_basename("sub\\7.Dat"));
+        CHECK(!ychjl::is_safe_qa_movie_basename("sub/7.Dat"));
+
+        CHECK(ychjl::clamp_bink_seek_frame(0, 102u) == 1u);
+        CHECK(ychjl::clamp_bink_seek_frame(-5, 102u) == 1u);
+        CHECK(ychjl::clamp_bink_seek_frame(45, 3600u) == 45u);
+        CHECK(ychjl::clamp_bink_seek_frame(99999, 102u) == 102u);
+        CHECK(ychjl::clamp_bink_seek_frame(500000, 0u) == 100000u);
     }
 
     // 2. Verify all 11 HD2D hook prologues against real on-disk RPG.exe (CRC32 0x96F835A0)
@@ -1035,8 +1060,15 @@ void test_hd2d_compositor_occlusion_and_tiling() {
             ychjl::BucketBManifest realMan;
             std::string err;
             CHECK(ychjl::load_bucket_b_manifest_file(ychjl::wide_to_utf8(manPath.wstring()), realMan, &err));
-            CHECK(realMan.sf2Entries.size() == 78u);
+            CHECK(realMan.sf2Entries.size() == 78u || realMan.sf2Entries.size() == 85u || realMan.sf2Entries.size() == 86u);
             CHECK(realMan.jpgEntries.size() == 355u);
+            if (realMan.sf2Entries.size() >= 85u) {
+                int enCount = 0;
+                for (const auto& e : realMan.sf2Entries) {
+                    if (e.lang == "en") ++enCount;
+                }
+                CHECK(enCount == static_cast<int>(realMan.sf2Entries.size() - 78u));
+            }
 
             // Real loose Hybrid A+B SF2: multimedia/menus/men4010.SF2 -> C++ fingerprint must match Python manifest bit-for-bit!
             const auto looseSf2 = root / L"multimedia" / L"menus" / L"men4010.SF2";

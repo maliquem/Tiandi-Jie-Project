@@ -1,13 +1,13 @@
 # Plano Mestre — Tiandi Jie Project
 Plano tecnico de modernizacao (Win11, No-CD, 1080p/4K, CRT, 60 FPS) e traducao ZH -> EN da trilogia Tiandi Jie.
-Estado atual: `smzz` (1999) **100% CONCLUIDO** (Fases 0..5 encerradas em `work/smzz/game/`; relatorio QA e fechamento Win11 em `docs/smzz_qa_report.md`; build Win32 Release `0` erros/`0` warnings `/W4`, `18/18` C++ + `34/34` Python OK, `insert_prepare` `5.294/5.294` linhas `0` erros bloqueantes, `20` capturas `1920x1080` nas 7 familias visuais). Proximo jogo: `ychjl` (2001).
-Proximo passo: Fase 1 de `ychjl` (2001) — extracao dos 5 CDs em `work/ychjl/` e diagnostico binario completo em `docs/ychjl.md`.
+Estado atual: `smzz` (1999) e `ychjl` (2001) **100% CONCLUIDOS e CERTIFICADOS** (`docs/smzz_qa_report.md` e `docs/ychjl_qa_report.md`; `smzz`: Fases 0..5, `20` capturas `1920x1080`, `18/18` C++ + `34/34` Python OK; `ychjl`: Fases 1..5, `530/530` cenas / `13.031` linhas `revisado`, `72/72` `.SF2` Bucket A EN, `80` legendas EN em `7` FMVs, compositor D3D11 `4x` duplo ZH+EN em `86` `.SF2` + `355` `.JPG`, `15/15` capturas `1920x1080`). Proximo jogo: `hsj` (2002).
+Proximo passo: fechamento das Fases 4B/2B/5 de `hsj` (2002).
 
 ## 1. Decisoes fechadas (decisao dela, 2026-12-18)
 - Escopo e ordem: cronologica, um jogo por vez — 1) `smzz` (1999, Shenmo Zhizun Zhuan), 2) `ychjl` (2001, Youcheng Huanjian Lu), 3) `hsj` (2002, Huan Shen Jie).
 - Idioma: chines (`zh`) -> ingles (`en`), alta qualidade editorial em texto e texturas que precisam de traducao.
 - Orquestracao: Gemini com **Carbon** liderando o projeto.
-- Modelos na traducao: usar **Opus** e **Sonnet** primeiro (cota completa disponivel); quando a cota acabar, fazer fallback para **Neon** e **Hydrogen** retomando dos checkpoints do `gametrans`.
+- Modelos na traducao: usar **Opus** e **Sonnet** primeiro (cota completa disponivel); quando a cota acabar, fazer fallback para **Neon** e **Helium** retomando dos checkpoints do `gametrans`.
 - Toolchain de localizacao: `gametrans` (serie compartilhada `traducao/serie/` + projeto por jogo) + `agy-vision` (QA deterministico `L10N_*` + OCR).
 - Modernizacao obrigatoria: Windows 11 sem montar CDs, **widescreen real 16:9 sem esticar a imagem** (expansao real de viewport horizontal em 1080p e 4K; centralizacao sem stretch em telas/cutscenes fixas 4:3), suporte a shaders CRT e 60 FPS preservando velocidade logica.
 - Politica visual de texturas: **upscale HD apenas em arte 2D ilustrada** (retratos `Face/`, ilustracoes/CGs pintados), **proibido fazer upscale em pixel art / sprites / tiles**.
@@ -38,6 +38,16 @@ Proximo passo: Fase 1 de `ychjl` (2001) — extracao dos 5 CDs em `work/ychjl/` 
 | 4A. Codec `.SAF` + Auditoria OCR + Bucket A (`smzz`) | Pronta | `docs/smzz_textures.md`, `tools/smzz/{saf_codec,localize_saf,test_smzz_saf_codec}.py` (`264/264` originais + `51/51` `en/` round-trips lossless `RGB555`), auditoria de `1.456` `.SAF` + `25` `.MOV`, `51/51` `.SAF` do Bucket A (`15` `Misc/` + `36` `TANM_00..35.SAF`) traduzidos `ZH -> EN` em `work/smzz/game/en/`, validados no `agy-vision` + smoke headless `Title.saf`; `16/16` C++ + `22/22` Python OK |
 | 4B. Upscale HD `4x` Bucket B + Legendas `.MOV` (`smzz`) | Pronta | `tools/smzz/{upscale_bucket_b,fmv_subtitles,test_smzz_phase4b}.py`, `runtime/smzz/src/hd_2d.{h,cpp}` + `d3d11_presenter.{h,cpp}` + `l10n_hook.{h,cpp}`: `92/92` artes 2D Bucket B em `4x` (`0` Bucket C tocados), composicao HD `4x` no `D3D11Presenter` com oclusao exata `RGB555` + fade (`hd_2d=1`), patch decimal `CChaTur::DrawTurnNumber`, `118` legendas EN em `10` `.MOV` via `BinkOpen`/`BinkBufferBlit`, `18/18` C++ + `29/29` Python OK + smoke headless `Movie_00` + `Title.saf 4x` |
 | 5. QA deterministico `agy-vision` (`smzz`) | Pronta | `docs/smzz_qa_report.md`, `tools/smzz/{qa_harness,test_smzz_qa_harness}.py`: `20` capturas `1920x1080` nas 7 familias (incl. `TANM_00`, `CMisBri`, `ALLY PHASE T. 1 1`, `Shop 4x/1x`, `GAMEOVER 4x`), correcoes widescreen `CBinkPlayer` + headless `WS_POPUP` + seed/tarja opaca `Movie_09` + `Man_bri`/`GAMEOVER`/`exe_strings`, `insert_prepare` `5.294/5.294` `0` bloqueantes + `agy-vision` `plan`/`check`, `18/18` C++ + `34/34` Python OK; `smzz` fechado localmente em Win11 -> proximo: Fase 1 de `ychjl` (2001) |
+
+| Fase | Estado (`ychjl`) | Entrega |
+| :--- | :--- | :--- |
+| 1. Extracao e diagnostico | Pronta | 5 CDs extraidos em `work/ychjl/game/` (`No-CD` Win11) e diagnostico binario documentado |
+| 2A. Runtime moderno Win11 | Pronta | `runtime/ychjl/` (`DirectDraw4 -> D3D11` 60 Hz, No-CD, overlay EN, `Font24` VWF) |
+| 2B. Widescreen real `856x480` | Pronta | `docs/ychjl_assets_and_widescreen.md`: widescreen `856x480` sem stretch + codec `.SF2` lossless + auditoria Bucket A/B/C (`7.838` Bucket C `1x` intocados) |
+| 3. Traducao `ZH -> EN` | Pronta | `530/530` cenas / `13.031` linhas `revisado` na branch `ychjl` |
+| 4A. Texturas Bucket A + FMVs | Pronta | `72/72` `.SF2` Bucket A EN + `80` legendas EN em `7` FMVs (`traducao/ychjl/fmv_subtitles_en.json`) |
+| 4B. Upscale HD `4x` duplo ZH+EN | Pronta | Compositor D3D11 `4x` duplo ZH+EN em `86` `.SF2` + `355` `.JPG` dedup SHA-256 (tiling `>16K`, `7.838` Bucket C `1x` intocados) |
+| 5. QA deterministico `agy-vision` | Pronta | `docs/ychjl_qa_report.md`: `15/15` capturas `1920x1080` aprovadas, `ychjl_runtime_tests.exe` + `17/17` testes Python OK |
 
 ## 5. Decisoes arquiteturais adicionais (2026-12-18)
 - **Proporcao de tela (FECHADO):** **Widescreen real (16:9) sem esticar a imagem** — expandir o viewport horizontal da engine/camera (ex.: em `smzz`, base `320x200` PAR `1:1.2` -> `426x200` / `428x200` PAR `1:1.2` para 16:9 nativo em `1920x1080` e `3840x2160`), mantendo telas fixas 4:3, menus estaticos e videos Bink `320x200` sem deformacao/stretch.

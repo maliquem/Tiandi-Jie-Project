@@ -280,6 +280,18 @@ RuntimeConfig load_runtime_config(const std::wstring& iniPath, const std::wstrin
     if (const int skip = parse_tribool_flag_from_cmdline(cmdLine, L"--qa-skip-intro"); skip >= 0) {
         cfg.qaSkipIntro = (skip != 0);
     }
+    if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-movie"); !v.empty()) {
+        cfg.qaMovie = v;
+    }
+    if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-movie-frame"); !v.empty()) {
+        cfg.qaMovieFrame = parse_int_clamped(v, 0, 0, 100000);
+    }
+    if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-warp-map"); !v.empty()) {
+        cfg.qaWarpMap = v;
+    }
+    if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-trigger-battle"); !v.empty()) {
+        cfg.qaTriggerBattle = parse_int_clamped(v, 0, 0, 100000);
+    }
     return cfg;
 }
 
