@@ -369,16 +369,21 @@ def scan_game_assets(game_dir: Path) -> Dict:
     }
 
 
-def write_classification_manifest(game_dir: Path, out_json: Path) -> Dict:
-    report = scan_game_assets(game_dir)
-    out_json.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_json.with_suffix(out_json.suffix + ".tmp")
+def write_bytes_atomic(dst: Path, data: bytes) -> None:
+    """Atomically write bytes to `dst` via sibling `.tmp` + `os.replace`, cleaning up on error."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_suffix(dst.suffix + ".tmp")
     try:
-        tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, out_json)
-    except Exception:
+        tmp.write_bytes(data)
+        os.replace(tmp, dst)
+    except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def write_classification_manifest(game_dir: Path, out_json: Path) -> Dict:
+    report = scan_game_assets(game_dir)
+    write_bytes_atomic(out_json, (json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     return report
 
 
