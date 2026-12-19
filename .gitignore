@@ -27,6 +27,7 @@ tmp/
 traducao/*/extracted/
 traducao/*/.gametrans/insert/
 traducao/*/.gametrans/vision/
+traducao/*/exports/
 
 # Segredos e ambiente local
 .env
