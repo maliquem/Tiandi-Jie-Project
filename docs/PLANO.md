@@ -1,7 +1,7 @@
 # Plano Mestre — Tiandi Jie Project
 Plano tecnico de modernizacao (Win11, No-CD, 1080p/4K, CRT, 60 FPS) e traducao ZH -> EN da trilogia Tiandi Jie.
-Estado atual: `smzz` (1999) e `ychjl` (2001) **100% CONCLUIDOS e CERTIFICADOS** (`docs/smzz_qa_report.md` e `docs/ychjl_qa_report.md`; `smzz`: Fases 0..5, `20` capturas `1920x1080`, `18/18` C++ + `34/34` Python OK; `ychjl`: Fases 1..5, `530/530` cenas / `13.031` linhas `revisado`, `72/72` `.SF2` Bucket A EN, `80` legendas EN em `7` FMVs, compositor D3D11 `4x` duplo ZH+EN em `86` `.SF2` + `355` `.JPG`, `15/15` capturas `1920x1080`). Proximo jogo: `hsj` (2002).
-Proximo passo: fechamento das Fases 4B/2B/5 de `hsj` (2002).
+Estado atual: `smzz` (1999) e `ychjl` (2001) **100% CONCLUIDOS e CERTIFICADOS** em `master` (`docs/smzz_qa_report.md`, `docs/ychjl_qa_report.md`); `hsj` (2002 `v1.06E`) **100% concluido em extracao, traducao (`373/373` cenas / `8.205` linhas), texturas Bucket A (`66/66`), FMVs (`125` cues em `9/12` filmes), pack HD `4x` Bucket B (`69` `.SF2` + `231` `.JPG`) e runtime Win11 C++20/D3D11 (`runtime/hsj/ddraw.dll`)**, com as 3 branches unificadas em `master` (`116/116` testes Python + `hsj_runtime_tests.exe` + `agy-vision` `passed=true`).
+Proximo passo: obter binario `hsj` `v1.06E` sem StarForce `v3.03.017` (`work/hsj/game/Exe/Rpg_clean.exe`) para bind de RVAs `.text` (VWF `font20`/`sfont20`/`Font24` + widescreen `856x480` + detours HD `4x`) e captura visual ao vivo de Fase 5.
 
 ## 1. Decisoes fechadas (decisao dela, 2026-12-18)
 - Escopo e ordem: cronologica, um jogo por vez — 1) `smzz` (1999, Shenmo Zhizun Zhuan), 2) `ychjl` (2001, Youcheng Huanjian Lu), 3) `hsj` (2002, Huan Shen Jie).
@@ -47,7 +47,15 @@ Proximo passo: fechamento das Fases 4B/2B/5 de `hsj` (2002).
 | 3. Traducao `ZH -> EN` | Pronta | `530/530` cenas / `13.031` linhas `revisado` na branch `ychjl` |
 | 4A. Texturas Bucket A + FMVs | Pronta | `72/72` `.SF2` Bucket A EN + `80` legendas EN em `7` FMVs (`traducao/ychjl/fmv_subtitles_en.json`) |
 | 4B. Upscale HD `4x` duplo ZH+EN | Pronta | Compositor D3D11 `4x` duplo ZH+EN em `86` `.SF2` + `355` `.JPG` dedup SHA-256 (tiling `>16K`, `7.838` Bucket C `1x` intocados) |
-| 5. QA deterministico `agy-vision` | Pronta | `docs/ychjl_qa_report.md`: `15/15` capturas `1920x1080` aprovadas, `ychjl_runtime_tests.exe` + `17/17` testes Python OK |
+| 5. QA deterministico `agy-vision` | Pronta | `docs/ychjl_qa_report.md`: `15/15` capturas `1920x1080` aprovadas, `ychjl_runtime_tests.exe` + `40/40` testes Python unificados em `master` OK |
+
+| Fase | Estado (`hsj`) | Entrega |
+| :--- | :--- | :--- |
+| 1. Extracao e diagnostico | Pronta | `docs/hsj.md`: `CD1..4` + `Patch106e` extraidos em `work/hsj/game/` (`902` arqs, `2.25 GB`, CRC32 100% OK) + auditoria estatica completa StarForce `v3.03.017` (`protect.dll`) |
+| 2A/2B. Runtime Win11 C++20/D3D11 | Pronta (aguarda `Rpg_clean.exe` p/ RVAs `.text`) | `docs/hsj_runtime.md`, `runtime/hsj/` (`ddraw.dll` Win32 Release `/W4` `0` erros/`0` warnings + `hsj_runtime.ini` em `Exe/`): preflight `.sforce`, proxy COM DirectDraw -> D3D11 `60 Hz` (`1440x1080` / `856x480` / `12.dat` `1440x900`), No-CD `PLAY_DISC`, registro virtual `Dynasty`, overlay `en/`, legendas Bink (`125` cues), manifesto HD `4x` (`69` `.SF2` + `231` `.JPG`) + `hsj_runtime_tests.exe` + `agy-vision` `av_check_dump` `passed=true` |
+| 3. Traducao `ZH -> EN` | Pronta | `docs/hsj_localization.md`: `373/373` cenas (`8.205/8.205` entradas) revisadas, glossario de serie unificado em `traducao/serie/glossario_serie.md`, `Dat.dat` + `225` `.MSG` + `Sys.DAT` + `5` pares `Public/*.DAT/.ENC` em `work/hsj/game/en/` |
+| 4A/4B. Texturas Bucket A, FMVs e Pack HD `4x` | Pronta | `66/66` `.SF2` Bucket A EN (`36` stems, `30` espelhos `menus/`, `5` `Fight/Itf/`, `Sys.DAT::F-YESNO`), `125` legendas EN em `9/12` FMVs (`traducao/hsj/fmv_subtitles_en.json`), pack HD `4x` Bucket B (`69` `.SF2` incl. `6` hibridos `ZH+EN` + `231` `.JPG` tiles `<=2048 px`, `6.059` Bucket C `1x` intocados); `42/42` testes Python OK |
+| 5. Certificacao ao vivo do executavel | Bloqueada por StarForce `v3.03.017` | Restando unicamente `Exe/Rpg_clean.exe` `v1.06E` desencriptado para bind de RVAs `.text` (VWF/widescreen/HD detours) e captura multi-tela ao vivo |
 
 ## 5. Decisoes arquiteturais adicionais (2026-12-18)
 - **Proporcao de tela (FECHADO):** **Widescreen real (16:9) sem esticar a imagem** — expandir o viewport horizontal da engine/camera (ex.: em `smzz`, base `320x200` PAR `1:1.2` -> `426x200` / `428x200` PAR `1:1.2` para 16:9 nativo em `1920x1080` e `3840x2160`), mantendo telas fixas 4:3, menus estaticos e videos Bink `320x200` sem deformacao/stretch.
