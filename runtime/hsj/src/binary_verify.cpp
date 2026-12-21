@@ -62,11 +62,12 @@ bool safe_compute_shannon_entropy(const uint8_t* data, size_t len, double& outEn
     if (!data || len == 0u) return false;
     uint64_t hist[256] = {};
 #if defined(_MSC_VER)
-    __try {
+    const bool ok = run_seh([&]() {
         for (size_t i = 0; i < len; ++i) {
             ++hist[data[i]];
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    });
+    if (!ok) {
         return false;
     }
 #else

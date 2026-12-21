@@ -1,9 +1,10 @@
 # Roteiro Completo de Execução e Handoff — Tiandi Jie Project
 
-> **Atualizado em:** `2026-12-19`
+> **Atualizado em:** `2026-12-20`
 > **Repositório:** `C:\src\Tiandi Jie Project` (branch `master`)
-> **Status da Trilogia:** **3/3 JOGOS 100% CONCLUÍDOS E CERTIFICADOS EM WINDOWS 11 (`smzz` 1999 + `ychjl` 2001 + `hsj` 2002 `v1.06E`)**
-> **Última Entrega:** **`hsj` (2002 `v1.06E`) Fases N1..N5 concluídas via `HsjNative.exe`** (`docs/hsj_qa_report.md`: `16/16` capturas headless `1920×1080` nas 6 famílias visuais + `2/2` presets CRT, `18/18` `av_check_dump` verdes, `insert_prepare` `8.205/8.205` linhas `0` bloqueantes, `hsj_runtime_tests.exe` `ALL PASSED`, `23/23` Python stdlib + `42/42` Fase 4B)
+> **Status da Trilogia:** 3/3 jogos concluídos e empacotados (`smzz` 1999, `ychjl` 2001, `hsj` 2002 `v1.06E`), com `CRT-Lottes` padrão e Fases 6–9 concluídas.
+> **Última Entrega:** Fase 9 (`9A..9C`) — anti-crash de despertar em `ychjl` + Frame-0 `start_borderless` + `deep_crash_test_trilogy.py`, interpolação sub-pixel + cache `4x HD` + `HighResTimer`, e Aba 3 `[3] Controls & Gamepad` dual-slot com `XInputGamepad` dinâmico e bindings originais desmontados/auditados (`smzz` `15`, `ychjl` `13`, `hsj` `11`). Detalhes em `docs/PLANO.md` (seção 6).
+> **Próximo Passo:** manutenção pontual ou regeneração de `Release/` (`py -3 tools/build_release.py --verify-smoke`).
 
 ## 1. Escopo Fechado e Regras Inegociáveis
 
@@ -95,3 +96,12 @@
 - `Release/2 - Tiandi Jie Prequel - Youcheng Huanjian Lu (2001)/` — `Play Youcheng Huanjian Lu.bat` -> `exe\RPG.exe` + `exe\ddraw.dll` + `exe\ychjl_runtime.ini` (`language=en`, `vwf=1`, `widescreen=1`, `fmv_subtitles=1`, `hd_2d=1`, apenas `NewGame.TSF`).
 - `Release/3 - Tiandi Jie Gaiden - Huan Shen Jie (2002)/` — `Play Huan Shen Jie.bat` -> `Exe\HsjNative.exe` + `Exe\hsj_runtime.ini` (`0%` StarForce: `Rpg.exe`/`Rpg_sforce_orig.exe`/`protect.dll`/`Rpg.mdb`/`ExeRPG.MDB`/`ddraw.dll` excluídos; apenas `NewGame.TSF`).
 - Manifesto e smoke `1080p` headless: `Release/release_manifest.json` confirma `starforce_files_present: false` e `all_smoke_1080p_passed: true` nos 3 jogos com limpeza automática de logs e dumps temporários.
+
+## 5. Etapas Pós-Certificação Concluídas (Fases 6–9)
+Detalhes completos, endereços e métricas finais em `docs/PLANO.md` (seção 6).
+- [x] **Fase 6 (`6.0..6.3`, 2026-12-20):** revisão editorial natural `ZH -> EN` (`style_pitch`, Bíblia/Glossário, `1.081` cenas / `26.530` linhas + `323` cues FMV) e gate anti-calque em `tools/audit_trilogy_l10n.py`.
+- [x] **Fase 7 (`7.1..7.4`):** diagnóstico `25 Hz -> 60 Hz`, interpolação sub-pixel e pacing temporal com hotkey `F8` (`docs/phase7_animation_interpolation.md`).
+- [x] **Fase 8 (`8A..8C`, 2026-12-20):** menu overlay D3D11 `F1`/`Home` (Abas 1 e 2 `CRT-Lottes`) e `Borderless Window` (`F11`) validados nos 3 jogos e em `Release/1..3`.
+- [x] **Fase 9A (`2026-12-20`):** anti-crash no despertar de `ychjl` (`set_ychjl_char_spacing_enabled`, `safe_blit_1bpp_*`, `Hook_FileLocatorResolve`, `Hook_VfsFindDat`, `SetUnhandledExceptionFilter` + `write_crash_record`), `start_borderless=0|1` Frame-0 `WS_POPUP` e `tools/deep_crash_test_trilogy.py`.
+- [x] **Fase 9B (`2026-12-20`):** interpolação sub-pixel em resolução de saída (`uInterpMode == 1`, `hsj::FieldMap`), cache `4x HD` (`m_compTex`/`m_prevCompTex` sobre `m_srcSrv` `1x`) e `HighResTimer` + VSync.
+- [x] **Fase 9C (`2026-12-20`):** Aba 3 `[3] Controls & Gamepad` (`--qa-open-menu=3`), `input_mapper.{h,cpp}` dual-slot com bindings originais desmontados/auditados (`smzz` `15`, `ychjl` `13`, `hsj` `11`), hooks IAT `GetAsyncKeyState`/`GetKeyState` em `smzz`, `XInputGamepad` dinâmico (Right Stick cursor virtual, `Start+Back`) e `[controls]` em `*_runtime.ini`.

@@ -31,6 +31,10 @@ add_library(ychjl_core STATIC
     src/fmv_subtitles.cpp
     src/hd_texture_pack.h
     src/hd_texture_pack.cpp
+    src/input_mapper.h
+    src/input_mapper.cpp
+    src/overlay_menu.h
+    src/overlay_menu.cpp
     src/ddraw_com.h
     src/ddraw_com.cpp
     src/hooks.h
@@ -41,6 +45,8 @@ target_include_directories(ychjl_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(ychjl_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 if(MSVC)
     target_compile_options(ychjl_core PRIVATE /W4 /EHsc /utf-8)
+elseif(MINGW)
+    target_compile_options(ychjl_core PRIVATE -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter -Wno-microsoft-exception-spec)
 endif()
 
 target_link_libraries(ychjl_core PUBLIC
@@ -63,6 +69,9 @@ add_library(ddraw SHARED
 target_link_libraries(ddraw PRIVATE ychjl_core)
 if(MSVC)
     target_compile_options(ddraw PRIVATE /W4 /EHsc /utf-8)
+elseif(MINGW)
+    target_compile_options(ddraw PRIVATE -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter)
+    target_link_options(ddraw PRIVATE -static -static-libgcc -static-libstdc++ -Wl,--kill-at)
 endif()
 set_target_properties(ddraw PROPERTIES
     OUTPUT_NAME "ddraw"
@@ -75,6 +84,9 @@ add_executable(ychjl_runtime_tests
 target_link_libraries(ychjl_runtime_tests PRIVATE ychjl_core)
 if(MSVC)
     target_compile_options(ychjl_runtime_tests PRIVATE /W4 /EHsc /utf-8)
+elseif(MINGW)
+    target_compile_options(ychjl_runtime_tests PRIVATE -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter)
+    target_link_options(ychjl_runtime_tests PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
 add_test(NAME ychjl_runtime_tests COMMAND ychjl_runtime_tests)

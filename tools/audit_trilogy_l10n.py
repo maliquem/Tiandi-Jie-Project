@@ -40,6 +40,52 @@ TAG_STRIP_RE = re.compile(
     r"(<COLOR:#[0-9A-Fa-f]{6},#[0-9A-Fa-f]{6}>|<VAR:\d+>|<RAW:[0-9A-Fa-f]{2}>|=[0br]|/[A-Za-z]|#c(?:%x|[0-9A-Fa-f]+))"
 )
 
+PHASE6_CALQUE_RE = re.compile(
+    r"\b(?:(?:eldest|first|second|third|fourth|fifth|little|youngest|chief)\s+)?"
+    r"(?:senior\s+brothers?|junior\s+sisters?|senior\s+sisters?|junior\s+brothers?|"
+    r"martial\s+(?:uncles?|aunts?|brothers?|sisters?|nephews?|nieces?)|"
+    r"big\s+brother|elder\s+sister|sect\s+(?:brothers?|sisters?|siblings?)|"
+    r"brother\s+(?:yin|shangguan)|sister\s+(?:long|zifeng|feng|bing\s+li|sheng))\b",
+    re.IGNORECASE,
+)
+PHASE6_WOODEN_RE = re.compile(
+    r"\b(?:this\s+lowly\s+one|this\s+humble|please\s+guide\s+me(?:\s+well)?)\b",
+    re.IGNORECASE,
+)
+PHASE6_ARCHAIC_RE = re.compile(
+    r"\b(?:thee|thou|thy|thine|whither|o'er)\b",
+    re.IGNORECASE,
+)
+
+
+def find_phase6_style_violations(text: str) -> List[Tuple[str, str]]:
+    """Return Phase 6 (calque/wooden/archaic) violations, matching across line wraps."""
+    flat = re.sub(r"\s+", " ", TAG_STRIP_RE.sub(" ", text))
+    hits: List[Tuple[str, str]] = []
+    for kind, rx in (
+        ("calque", PHASE6_CALQUE_RE),
+        ("wooden", PHASE6_WOODEN_RE),
+        ("archaic", PHASE6_ARCHAIC_RE),
+    ):
+        for m in rx.finditer(flat):
+            hits.append((kind, m.group(0)))
+    return hits
+
+
+def _record_phase6_hits(
+    slug: str,
+    location: str,
+    text: str,
+    counts: Dict[str, int],
+    errors: List[str],
+) -> int:
+    hits = find_phase6_style_violations(text)
+    for kind, phrase in hits:
+        counts[kind] = counts.get(kind, 0) + 1
+        counts["total"] = counts.get("total", 0) + 1
+        errors.append(f"[{slug}] Phase 6 {kind} violation ({phrase!r}) in {location}: {text!r}")
+    return len(hits)
+
 
 def is_cjk_char(ch: str) -> bool:
     cp = ord(ch)
@@ -184,6 +230,7 @@ def _check_fmv_json(
         "cjk_in_en": 0,
         "empty_en": 0,
         "overlaps": 0,
+        "phase6_violations": 0,
         "errors": [],
     }
     if not json_path.is_file():
@@ -207,6 +254,9 @@ def _check_fmv_json(
             if has_cjk(en):
                 res["cjk_in_en"] += 1
                 res["errors"].append(f"FMV {mov}[{idx}] CJK in EN: {en!r}")
+            for kind, phrase in find_phase6_style_violations(en):
+                res["phase6_violations"] += 1
+                res["errors"].append(f"FMV {mov}[{idx}] Phase 6 {kind} violation ({phrase!r}): {en!r}")
             if sf <= 0 or ef < sf or sf <= prev_end:
                 res["overlaps"] += 1
                 res["errors"].append(f"FMV {mov}[{idx}] invalid/overlapping frame range {sf}..{ef} (prev_end={prev_end})")
@@ -228,6 +278,7 @@ def _check_exe_json(
         "entries": 0,
         "cjk_in_target": 0,
         "empty_target": 0,
+        "phase6_violations": 0,
         "verified_against_pe": False,
         "errors": [],
     }
@@ -247,6 +298,9 @@ def _check_exe_json(
         if has_cjk(tgt):
             res["cjk_in_target"] += 1
             res["errors"].append(f"EXE {ov.get('entry_id')} CJK in target: {tgt!r}")
+        for kind, phrase in find_phase6_style_violations(tgt):
+            res["phase6_violations"] += 1
+            res["errors"].append(f"EXE {ov.get('entry_id')} Phase 6 {kind} violation ({phrase!r}): {tgt!r}")
     if exe_path.is_file():
         pe_recs = verifier_mod.verify_and_extract_exe_strings(exe_path)
         pe_vas = {r["va_hex"].lower() for r in pe_recs}
@@ -353,6 +407,7 @@ def _check_release_parity(work_game: Path, rel_game: Path, slug: str) -> Dict[st
 def audit_smzz(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Path = REPO_ROOT / "traducao") -> Dict[str, Any]:
     en_dir = work_game / "en"
     errors: List[str] = []
+    phase6_counts: Dict[str, int] = {"calque": 0, "wooden": 0, "archaic": 0, "total": 0}
     widths, def_ascii, def_var = load_font_widths(fonts_root / "smzz" / "font_widths.json")
     if not widths:
         errors.append("[smzz] Missing or empty font_widths.json (VWF check skipped)")
@@ -398,6 +453,7 @@ def audit_smzz(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Pat
                 if oe.text.strip() and not ee.text.strip():
                     msg_empty += 1
                     errors.append(f"[smzz] Empty EN in {rel_l}:{ee.key} (zh={oe.text!r})")
+                _record_phase6_hits("smzz", f"{rel_l}:{ee.key}", ee.text, phase6_counts, errors)
                 if widths:
                     for ln in ee.text.split("\n"):
                         if measure_vwf_line(ln, widths, def_ascii, def_var) > 297:
@@ -441,6 +497,7 @@ def audit_smzz(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Pat
             if oe.text.strip() and not ee.text.strip():
                 dat_empty += 1
                 errors.append(f"[smzz] Empty EN in {rel_l}:{ee.key} (zh={oe.text!r})")
+            _record_phase6_hits("smzz", f"{rel_l}:{ee.key}", ee.text, phase6_counts, errors)
 
     # 3. EXE strings (47)
     exe_res = _check_exe_json(
@@ -482,6 +539,12 @@ def audit_smzz(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Pat
         "dat_overflow": dat_over,
         "exe": exe_res,
         "fmv": fmv_res,
+        "phase6_style_violations": {
+            **phase6_counts,
+            "exe": exe_res["phase6_violations"],
+            "fmv": fmv_res["phase6_violations"],
+            "all_total": phase6_counts["total"] + exe_res["phase6_violations"] + fmv_res["phase6_violations"],
+        },
         "bucket_a_saf_en": len(en_safs),
         "hd_4x_en_assets": hd_en_dirs,
         "release_parity": parity,
@@ -493,6 +556,7 @@ def audit_smzz(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Pat
 def audit_ychjl(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Path = REPO_ROOT / "traducao") -> Dict[str, Any]:
     en_dir = work_game / "en"
     errors: List[str] = []
+    phase6_counts: Dict[str, int] = {"calque": 0, "wooden": 0, "archaic": 0, "total": 0}
     widths, def_ascii, def_var = load_font_widths(fonts_root / "ychjl" / "font_widths.json")
     if not widths:
         errors.append("[ychjl] Missing or empty font_widths.json (VWF check skipped)")
@@ -553,6 +617,7 @@ def audit_ychjl(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Pa
                 if oe.text.strip() and not ee.text.strip():
                     msg_empty += 1
                     errors.append(f"[ychjl] Empty EN in {src.rel_id}:{ee.key}")
+                _record_phase6_hits("ychjl", f"{src.rel_id}:{ee.key}", ee.text, phase6_counts, errors)
                 if widths:
                     for ln in ee.text.split("\n"):
                         if measure_vwf_line(ln, widths, def_ascii, def_var) > 600:
@@ -588,6 +653,7 @@ def audit_ychjl(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Pa
             if has_cjk(e.text):
                 lis_cjk += 1
                 errors.append(f"[ychjl] CJK in {label}:{e.key}: {e.text!r}")
+            _record_phase6_hits("ychjl", f"{label}:{e.key}", e.text, phase6_counts, errors)
 
     # 3. public/*.ENC user-facing tables + shadow plaintext .DAT check
     pub_dir = work_game / "multimedia" / "public"
@@ -634,6 +700,7 @@ def audit_ychjl(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Pa
             if oe.text.strip() and not ee.text.strip():
                 enc_empty += 1
                 errors.append(f"[ychjl] Empty EN in {sc.filename}:{ee.key}")
+            _record_phase6_hits("ychjl", f"{sc.filename}:{ee.key}", ee.text, phase6_counts, errors)
 
     # 4. EXE strings (20)
     exe_res = _check_exe_json(
@@ -720,6 +787,12 @@ def audit_ychjl(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Pa
         "enc_overflow": enc_over,
         "exe": exe_res,
         "fmv": fmv_res,
+        "phase6_style_violations": {
+            **phase6_counts,
+            "exe": exe_res["phase6_violations"],
+            "fmv": fmv_res["phase6_violations"],
+            "all_total": phase6_counts["total"] + exe_res["phase6_violations"] + fmv_res["phase6_violations"],
+        },
         "newgame_tsf_orig": tsf_orig,
         "newgame_tsf_en": tsf_en,
         "mpmp_sci_total_records": mpmp_total_recs,
@@ -741,6 +814,7 @@ def audit_ychjl(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Pa
 def audit_hsj(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Path = REPO_ROOT / "traducao") -> Dict[str, Any]:
     en_dir = work_game / "en"
     errors: List[str] = []
+    phase6_counts: Dict[str, int] = {"calque": 0, "wooden": 0, "archaic": 0, "total": 0}
     widths, def_ascii, def_var = load_font_widths(fonts_root / "hsj" / "font_widths.json")
     if not widths:
         errors.append("[hsj] Missing or empty font_widths.json (VWF check skipped)")
@@ -789,6 +863,7 @@ def audit_hsj(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Path
                 if oe.text.strip() and not ee.text.strip():
                     msg_empty += 1
                     errors.append(f"[hsj] Empty EN in {orig_p.name}:{ee.key}")
+                _record_phase6_hits("hsj", f"{orig_p.name}:{ee.key}", ee.text, phase6_counts, errors)
                 if widths:
                     for ln in ee.text.split("\n"):
                         if measure_vwf_line(ln, widths, def_ascii, def_var) > 600:
@@ -834,6 +909,7 @@ def audit_hsj(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Path
                     if oe.text.strip() and not de.text.strip():
                         msg_empty += 1
                         errors.append(f"[hsj] Empty EN in Dat.dat::{e.name}:{de.key}")
+                    _record_phase6_hits("hsj", f"Dat.dat::{e.name}:{de.key}", de.text, phase6_counts, errors)
 
     # 2. Sys.DAT::NAMELIST.LIS & PROMPT.LST
     orig_sys = hsj_dat.parse_dat_bytes((work_game / "Multimedia" / "Sys" / "Sys.DAT").read_bytes())
@@ -859,6 +935,7 @@ def audit_hsj(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Path
             if has_cjk(x.text):
                 sys_cjk += 1
                 errors.append(f"[hsj] CJK in Sys.DAT::{mem_name}:{x.key}: {x.text!r}")
+            _record_phase6_hits("hsj", f"Sys.DAT::{mem_name}:{x.key}", x.text, phase6_counts, errors)
 
     # 3. 5 Public/*.DAT/.ENC pairs
     enc_records = 0
@@ -901,6 +978,7 @@ def audit_hsj(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Path
             if oe.text.strip() and not ee.text.strip():
                 enc_empty += 1
                 errors.append(f"[hsj] Empty EN in {sc.dat_filename}:{ee.key}")
+            _record_phase6_hits("hsj", f"{sc.dat_filename}:{ee.key}", ee.text, phase6_counts, errors)
 
     # 4. FMVs (12 .dat, 9 subtitled, 125 cues)
     movs = [p.name for p in sorted((work_game / "Multimedia" / "Mov").glob("*.[dD][aA][tT]"))] if (work_game / "Multimedia" / "Mov").is_dir() else []
@@ -964,6 +1042,11 @@ def audit_hsj(work_game: Path, rel_game: Optional[Path] = None, fonts_root: Path
         "enc_empty": enc_empty,
         "enc_desync": enc_desync,
         "fmv": fmv_res,
+        "phase6_style_violations": {
+            **phase6_counts,
+            "fmv": fmv_res["phase6_violations"],
+            "all_total": phase6_counts["total"] + fmv_res["phase6_violations"],
+        },
         "newgame_tsf_orig": tsf_orig,
         "bucket_a_sf2_en": {
             "menusdir_modified": md_mod,

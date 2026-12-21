@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pixel_math.h"
+
 #include <windows.h>
 
 #include <cstddef>
@@ -76,5 +78,9 @@ SceneGeometry detect_active_scene_geometry(
     int surfaceW,
     int surfaceH,
     bool binkHookActive);
+
+// Extracts live RPG.exe camera coordinates (0x00978514 / 0x00978518), modal UI/menu state,
+// and active Bink FMV state under SEH protection for 25 Hz -> 60 Hz+ motion-compensated presentation.
+FrameMotionMeta query_ychjl_motion_meta(HMODULE mainExe, bool binkHookActive);
 
 } // namespace ychjl

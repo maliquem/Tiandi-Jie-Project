@@ -208,35 +208,35 @@
         "start_frame": 45,
         "end_frame": 135,
         "zh": "來了，師妹...妳要多加小心，雖說是練功之符偶，一個不慎，還是要受傷的...",
-        "en": "Here they come, Junior Sister... Be careful. Even training talisman puppets can wound you if you let your guard down.",
+        "en": "Here they come, Huangjun... Be careful. They're only training puppets, but one slip and they can still hurt you.",
         "mask_bottom_bar": true
       },
       {
         "start_frame": 140,
         "end_frame": 255,
         "zh": "師兄，我曉得，只是小妹氣力不如門中師兄弟...所以較少到這悟心洞來習武，還請師兄多多教導。",
-        "en": "I understand, Senior Brother. My strength lags behind our sect brothers, so I seldom train here in Wuxin Cave. Please guide me well.",
+        "en": "I know, Qianyang. I'm just not as strong as the others in the sect... so I don't come to train in Wuxin Cave very often. Show me what I'm missing.",
         "mask_bottom_bar": true
       },
       {
         "start_frame": 260,
         "end_frame": 345,
         "zh": "嗯～也好，仔細看我的動作，妳也趁這個機會，熟習生疏的武藝。",
-        "en": "All right then. Watch my moves closely, and use this chance to shake the rust off your martial arts.",
+        "en": "Good. Watch my movements closely, and use this chance to shake the rust off your technique.",
         "mask_bottom_bar": true
       },
       {
         "start_frame": 370,
         "end_frame": 415,
         "zh": "遵命！",
-        "en": "Yes, Senior Brother!",
+        "en": "I will!",
         "mask_bottom_bar": true
       },
       {
         "start_frame": 465,
         "end_frame": 555,
         "zh": "遇敵對戰，最重要的就是攻擊(A)，簡單的說呢，就是活用手上的兵器來攻擊敵人...",
-        "en": "In battle, the first essential is Attack (A)--simply put, striking the foe with the weapon in your hand.",
+        "en": "In battle, the most important command is Attack (A)--put simply, striking your foe with the weapon in your hand.",
         "mask_bottom_bar": true
       },
       {
@@ -250,21 +250,21 @@
         "start_frame": 650,
         "end_frame": 795,
         "zh": "還有，過往所習得的咒術(S)，也是戰鬥時的一大助力，用來回復體力或重創敵人，必要時加以使用，在危急時足以逆轉整個戰局。",
-        "en": "The Spells and Arts (S) you have learned are a mighty boon as well--use them to mend wounds or shatter foes and turn the tide in a crisis.",
+        "en": "The Spells and Arts (S) you've learned are a huge help too--use them to mend wounds or strike hard, and they can turn the tide in a pinch.",
         "mask_bottom_bar": true
       },
       {
         "start_frame": 800,
         "end_frame": 915,
         "zh": "防禦(D)...這並不是件可恥的事情，特別是當敵人的實力太強時，最好是先求自保，再從中找尋敵人的空隙，或是等待友伴的支援...",
-        "en": "Defend (D)... There is no shame in it. Against a stronger foe, guard yourself first, look for an opening, or await an ally's aid.",
+        "en": "Defend (D)... There's no shame in guarding. Against a stronger foe, protect yourself first, watch for an opening, or wait for a companion to back you up.",
         "mask_bottom_bar": true
       },
       {
         "start_frame": 920,
         "end_frame": 1035,
         "zh": "最後是逃脫(F)，俗話說得好：...三十六計，走為上策...在危亡之際，逃走可能是最好的選擇，而且...上天有好生之德，所以有時候，也不妨手下留情。",
-        "en": "Lastly, Flee (F). As the saying goes, of the thirty-six stratagems, retreat is best--both to survive mortal peril and to show mercy when warranted.",
+        "en": "Lastly, Flee (F). As the old saying goes, of all thirty-six stratagems, slipping away is best--sometimes to survive mortal peril, and sometimes simply to spare a life.",
         "mask_bottom_bar": true
       },
       {
@@ -278,7 +278,7 @@
         "start_frame": 1190,
         "end_frame": 1305,
         "zh": "每個人的名字旁邊都有三個長條，紅色代表命，青色代表氣，綠色代表聚氣狀態，當聚氣集滿時，就能發動一次的攻擊...",
-        "en": "Beside each name are three bars: red for Life, blue for Qi, and green for Readiness. Once Readiness fills, you may act.",
+        "en": "Beside each name are three bars: red for Life, blue for Qi, and green for Readiness. Once Readiness fills up, you can act.",
         "mask_bottom_bar": true
       },
       {
@@ -313,7 +313,7 @@
         "start_frame": 1785,
         "end_frame": 1905,
         "zh": "然後在這裡就會出現已經學會了的咒術和絕技，這些咒術和絕技會分門別類的放在左邊。",
-        "en": "All the spells and arts you have mastered appear here, neatly grouped by category along the left.",
+        "en": "All the spells and arts you've mastered appear here, neatly grouped by category along the left.",
         "mask_bottom_bar": true
       },
       {
@@ -355,14 +355,14 @@
         "start_frame": 2505,
         "end_frame": 2595,
         "zh": "就是這樣，看清楚了沒？好～師妹，妳試試！",
-        "en": "Just like that--did you catch it? Alright, Junior Sister, your turn!",
+        "en": "Just like that. Did you catch it? All right, Huangjun -- your turn!",
         "mask_bottom_bar": true
       },
       {
         "start_frame": 2600,
         "end_frame": 2655,
         "zh": "是的，二師哥！",
-        "en": "Yes, Second Senior Brother!",
+        "en": "Right, Qianyang!",
         "mask_bottom_bar": true
       },
       {
@@ -390,7 +390,7 @@
         "start_frame": 3615,
         "end_frame": 3825,
         "zh": "很好，再來就是這個象徵時間流動的時輪，隨著時輪的轉動，敵我雙方所有人的行動力，就會隨著時間慢慢的積聚，當某人行動力聚滿時，就能進行一次的動作，相對的，當時輪靜止的時候，就表示時間正處於靜止狀態...",
-        "en": "Well done. Next is the Time Wheel, which marks the flow of battle: as it turns, friend and foe alike gather Readiness until ready to act; when it halts, time itself stands still.",
+        "en": "Well done. Next is the Time Wheel, which marks the flow of battle. As it turns, friend and foe alike build Readiness until it's time to act; when it stops, time itself stands still.",
         "mask_bottom_bar": true
       },
       {
@@ -418,7 +418,7 @@
         "start_frame": 4245,
         "end_frame": 4335,
         "zh": "雜類、特殊道具在經過整理後就收在這裡，這些特殊的道具，在某些特定的情況下，可能需要在戰鬥中使用。",
-        "en": "Curios--special items are gathered here after sorting; under particular circumstances, some must be used in combat.",
+        "en": "Curios--special items go here once sorted. In certain situations, you'll need to use them right in the middle of battle.",
         "mask_bottom_bar": true
       },
       {
@@ -446,14 +446,14 @@
         "start_frame": 5145,
         "end_frame": 5180,
         "zh": "二師哥，這樣子行嗎？",
-        "en": "Second Senior Brother, was that alright?",
+        "en": "Qianyang, was that all right?",
         "mask_bottom_bar": true
       },
       {
         "start_frame": 5185,
         "end_frame": 5245,
         "zh": "嗯～就是這樣，妳做的很好！只要多加熟練就沒問題了...",
-        "en": "That's the way--you did wonderfully! A little more practice and you'll have it down pat.",
+        "en": "That's the way--you did wonderfully! A little more practice and it'll be second nature.",
         "mask_bottom_bar": true
       }
     ],
@@ -497,7 +497,7 @@
         "start_frame": 770,
         "end_frame": 885,
         "zh": "然後會回到地圖上，再將手移動到，要使用這個物品的地方...",
-        "en": "You will then return to the field map; move the hand cursor to the spot where you want to use the item...",
+        "en": "Then you'll return to the field map--move the hand cursor over the spot where you want to use the item...",
         "mask_bottom_bar": true
       },
       {
@@ -567,7 +567,7 @@
         "start_frame": 2300,
         "end_frame": 2535,
         "zh": "這裡是醫療系咒術，喔～有了，小師妹...妳最拿手的氣癒之術就放在這兒。",
-        "en": "Here are Healing spells--aha, Junior Sister, your signature Qi Mend is right here.",
+        "en": "Here are Healing spells--aha, Huangjun, your signature Qi Mend is right here.",
         "mask_bottom_bar": true
       },
       {
@@ -637,14 +637,14 @@
         "start_frame": 3980,
         "end_frame": 4065,
         "zh": "這樣就陣型的布置就完成了，像這樣，後列的人就可以得到前列的保護，這就是陣型的基本型式。",
-        "en": "And our formation is set! Those in the rear row are shielded by the vanguard--that is the essence of formation tactics.",
+        "en": "And our formation is set! The front row shields everyone in the back--that's the foundation of formation tactics.",
         "mask_bottom_bar": true
       },
       {
         "start_frame": 4070,
         "end_frame": 4215,
         "zh": "寰神譜第七篇『紀錄』，搜羅了所有已經發現的線索，不論何時何地，都是一個不可或缺的好幫手。",
-        "en": "Chapter Seven, Journal, gathers every clue you have uncovered--an indispensable guide wherever your journey leads.",
+        "en": "Chapter Seven, Journal, gathers every clue you've uncovered--an indispensable companion wherever the road leads.",
         "mask_bottom_bar": true
       },
       {
@@ -667,21 +667,21 @@
         "start_frame": 15,
         "end_frame": 195,
         "zh": "殷大哥...我現在就示範一次煉化的過程給你看。首先...得找個比較安靜，而且不大會受到打擾的地方，像客棧的廂房，只要跟掌櫃的吩咐一下，就不會有人來吵，也算是適合煉化的地方...",
-        "en": "Brother Yin... let me show you how Alchemy works. First, find a quiet place free from interruption--an inn chamber works nicely once you let the innkeeper know.",
+        "en": "Qianyang... let me show you how Alchemy works. First, find a quiet place where no one will bother you--an inn chamber works nicely once you let the innkeeper know.",
         "mask_bottom_bar": true
       },
       {
         "start_frame": 200,
         "end_frame": 285,
         "zh": "然後將要煉化的物品準備好，就可以開始進行煉化了...",
-        "en": "Once the items you wish to transmute are ready, you can begin Alchemy.",
+        "en": "Once you've got the items you want to transmute ready, you can start.",
         "mask_bottom_bar": true
       },
       {
         "start_frame": 405,
         "end_frame": 495,
         "zh": "先看看身上有些什麼東西，嗯～八卦盤，這個不能煉化...",
-        "en": "First let's check what we have on hand. Hmm--the Eight-Trigram Disk cannot be transmuted...",
+        "en": "First let's see what we've got on hand. Hmm--the Eight-Trigram Disk can't be transmuted...",
         "mask_bottom_bar": true
       },
       {
@@ -702,7 +702,7 @@
         "start_frame": 750,
         "end_frame": 855,
         "zh": "藥品也還有不少，應該不缺材料了，好～開始了！！！",
-        "en": "Plenty of medicines left too--no shortage of materials! Alright, here we go!",
+        "en": "Plenty of medicines left too--no shortage of materials! All right, here we go!",
         "mask_bottom_bar": true
       },
       {
@@ -730,7 +730,7 @@
         "start_frame": 1230,
         "end_frame": 1350,
         "zh": "再三確定以後，把東西放進渾元盤，然後催動元味真炁...",
-        "en": "Once you are sure, place both into the Hunyuan Disk and channel your primordial true qi...",
+        "en": "Once you're sure, drop both into the Hunyuan Disk and channel your primordial true qi...",
         "mask_bottom_bar": true
       },
       {
@@ -918,7 +918,7 @@
         "start_frame": 1945,
         "end_frame": 2055,
         "zh": "竟是透體冰涼的兀自顫抖著",
-        "en": "she realized she was chilled to the bone, trembling uncontrollably.",
+        "en": "she found herself chilled to the bone, trembling without cease.",
         "mask_bottom_bar": true
       },
       {
@@ -946,7 +946,7 @@
         "start_frame": 2485,
         "end_frame": 2565,
         "zh": "看似陌生　細看卻熟悉的樣……",
-        "en": "A stranger at first glance, yet strangely familiar upon a closer look...",
+        "en": "A stranger at first glance, yet deeply familiar upon a closer look...",
         "mask_bottom_bar": true
       },
       {

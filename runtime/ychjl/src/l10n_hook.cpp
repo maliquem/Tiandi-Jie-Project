@@ -17,7 +17,14 @@ alignas(16) uint8_t g_activeVwfWidths[256] = {};
 bool g_vwfTableInitialized = false;
 
 // Immortal heap allocations so redirected string pointers remain valid for process lifetime without atexit races.
+struct ExePtrToggleSlot {
+    uint8_t* addr;
+    uint32_t origVal;
+    uint32_t enVal;
+    bool isCode;
+};
 std::vector<std::unique_ptr<std::string>>* g_immortalExeStrings = nullptr;
+std::vector<ExePtrToggleSlot>* g_exePtrSlots = nullptr;
 std::wstring g_localizedWindowTitleW;
 
 void ensure_vwf_table_initialized() {
@@ -560,6 +567,82 @@ bool apply_ychjl_exe_strings(
     if (!pendingTitleW.empty()) {
         g_localizedWindowTitleW = std::move(pendingTitleW);
     }
+    if (!g_exePtrSlots) {
+        g_exePtrSlots = new std::vector<ExePtrToggleSlot>();
+    }
+    for (const auto& w : writes) {
+        g_exePtrSlots->push_back({w.addr, w.expectedOld, newPtrs[w.overrideIdx], w.isCode});
+    }
+    return true;
+}
+
+bool set_ychjl_exe_strings_enabled(bool enableEn) {
+    if (!g_exePtrSlots || g_exePtrSlots->empty()) return false;
+    for (const auto& s : *g_exePtrSlots) {
+        DWORD oldProt = 0;
+        const DWORD newProt = s.isCode ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
+        if (!VirtualProtect(s.addr, 4u, newProt, &oldProt)) return false;
+        const uint32_t val = enableEn ? s.enVal : s.origVal;
+        std::memcpy(s.addr, &val, 4u);
+        DWORD dummy = 0;
+        VirtualProtect(s.addr, 4u, oldProt, &dummy);
+        if (s.isCode) {
+            FlushInstructionCache(GetCurrentProcess(), s.addr, 4u);
+        }
+    }
+    return true;
+}
+
+bool set_ychjl_char_spacing_enabled(HMODULE mainExe, bool compactAscii, std::string* outReason) {
+    // Verified `push 0x05` (6A 05) DrawMsg letter-spacing arguments in RPG.exe (CRC32 0x96F835A0).
+    // English .MSG lines are wrapped to <=575 px with extra=0; original +5 px per char overflows
+    // bufW=984 (e.g. Mp0000.msg "It's no use..." -> 124+569+59*5=988) and triggers ECX=0 underflow in 0x0044E93D.
+    static constexpr uint32_t kSpacingPushRvas[3] = {0x0020CBu, 0x0048B0u, 0x0049CEu};
+    const IMAGE_NT_HEADERS32* nt = nullptr;
+    size_t imageSize = 0;
+    if (!validate_loaded_pe32(mainExe, nt, imageSize, outReason)) {
+        return false;
+    }
+    auto* base = reinterpret_cast<uint8_t*>(mainExe);
+    for (uint32_t rva : kSpacingPushRvas) {
+        if (!range_within(rva, 2u, imageSize) ||
+            base[rva] != 0x6Au ||
+            (base[rva + 1u] != 0x05u && base[rva + 1u] != 0x00u)) {
+            if (outReason) {
+                char buf[160];
+                std::snprintf(buf, sizeof(buf), "Char-spacing push site RVA 0x%06X mismatch", rva);
+                *outReason = buf;
+            }
+            return false;
+        }
+    }
+    const uint8_t targetImm = compactAscii ? 0x00u : 0x05u;
+    uint8_t prevImm[3] = {};
+    for (size_t i = 0; i < 3u; ++i) {
+        prevImm[i] = base[kSpacingPushRvas[i] + 1u];
+    }
+    for (size_t i = 0; i < 3u; ++i) {
+        uint8_t* immPtr = base + kSpacingPushRvas[i] + 1u;
+        DWORD oldProt = 0;
+        if (!VirtualProtect(immPtr, 1u, PAGE_EXECUTE_READWRITE, &oldProt)) {
+            for (size_t r = 0; r < i; ++r) {
+                uint8_t* rbPtr = base + kSpacingPushRvas[r] + 1u;
+                DWORD rbProt = 0;
+                if (VirtualProtect(rbPtr, 1u, PAGE_EXECUTE_READWRITE, &rbProt)) {
+                    *rbPtr = prevImm[r];
+                    DWORD dummy = 0;
+                    VirtualProtect(rbPtr, 1u, rbProt, &dummy);
+                    FlushInstructionCache(GetCurrentProcess(), rbPtr, 1u);
+                }
+            }
+            if (outReason) *outReason = "VirtualProtect failed on char-spacing push site";
+            return false;
+        }
+        *immPtr = targetImm;
+        DWORD dummy = 0;
+        VirtualProtect(immPtr, 1u, oldProt, &dummy);
+        FlushInstructionCache(GetCurrentProcess(), immPtr, 1u);
+    }
     return true;
 }
 
@@ -567,7 +650,8 @@ bool apply_ychjl_exe_strings_from_file(
     HMODULE mainExe,
     const std::string& jsonPath,
     std::string* outReason) {
-    std::ifstream ifs(jsonPath, std::ios::binary);
+    const std::wstring jsonPathW = utf8_to_wstring(jsonPath);
+    std::ifstream ifs(jsonPathW.c_str(), std::ios::binary);
     if (!ifs) {
         if (outReason) *outReason = "Localized EXE string table not found: " + jsonPath;
         return false;

@@ -10,7 +10,7 @@
 - **Leitmotifs:** Heaven and Earth Calamity (天地劫) — cyclical tribulation fracturing the boundary between divine and demonic realms; The Sword and the Not-Sword (劍與非劍) — true mastery transcends steel and bloodline; a blade reflects the wielder's heart; Lineage vs. Redemption — heirs of cursed bloodlines (Yin Jianping / Sword Evil; Feng Hanyue / Four Symbols Sect; Xiahou Yi's bitter past) forging their own fate; The Five Souls (五魂: Xun, Lie, Shen, Mo, Hun) — spiritual resonance binding martial skill, sorcery, and mortal destiny; Heaven and Earth Calamity (天地劫) and the Heavenly Seal Array Huan Shen Jie (寰神結) -- cosmic reckoning demanding mortal sacrifice to bind the divine sword; The Nine-Rites Sovereign Sword (九儀天尊劍) and the twin Sword Mounds (陽之劍塚 / 陰之劍塚) -- ancient relics awakening hidden ambition across the Three Realms; Origins of Sword Evil (殷千煬 / 劍邪) and Youji (朧夜 / 幽姬) -- the fateful romance that births Yin Jianping and sets the events of Shenmo Zhizun Zhuan in motion
 - **Contrações (EN):** Allow natural contractions in casual speech (Yin Qianyang with close companions, Xiao Hao, Yan Mingrong, Shuangshuang/Long Ye in playful moments, townsfolk/innkeepers); avoid contractions for formal elders (Fang Zhenyue, Ying Fengren, Wu Yingzhong, Situ Ying, Taiyuan Yinyi, Master Jingchen, Spirit of the Yellow Emperor, Underworld generals, ancient incantations, and elevated Xianxia narration).
 - **Registro / Tratamento (PT-BR):** N/A (target language locked to EN only for Tiandi Jie Project).
-- **Honoríficos CJK:** Translate CJK wuxia honorifics idiomatically into natural English martial-world equivalents rather than raw pinyin suffixes: 師父 -> Master, 掌門 -> Sect Leader / Grandmaster, 師兄 -> Senior Brother, 二師兄 -> Second Senior Brother, 師姐 -> Senior Sister, 師妹 -> Junior Sister, 少俠 -> Young Master / Young Hero, 姑娘 -> Miss / Lady, 前輩 -> Senior / Elder, 齋女 -> Saintess, 大師 -> Master (monk), 在下 -> I / your humble servant. Preserve full Chinese names in Surname + Given Name order (Yin Qianyang, Gao Huangjun, Xiao Hao, Qu Muzhi, Fang Zhenyue, Wu Yingzhong, Yan Mingrong, Han Wusha) using standard Pinyin without tone marks.
+- **Honoríficos CJK:** Render CJK wuxia address as natural, idiomatic English -- never as literal kinship or sect-rank titles. Fellow Tianxuan disciples and companions (大師兄, 二師兄 / 二師哥, 師兄, 師弟, 師姐, 師妹) address each other by given name or full name in dialogue (Yin Qianyang -> 'Qianyang', Gao Huangjun -> 'Huangjun', Ying Fengren -> 'Fengren' or 'Ying Fengren', Xiao Hao, Xiao Luo); tone, contractions and phrasing carry seniority, warmth or rivalry. Explain sect rank only in third-person exposition ('Master Fang's second disciple', 'the eldest of us'). Elders and leaders: 師父 -> Master; 掌門 -> Sect Leader / Grandmaster; 師叔 / 師伯 -> Master <Surname> or Elder <Surname>; 前輩 -> Elder / Master <Surname>; 少俠 -> young hero / young master; 姑娘 -> miss / my lady, or simply the name between intimates; 齋女 -> Saintess; 大師 -> Master (monk). Self-reference 在下 / 小妹 / 弟子 -> plain 'I' (courtesy carried by phrasing). Set phrases: 請多指教 / 多多教導 -> 'Don't hold back', 'Show me what I'm missing'. Preserve full Chinese names in Surname + Given Name order (Yin Qianyang, Gao Huangjun, Xiao Hao, Qu Muzhi, Fang Zhenyue, Wu Yingzhong, Yan Mingrong, Han Wusha) using standard Pinyin without tone marks.
 
 ## Guia de Prosa
 
@@ -21,7 +21,7 @@
    - Shangguan Yuan (上官遠): boisterous, blunt, hearty veteran constable; uses natural contractions and tactical bravado.
    - Xianyu Chao (鮮于超): gruff, laconic, world-weary immortal bound by the Blood-Chain (血鎖鍊); plain candor with dry humor.
    - Zifeng (紫楓): poised, luminous celestial elegance; speaks with calm authority on the Three Realms and heavenly law (no contractions).
-   - Zhenyin (真胤): serene esoteric Buddhist warrior-monk; humble ('this humble monk' / 貧僧), compassionate yet unyielding (no contractions).
+   - Zhenyin (真胤): serene esoteric Buddhist warrior-monk; humble in tone (貧僧 -> 'I', with monastic courtesy), compassionate yet unyielding (no contractions).
    - Han Qianxiu (韓千秀): spirited, decisive, warm-hearted twin-ring fighter; brisk natural cadence.
    - Yan Mingrong (燕明蓉): bright, playful, courageous Kunlun disciple; lively contractions.
    - Xiahou Yi (夏侯儀): trilogy-spanning dark sorcerer (protagonist of prequel ychjl, scarred veteran in smzz); bitter, sardonic, haunted by past loss, sharp intelligence with concealed empathy.
@@ -30,6 +30,7 @@
 3. Martial arts & spell names: evocative, concise English honoring Yin-Yang, Five Elements, and Five Souls cosmology; keep full literary form in dialogue and disciplined <= 10 B form in .DAT tables.
 4. Punctuation & pacing: normalize ellipses to exact 3 dots (`...`), keep dramatic cadence and crisp tactical imperatives in stage briefings.
 5. Physical UI discipline: portrait dialogue <= 184 px (30 ASCII cols @ 6 px, 4 lines/page); full system boxes <= 297 px (49 ASCII cols); fixed .DAT names <= 10 B; .DAT descs <= 60 B (space-padded wrap at col 42); SDES titles <= 24 B (144 px); SDES win/lose <= 52 B (space-padded wrap at col 26); STA_SCR <= 23 B.
+6. Natural address & anti-translationese: follow the CJK honorifics policy -- names between peers and fellow disciples, natural titles for elders, plain 'I' for humble self-reference. Smooth compressed or choppy Chinese clauses into complete, speakable English sentences instead of mirroring source syntax; keep deliberate terseness only where it is characterization.
 [Game] OVERRIDE FOR HSJ (2002): Follow ONLY this [Game] section for hsj; disregard any [Series] smzz-specific cast or 1999 SRPG/184 px/<=10 B rules inherited from series.redb.
 1. Elevated yet crisp Wuxia/Xianxia English: balance classical martial-arts gravitas with vivid, readable 2002 RPG dialogue. Never slip into modern slang, anachronisms, or stiff machine-literal calques.
 2. Distinct speaker register (verified from Sys.DAT::NAMELIST.LIS):
@@ -40,7 +41,7 @@
    - Qu Muzhi (瞿牧之): scholarly, analytical, courteous tactician; measured phrasing with dry wit.
    - Wu Yingzhong / Sword Saint (武英仲 / 劍聖): serene, incisive, commanding legendary swordsman (no contractions).
    - Fang Zhenyue (方震岳): austere, stern Tianxuan Sect Grandmaster; formal orthodoxy (no contractions).
-   - Ying Fengren (應奉仁): proud, calculating Tianxuan Senior Brother; clipped, formal ambition.
+   - Ying Fengren (應奉仁): proud, calculating eldest Tianxuan disciple (大師兄); clipped, formal ambition.
    - Situ Ying (司徒纓) & Ge Yunyi (葛雲衣): serene, solemn Saintesses (齋女) speaking with divine clarity (no contractions).
    - Taiyuan Yinyi (太淵隱逸): lofty, eccentric Daoist hermit healer of Taixuan Valley.
    - Yan Mingrong (燕明蓉): bright, lively, courageous young Kunlun disciple bonded with the spirit fox; natural contractions.
@@ -50,6 +51,7 @@
 3. Martial arts, item, and spell names: evocative, concise English aligned with the Tiandi Jie shared series glossary (188 locked trilogy terms); honor strict byte caps in Multimedia/public/*.ENC tables (19 B for Ail2/Api/Firttech/Magiccon names, 31 B for Battlegb names).
 4. Punctuation & pacing: normalize ellipses to exact 3 dots (`...`), preserve dramatic pause rhythm with inline `/s` and `/n` tags, and keep quest prompts (`PROMPT.LST`) crisp and scannable on a single line.
 5. Physical UI discipline (640x480, font20/sfont20/Font24): `.MSG` dialogue <= 500 px/line; `NAMELIST.LIS` <= 140 px (1 line); `PROMPT.LST` <= 480 px (1 line); `.ENC` fixed slots `Ail2` name <= 19 B / desc <= 299 B, `Api` name <= 19 B, `Firttech` name <= 19 B / desc <= 107 B, `Magiccon` name <= 19 B, `Battlegb` name <= 31 B.
+6. Natural address & anti-translationese: follow the CJK honorifics policy -- names between peers and fellow disciples, natural titles for elders, plain 'I' for humble self-reference. Smooth compressed or choppy Chinese clauses into complete, speakable English sentences instead of mirroring source syntax; keep deliberate terseness only where it is characterization.
 
 ## Regras Técnicas
 
@@ -83,7 +85,7 @@
 | `司徒纓` | Situ Ying | Situ Ying | - | jogo | Divine, solemn Shenque Saintess | 本宮 / 我 | Heavenly Mandate, Three Realms balance, grave compassion and ritual authority / Solemn, serene, prophetic; never uses contractions |
 | `太淵隱逸` | Taiyuan Yinyi | Taiyuan Yinyi | - | jogo | Eccentric, lofty Daoist hermit | 老夫 / 貧道 | Medicine, alchemy, Daoist detachment, caustic remarks masking deep kindness / Aloof, whimsical, abrupt; avoids contractions |
 | `憾天` | Hantian | Hantian | - | jogo | Ancient, apocalyptic demon lord | 吾 | Cosmic ruin, primordial defiance, archaic Xianxia pronouncements / Booming, primordial, wrathful; never uses contractions |
-| `應奉仁` | Ying Fengren | Ying Fengren | - | jogo | Formal, proud, ambitious senior brother | 我 / 師兄 / 在下 | Sect hierarchy, duty, subtle jealousy and veiled ambition toward Yin Qianyang / Clipped, coldly courteous, calculating; avoids contractions |
+| `應奉仁` | Ying Fengren | Ying Fengren | - | jogo | Formal, proud, ambitious eldest disciple | 我 / 師兄 / 在下 | Sect hierarchy, duty, subtle jealousy and veiled ambition toward Yin Qianyang / Clipped, coldly courteous, calculating; avoids contractions |
 | `方震岳` | Fang Zhenyue | Fang Zhenyue | - | jogo | Austere, strict Tianxuan Grandmaster | 本座 / 老夫 / 我 | Sect discipline, orthodoxy vs. demonic heresy, stern paternal authority / Stern, deliberate, formal orthodoxy; never uses contractions |
 | `朧夜` | Long Ye | Long Ye | - | jogo | Playful and teasing as Shuangshuang; deeply dignified and melancholic as Nether Maiden Long Ye | 我 / 人家 (playful as Shuangshuang) | Witty, enigmatic, archaic Underworld resonance when revealing her true identity; fierce devotion beneath sorrow / Lively and quick as Shuangshuang with playful contractions; measured, lyrical, and poignant as Long Ye with rare contractions |
 | `武英仲` | Wu Yingzhong | Wu Yingzhong | - | jogo | Serene, incisive, commanding master | 吾 / 老夫 / 我 | Spare sword-master philosophy, quiet gravity, penetrating moral clarity / Calm, authoritative, unhurried; never uses contractions |

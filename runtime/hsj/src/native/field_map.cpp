@@ -15,6 +15,27 @@ constexpr size_t kMpmpSciRecordSize = 1139u;
 constexpr size_t kNpSciRecordSize = 551u;
 constexpr int kSf2PivotX = 320;
 constexpr int kSf2PivotY = 260;
+constexpr int kNpcSolidRadiusX = 14;
+constexpr int kNpcSolidRadiusY = 8;
+
+void parse_sci_anim_desc(const uint8_t* rec, FieldActor& a) {
+    int16_t ox = 0, oy = 0;
+    std::memcpy(&ox, rec + 0x6Cu, 2u);
+    std::memcpy(&oy, rec + 0x6Eu, 2u);
+    if (ox != 0 || oy != 0) {
+        a.drawOffX = ox;
+        a.drawOffY = oy;
+    } else {
+        a.drawOffX = -kSf2PivotX;
+        a.drawOffY = -kSf2PivotY;
+    }
+    a.animDirSlots = rec[0xDFu];
+    a.standBase = rec[0xE2u];
+    a.standLen = rec[0xE3u];
+    a.walkBase = rec[0xE4u];
+    a.walkLen = rec[0xE5u];
+    a.hasShadow = rec[0xEEu];
+}
 
 std::string read_cstr_raw_span(const uint8_t* ptr, size_t maxBytes) {
     size_t len = 0;
@@ -83,15 +104,21 @@ void FieldMap::clear() {
     m_mapW = 0;
     m_mapH = 0;
     m_backdrop16.clear();
+    m_walkCollisionMask.clear();
+    m_foregroundMask.clear();
     m_jpgAssetId = UINT32_MAX;
     m_jpgTileCache.clear();
-    m_bgSf2.reset();
-    m_maskSf2.reset();
     m_spriteCache.clear();
     m_player = FieldActor{};
     m_npcs.clear();
     m_camX = 0;
     m_camY = 0;
+    m_prevCamX = 0;
+    m_prevCamY = 0;
+    m_subPixelCamX = 0.0f;
+    m_subPixelCamY = 0.0f;
+    m_camInterpInit = false;
+    m_interpSnapshotted = false;
     m_cameraFollowPlayer = true;
     m_animCounter = 0;
 }
@@ -179,10 +206,16 @@ bool FieldMap::load_map(
     }
 
     if (!chosen->bgSf2.empty()) {
-        m_bgSf2 = load_cached_map_sf2(vfs, chosen->bgSf2);
+        if (auto bgSf2 = load_cached_map_sf2(vfs, chosen->bgSf2)) {
+            // Pre-rasterize MB*.SF2 across all anims/subframes directly into O(1) collision mask.
+            bgSf2->rasterize_opaque_mask(m_mapW, m_mapH, m_walkCollisionMask, true);
+        }
     }
     if (!chosen->maskSf2.empty()) {
-        m_maskSf2 = load_cached_map_sf2(vfs, chosen->maskSf2);
+        if (auto maskSf2 = load_cached_map_sf2(vfs, chosen->maskSf2)) {
+            // Pre-rasterize MK*.SF2 across all anims/subframes directly into foreground occlusion mask.
+            maskSf2->rasterize_opaque_mask(m_mapW, m_mapH, m_foregroundMask, false);
+        }
     }
 
     m_eveEntryName = base_name_only(chosen->evePath);
@@ -214,6 +247,7 @@ bool FieldMap::load_map(
             a.triggerKind = rec[0x73u];
             a.dir = static_cast<int>(rec[0x74u]) & 7;
             a.sf2Entry = base_name_only(read_cstr_raw_span(rec + 0x7Bu, 0x60u));
+            parse_sci_anim_desc(rec, a);
             a.visible = (initVis != 0u) && (i >= npvfl.size() || npvfl[i] != 0u);
             a.isPlayer = false;
             // NP*.SCI trigger group ID is 1-based: touch portals (kind==4) use +0xEA, talk NPCs (kind==3) use +0xEB.
@@ -249,7 +283,9 @@ bool FieldMap::load_map(
         if (leaderCharId > 0 && static_cast<size_t>(leaderCharId + 1) < cnt) {
             pick = static_cast<size_t>(leaderCharId + 1);
         }
-        const std::string sf2Rel = base_name_only(read_cstr_raw_span(mainNpcBytes.data() + pick * kNpSciRecordSize + 0x7Bu, 0x60u));
+        const uint8_t* pRec = mainNpcBytes.data() + pick * kNpSciRecordSize;
+        parse_sci_anim_desc(pRec, m_player);
+        const std::string sf2Rel = base_name_only(read_cstr_raw_span(pRec + 0x7Bu, 0x60u));
         std::vector<uint8_t> pSf2Bytes;
         if (!sf2Rel.empty() && vfs.read_archive_entry("Sys/Sys.DAT", sf2Rel, pSf2Bytes)) {
             auto sp = std::make_shared<Sf2Sprite>();
@@ -261,6 +297,13 @@ bool FieldMap::load_map(
         }
     }
 
+    int safeX = m_player.x, safeY = m_player.y;
+    if (!can_stand_at(safeX, safeY, true) && find_nearest_walkable(safeX, safeY, safeX, safeY, 256)) {
+        m_player.x = safeX;
+        m_player.y = safeY;
+    }
+
+    snap_interpolation();
     return true;
 }
 
@@ -269,43 +312,110 @@ bool FieldMap::is_walkable(int mapX, int mapY) const {
         mapY < 48 || mapY >= std::max(48, m_mapH - 16)) {
         return false;
     }
-    if (!m_bgSf2 || m_bgSf2->frame_count() == 0u) return true;
-    int ox = 0, oy = 0;
-    uint32_t fi = 0u;
-    if (const Sf2AnimRecord* ar = m_bgSf2->get_anim(0u); ar && !ar->subframes.empty()) {
-        fi = ar->subframes[0].frameIdx;
-        ox = ar->subframes[0].dx;
-        oy = ar->subframes[0].dy;
+    if (m_walkCollisionMask.empty()) return true;
+    return m_walkCollisionMask[static_cast<size_t>(mapY) * static_cast<size_t>(m_mapW) + static_cast<size_t>(mapX)] == 0u;
+}
+
+bool FieldMap::is_fg_occluded(int mapX, int mapY) const {
+    if (m_foregroundMask.empty() || mapX < 0 || mapX >= m_mapW || mapY < 0 || mapY >= m_mapH) {
+        return false;
     }
-    const Sf2DecodedFrame* fr = const_cast<Sf2Sprite*>(m_bgSf2.get())->get_frame(fi);
-    if (!fr) return true;
-    const int lx = mapX - ox;
-    const int ly = mapY - oy;
-    if (lx < 0 || lx >= fr->pixelW || ly < 0 || ly >= fr->pixelH) return true;
-    // MB*.SF2 opaque pixels (0x001F blue) mark non-walkable collision walls/obstacles.
-    return fr->opaque[static_cast<size_t>(ly) * static_cast<size_t>(fr->gridW) + static_cast<size_t>(lx)] == 0u;
+    return m_foregroundMask[static_cast<size_t>(mapY) * static_cast<size_t>(m_mapW) + static_cast<size_t>(mapX)] != 0u;
+}
+
+bool FieldMap::is_near_touch_portal(int mapX, int mapY, int radiusPx) const {
+    const int r2 = radiusPx * radiusPx;
+    for (const auto& a : m_npcs) {
+        if (!a.visible || a.triggerKind != 4u) continue;
+        const int dx = a.x - mapX;
+        const int dy = a.y - mapY;
+        if (dx * dx + dy * dy <= r2) return true;
+    }
+    return false;
+}
+
+bool FieldMap::is_blocked_by_solid_npc(int mapX, int mapY, int ignoreX, int ignoreY) const {
+    for (const auto& npc : m_npcs) {
+        if (!npc.visible || npc.isInvisibleMask || npc.triggerKind == 4u || !npc.sprite) continue;
+        // Skip blocking for NPCs whose bounding sprite is a wide map prop (e.g. nn0309-02 896px backdrop prop).
+        if (npc.sprite->canvas_width() > 160 || npc.sprite->canvas_height() > 200) continue;
+        const bool alreadyInside = (ignoreX >= 0 && ignoreY >= 0 &&
+                                    std::abs(ignoreX - npc.x) < kNpcSolidRadiusX &&
+                                    std::abs(ignoreY - npc.y) < kNpcSolidRadiusY);
+        if (alreadyInside) continue;
+        if (std::abs(mapX - npc.x) < kNpcSolidRadiusX &&
+            std::abs(mapY - npc.y) < kNpcSolidRadiusY) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool FieldMap::can_stand_at(int mapX, int mapY, bool checkNpcs, int ignoreOverlapX, int ignoreOverlapY) const {
+    static constexpr int kFootOffsets[5][2] = {{0, 0}, {-4, 0}, {4, 0}, {0, -2}, {0, 2}};
+    for (const auto& off : kFootOffsets) {
+        if (!is_walkable(mapX + off[0], mapY + off[1])) return false;
+    }
+    if (checkNpcs && is_blocked_by_solid_npc(mapX, mapY, ignoreOverlapX, ignoreOverlapY)) {
+        return false;
+    }
+    return true;
+}
+
+bool FieldMap::find_nearest_walkable(int startX, int startY, int& outX, int& outY, int maxRadius) const {
+    const int sx = std::clamp(startX, 24, std::max(24, m_mapW - 24));
+    const int sy = std::clamp(startY, 48, std::max(48, m_mapH - 16));
+    if (can_stand_at(sx, sy, true)) {
+        outX = sx;
+        outY = sy;
+        return true;
+    }
+    // Expanding ring spiral search (step 4 px for speed, then verify center).
+    for (int r = 4; r <= maxRadius; r += 4) {
+        for (int dx = -r; dx <= r; dx += 4) {
+            for (int dy : {-r, r}) {
+                const int cx = sx + dx;
+                const int cy = sy + dy;
+                if (can_stand_at(cx, cy, true)) {
+                    outX = cx;
+                    outY = cy;
+                    return true;
+                }
+            }
+        }
+        for (int dy = -r + 4; dy <= r - 4; dy += 4) {
+            for (int dx : {-r, r}) {
+                const int cx = sx + dx;
+                const int cy = sy + dy;
+                if (can_stand_at(cx, cy, true)) {
+                    outX = cx;
+                    outY = cy;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 void FieldMap::set_player_position(int x, int y, int dir) {
     if (m_mapW <= 0 || m_mapH <= 0) return;
-    if (x >= 0 && x < m_mapW) m_player.x = std::clamp(x, 24, std::max(24, m_mapW - 24));
-    if (y >= 0 && y < m_mapH) m_player.y = std::clamp(y, 48, std::max(48, m_mapH - 16));
+    int tx = (x >= 0 && x < m_mapW) ? std::clamp(x, 24, std::max(24, m_mapW - 24)) : m_player.x;
+    int ty = (y >= 0 && y < m_mapH) ? std::clamp(y, 48, std::max(48, m_mapH - 16)) : m_player.y;
+    if (!can_stand_at(tx, ty, true) && !is_near_touch_portal(tx, ty, 24)) {
+        find_nearest_walkable(tx, ty, tx, ty, 256);
+    }
+    m_player.x = tx;
+    m_player.y = ty;
     if (dir >= 0) m_player.dir = dir & 7;
     m_player.moving = false;
+    m_player.isWalking = false;
+    m_player.walkHoldTicks = 0;
+    snap_interpolation();
 }
 
 void FieldMap::move_player_delta(int dx, int dy) {
     if (m_mapW <= 0 || m_mapH <= 0 || (dx == 0 && dy == 0)) return;
-    m_player.moving = false;
-    const int nx = std::clamp(m_player.x + dx, 24, std::max(24, m_mapW - 24));
-    const int ny = std::clamp(m_player.y + dy, 48, std::max(48, m_mapH - 16));
-    if (is_walkable(nx, ny)) {
-        m_player.x = nx;
-        m_player.y = ny;
-    } else {
-        if (dx != 0 && is_walkable(nx, m_player.y)) m_player.x = nx;
-        if (dy != 0 && is_walkable(m_player.x, ny)) m_player.y = ny;
-    }
     if (dx > 0 && dy == 0) m_player.dir = 2;
     else if (dx < 0 && dy == 0) m_player.dir = 6;
     else if (dx == 0 && dy > 0) m_player.dir = 0;
@@ -314,7 +424,50 @@ void FieldMap::move_player_delta(int dx, int dy) {
     else if (dx < 0 && dy > 0) m_player.dir = 7;
     else if (dx > 0 && dy < 0) m_player.dir = 3;
     else if (dx < 0 && dy < 0) m_player.dir = 5;
-    ++m_player.walkAnimTick;
+
+    const int startX = m_player.x;
+    const int startY = m_player.y;
+    const int targetX = std::clamp(startX + dx, 24, std::max(24, m_mapW - 24));
+    const int targetY = std::clamp(startY + dy, 48, std::max(48, m_mapH - 16));
+
+    // Allow stepping off a pixel if spawned directly against an edge without getting permanently stuck.
+    auto can_enter = [&](int nx, int ny) -> bool {
+        if (!is_walkable(nx, ny)) return false;
+        if (is_blocked_by_solid_npc(nx, ny, startX, startY)) return false;
+        if (can_stand_at(nx, ny, false)) return true;
+        // If starting footprint was already brushing a wall, permit moves that stay strictly walkable at center.
+        return !can_stand_at(startX, startY, false);
+    };
+
+    // Sweep 1 pixel at a time so thin 1-2px MB*.SF2 outlines can never be tunneled through.
+    const int steps = std::max(std::abs(targetX - startX), std::abs(targetY - startY));
+    int curX = startX;
+    int curY = startY;
+    for (int s = 1; s <= steps; ++s) {
+        const int goalX = startX + ((targetX - startX) * s) / steps;
+        const int goalY = startY + ((targetY - startY) * s) / steps;
+        const int sx = (goalX > curX) ? 1 : ((goalX < curX) ? -1 : 0);
+        const int sy = (goalY > curY) ? 1 : ((goalY < curY) ? -1 : 0);
+        if (sx == 0 && sy == 0) continue;
+        if (can_enter(curX + sx, curY + sy)) {
+            curX += sx;
+            curY += sy;
+        } else if (sx != 0 && can_enter(curX + sx, curY)) {
+            curX += sx;
+        } else if (sy != 0 && can_enter(curX, curY + sy)) {
+            curY += sy;
+        } else {
+            break;
+        }
+    }
+
+    m_player.x = curX;
+    m_player.y = curY;
+    if (curX != startX || curY != startY) {
+        m_player.isWalking = true;
+        m_player.walkHoldTicks = 3;
+        ++m_player.walkAnimTick;
+    }
 }
 
 void FieldMap::set_player_click_target(int screenX, int screenY) {
@@ -324,7 +477,105 @@ void FieldMap::set_player_click_target(int screenX, int screenY) {
     m_player.moving = true;
 }
 
+void FieldMap::resolve_actor_anim_range(const FieldActor& a, uint32_t& outBase, uint32_t& outLen) const {
+    outBase = 0u;
+    outLen = 1u;
+    if (!a.sprite) return;
+    const uint32_t animCnt = a.sprite->anim_count();
+    if (animCnt == 0u) return;
+
+    const bool walking = (a.isWalking || a.scriptMoveTicks > 0);
+    const uint32_t dir = static_cast<uint32_t>(a.dir & 7);
+    const uint32_t dirSlot = (a.animDirSlots > 0u) ? ((static_cast<uint32_t>(a.animDirSlots) * dir) >> 3) : 0u;
+
+    if (walking && a.walkLen > 0u) {
+        const uint32_t base = static_cast<uint32_t>(a.walkBase) + dirSlot * static_cast<uint32_t>(a.walkLen);
+        if (base < animCnt) {
+            outBase = base;
+            outLen = std::min<uint32_t>(a.walkLen, animCnt - base);
+            return;
+        }
+    }
+
+    if (a.standLen > 0u) {
+        const uint32_t base = static_cast<uint32_t>(a.standBase) + dirSlot * static_cast<uint32_t>(a.standLen);
+        if (base < animCnt) {
+            outBase = base;
+            outLen = std::min<uint32_t>(a.standLen, animCnt - base);
+            return;
+        }
+    }
+
+    if (animCnt >= 9u) {
+        outBase = std::min<uint32_t>(1u + dir, animCnt - 1u);
+        outLen = 1u;
+    } else if (animCnt >= 2u) {
+        // Prefer anim[1] when anim[0] is empty sentinel.
+        const Sf2AnimRecord* ar0 = a.sprite->get_anim(0u);
+        outBase = (ar0 && ar0->subframes.empty()) ? 1u : 0u;
+        outLen = 1u;
+    } else {
+        outBase = 0u;
+        outLen = 1u;
+    }
+}
+
+uint32_t FieldMap::resolve_actor_anim_index(const FieldActor& a) const {
+    if (!a.sprite || a.sprite->anim_count() == 0u) return 0u;
+    uint32_t base = 0u, len = 1u;
+    resolve_actor_anim_range(a, base, len);
+    const uint32_t step = (len > 1u) ? (a.animStepOffset % len) : 0u;
+    return std::min<uint32_t>(base + step, a.sprite->anim_count() - 1u);
+}
+
+void FieldMap::advance_actor_anim_25hz(FieldActor& a) {
+    if (!a.sprite || a.sprite->anim_count() == 0u) return;
+    uint32_t base = 0u, len = 1u;
+    resolve_actor_anim_range(a, base, len);
+    if (base != a.lastAnimBase || len != a.lastAnimLen) {
+        a.lastAnimBase = base;
+        a.lastAnimLen = len;
+        a.animStepOffset = 0u;
+        a.animTickAccum = 0u;
+        return;
+    }
+    if (len <= 1u) return;
+    const uint32_t curIdx = std::min<uint32_t>(base + (a.animStepOffset % len), a.sprite->anim_count() - 1u);
+    const Sf2AnimRecord* ar = a.sprite->get_anim(curIdx);
+    const uint32_t dur = (ar && ar->durationTicks > 0u) ? ar->durationTicks : 3u;
+    ++a.animTickAccum;
+    while (a.animTickAccum >= dur) {
+        a.animTickAccum -= dur;
+        a.animStepOffset = (a.animStepOffset + 1u) % len;
+    }
+}
+
+void FieldMap::begin_tick_25hz() {
+    m_prevCamX = m_camX;
+    m_prevCamY = m_camY;
+    m_camInterpInit = true;
+    snap_actor_interp(m_player);
+    for (auto& npc : m_npcs) {
+        snap_actor_interp(npc);
+    }
+    m_interpSnapshotted = true;
+}
+
+void FieldMap::snap_interpolation() {
+    m_prevCamX = m_camX;
+    m_prevCamY = m_camY;
+    m_camInterpInit = true;
+    snap_actor_interp(m_player);
+    for (auto& npc : m_npcs) {
+        snap_actor_interp(npc);
+    }
+    m_interpSnapshotted = false;
+}
+
 void FieldMap::step_actors_25hz() {
+    if (!m_interpSnapshotted) {
+        begin_tick_25hz();
+    }
     ++m_animCounter;
     if (m_player.moving) {
         const int prevX = m_player.x;
@@ -344,6 +595,20 @@ void FieldMap::step_actors_25hz() {
             m_player.moving = (m_player.x != prevX || m_player.y != prevY);
         }
     }
+
+    if (m_player.walkHoldTicks > 0) {
+        --m_player.walkHoldTicks;
+    } else if (!m_player.moving) {
+        m_player.isWalking = false;
+    }
+    advance_actor_anim_25hz(m_player);
+
+    for (auto& npc : m_npcs) {
+        if (!npc.visible) continue;
+        if (npc.scriptMoveTicks > 0) --npc.scriptMoveTicks;
+        advance_actor_anim_25hz(npc);
+    }
+    m_interpSnapshotted = false;
 }
 
 void FieldMap::update_camera(int viewW, int viewH) {
@@ -376,6 +641,12 @@ void FieldMap::update_camera(int viewW, int viewH) {
     } else {
         m_camY = std::clamp(m_camY, 0, m_mapH - viewH);
     }
+
+    if (!m_camInterpInit || std::abs(m_camX - m_prevCamX) > 64 || std::abs(m_camY - m_prevCamY) > 64) {
+        m_prevCamX = m_camX;
+        m_prevCamY = m_camY;
+        m_camInterpInit = true;
+    }
 }
 
 void FieldMap::set_camera_pos(int x, int y, int viewW, int viewH) {
@@ -385,6 +656,12 @@ void FieldMap::set_camera_pos(int x, int y, int viewW, int viewH) {
 
     if (m_mapH < viewH) m_camY = -((viewH - m_mapH) / 2);
     else m_camY = std::clamp(y, 0, m_mapH - viewH);
+
+    if (!m_camInterpInit || std::abs(m_camX - m_prevCamX) > 64 || std::abs(m_camY - m_prevCamY) > 64) {
+        m_prevCamX = m_camX;
+        m_prevCamY = m_camY;
+        m_camInterpInit = true;
+    }
 }
 
 void FieldMap::pan_camera_delta(int dx, int dy, int viewW, int viewH) {
@@ -404,10 +681,20 @@ FieldActor* FieldMap::find_npc(const std::string& nameOrSf2) {
 
 void FieldMap::ensure_npc(const Vfs& vfs, const std::string& nameOrSf2, int x, int y, int dir, bool visible) {
     if (FieldActor* existing = find_npc(nameOrSf2)) {
+        const int prevX = existing->x;
+        const int prevY = existing->y;
+        const bool wasVisible = existing->visible;
         if (x >= 0) existing->x = x;
         if (y >= 0) existing->y = y;
         if (dir >= 0) existing->dir = dir & 7;
+        if (existing->x != prevX || existing->y != prevY) {
+            existing->scriptMoveTicks = 12;
+        }
         existing->visible = visible;
+        if (!wasVisible || !existing->interpInit ||
+            std::abs(existing->x - existing->prevX) + std::abs(existing->y - existing->prevY) > 64) {
+            snap_actor_interp(*existing);
+        }
         return;
     }
     FieldActor a{};
@@ -417,6 +704,7 @@ void FieldMap::ensure_npc(const Vfs& vfs, const std::string& nameOrSf2, int x, i
     a.y = (y >= 0) ? y : m_player.y;
     a.dir = (dir >= 0) ? (dir & 7) : 2;
     a.visible = visible;
+    snap_actor_interp(a);
     const std::string base = base_name_only(nameOrSf2);
     if (lower_ascii(base).find(".sf2") != std::string::npos) {
         a.sf2Entry = base;
@@ -430,9 +718,17 @@ void FieldMap::ensure_npc(const Vfs& vfs, const std::string& nameOrSf2, int x, i
 
 void FieldMap::set_npc_pos_dir(const std::string& nameOrSf2, int x, int y, int dir) {
     if (FieldActor* a = find_npc(nameOrSf2)) {
+        const int prevX = a->x;
+        const int prevY = a->y;
         if (x >= 0) a->x = x;
         if (y >= 0) a->y = y;
         if (dir >= 0) a->dir = dir & 7;
+        if (a->x != prevX || a->y != prevY) {
+            a->scriptMoveTicks = 12;
+        }
+        if (!a->interpInit || std::abs(a->x - a->prevX) + std::abs(a->y - a->prevY) > 64) {
+            snap_actor_interp(*a);
+        }
     }
 }
 
@@ -520,23 +816,26 @@ std::shared_ptr<const HdPictureData> FieldMap::get_or_load_jpg_tile(
 
 void FieldMap::blit_actor_1x(
     const FieldActor& a,
+    int relX,
+    int relY,
     uint16_t* fb16,
     int viewW,
     int viewH,
     SurfacePixelFormat fmt,
     int fade32) const {
     if (!a.visible || !a.sprite) return;
-    const int baseX = a.x - m_camX - kSf2PivotX;
-    const int baseY = a.y - m_camY - kSf2PivotY;
+    const int baseX = relX + a.drawOffX;
+    const int baseY = relY + a.drawOffY;
 
-    // Frame/anim 0 is the ground shadow when anims >= 9.
     const uint32_t animCnt = a.sprite->anim_count();
     if (animCnt > 0u) {
-        if (animCnt >= 9u) {
+        const uint32_t animIdx = resolve_actor_anim_index(a);
+        const Sf2AnimRecord* ar = a.sprite->get_anim(animIdx);
+        // Only draw anim[0] shadow separately when hasShadow is set and the chosen pose does not already bundle a shadow layer.
+        if (a.hasShadow != 0u && animCnt >= 2u && animIdx != 0u && (!ar || ar->subframes.size() < 2u)) {
             a.sprite->blit_anim(0u, baseX, baseY, fb16, viewW, viewH, fmt, fade32, false, nullptr);
         }
-        const uint32_t dirAnim = std::min<uint32_t>(1u + static_cast<uint32_t>(a.dir & 7), animCnt - 1u);
-        if (a.sprite->blit_anim(dirAnim, baseX, baseY, fb16, viewW, viewH, fmt, fade32, false, nullptr)) {
+        if (a.sprite->blit_anim(animIdx, baseX, baseY, fb16, viewW, viewH, fmt, fade32, false, nullptr)) {
             return;
         }
     }
@@ -548,8 +847,8 @@ void FieldMap::blit_actor_1x(
         if (fr) {
             a.sprite->blit_to_fb(
                 fi,
-                a.x - m_camX - fr->pixelW / 2,
-                a.y - m_camY - fr->pixelH,
+                relX - fr->pixelW / 2,
+                relY - fr->pixelH,
                 fb16, viewW, viewH, fmt, fade32, false, nullptr);
         }
     }
@@ -560,36 +859,30 @@ void FieldMap::apply_foreground_occlusion_mask(
     int viewW,
     int viewH,
     SurfacePixelFormat fmt,
-    int fade32) {
-    if (!m_maskSf2 || m_maskSf2->frame_count() == 0u || !fb16 || fade32 <= 0) return;
-    int ox = 0, oy = 0;
-    uint32_t fi = 0u;
-    if (const Sf2AnimRecord* ar = m_maskSf2->get_anim(0u); ar && !ar->subframes.empty()) {
-        fi = ar->subframes[0].frameIdx;
-        ox = ar->subframes[0].dx;
-        oy = ar->subframes[0].dy;
-    }
-    const Sf2DecodedFrame* fr = m_maskSf2->get_frame(fi);
-    if (!fr) return;
+    int fade32,
+    int camX,
+    int camY) {
+    if (m_foregroundMask.empty() || !fb16 || fade32 <= 0) return;
 
     const bool is565 = (fmt == SurfacePixelFormat::Rgb565);
-    const int sx0 = std::max({0, m_camX, ox});
-    const int sy0 = std::max({0, m_camY, oy});
-    const int sx1 = std::min({m_mapW, m_camX + viewW, ox + fr->pixelW});
-    const int sy1 = std::min({m_mapH, m_camY + viewH, oy + fr->pixelH});
+    const int sx0 = std::max(0, camX);
+    const int sy0 = std::max(0, camY);
+    const int sx1 = std::min(m_mapW, camX + viewW);
+    const int sy1 = std::min(m_mapH, camY + viewH);
     if (sx0 >= sx1 || sy0 >= sy1) return;
 
-    // MK*.SF2 opaque pixels (0x03E0 green) mark foreground pillars/trees/roofs in the painted backdrop
+    // MK*.SF2 opaque pixels mark foreground pillars/trees/roofs in the painted backdrop
     // that sit in front of actors. Restoring m_backdrop16 lets both 1x actors occlude cleanly AND
     // D3D11 PSHdOverlayMain paint those foreground pillars in 4x HD!
     for (int my = sy0; my < sy1; ++my) {
-        const size_t maskRow = static_cast<size_t>(my - oy) * static_cast<size_t>(fr->gridW);
-        const uint16_t* bgRow = m_backdrop16.data() + static_cast<size_t>(my) * static_cast<size_t>(m_mapW);
-        uint16_t* dstRow = fb16 + static_cast<size_t>(my - m_camY) * static_cast<size_t>(viewW);
+        const size_t rowOff = static_cast<size_t>(my) * static_cast<size_t>(m_mapW);
+        const uint8_t* maskRow = m_foregroundMask.data() + rowOff;
+        const uint16_t* bgRow = m_backdrop16.data() + rowOff;
+        uint16_t* dstRow = fb16 + static_cast<size_t>(my - camY) * static_cast<size_t>(viewW);
         for (int mx = sx0; mx < sx1; ++mx) {
-            if (fr->opaque[maskRow + static_cast<size_t>(mx - ox)] != 0u) {
+            if (maskRow[mx] != 0u) {
                 const uint16_t px = bgRow[mx];
-                dstRow[mx - m_camX] = (fade32 >= 32) ? px : scale_rgb16(px, is565, fade32);
+                dstRow[mx - camX] = (fade32 >= 32) ? px : scale_rgb16(px, is565, fade32);
             }
         }
     }
@@ -602,22 +895,48 @@ void FieldMap::render(
     SurfacePixelFormat fmt,
     int fade32,
     bool hdEnabled,
-    std::vector<HdQuadDraw>* outHdQuads) {
+    std::vector<HdQuadDraw>* outHdQuads,
+    float alpha,
+    uint8_t* outFgBgra8) {
     if (!fb16 || viewW <= 0 || viewH <= 0) return;
+    m_subPixelCamX = 0.0f;
+    m_subPixelCamY = 0.0f;
     std::fill(fb16, fb16 + static_cast<size_t>(viewW) * static_cast<size_t>(viewH), 0u);
+    if (outFgBgra8) {
+        std::memset(outFgBgra8, 0, static_cast<size_t>(viewW) * static_cast<size_t>(viewH) * 4u);
+    }
     if (!is_loaded() || fade32 <= 0) return;
 
     const bool is565 = (fmt == SurfacePixelFormat::Rgb565);
+    const float t = std::clamp(alpha, 0.0f, 1.0f);
+    const float camXf = m_camInterpInit
+        ? (static_cast<float>(m_prevCamX) + (static_cast<float>(m_camX) - static_cast<float>(m_prevCamX)) * t)
+        : static_cast<float>(m_camX);
+    const float camYf = m_camInterpInit
+        ? (static_cast<float>(m_prevCamY) + (static_cast<float>(m_camY) - static_cast<float>(m_prevCamY)) * t)
+        : static_cast<float>(m_camY);
+    const int camX = static_cast<int>(std::lround(camXf));
+    const int camY = static_cast<int>(std::lround(camYf));
+    float subX = camXf - static_cast<float>(camX);
+    float subY = camYf - static_cast<float>(camY);
+    if (m_mapW <= viewW || (camX <= 0 && subX < 0.0f) || (camX >= m_mapW - viewW && subX > 0.0f)) {
+        subX = 0.0f;
+    }
+    if (m_mapH <= viewH || (camY <= 0 && subY < 0.0f) || (camY >= m_mapH - viewH && subY > 0.0f)) {
+        subY = 0.0f;
+    }
+    m_subPixelCamX = subX;
+    m_subPixelCamY = subY;
 
     // 1. Blit visible 1x JPG backdrop slice (centering cleanly when mapW < viewW).
-    const int srcX0 = std::max(0, m_camX);
-    const int srcY0 = std::max(0, m_camY);
-    const int srcX1 = std::min(m_mapW, m_camX + viewW);
-    const int srcY1 = std::min(m_mapH, m_camY + viewH);
+    const int srcX0 = std::max(0, camX);
+    const int srcY0 = std::max(0, camY);
+    const int srcX1 = std::min(m_mapW, camX + viewW);
+    const int srcY1 = std::min(m_mapH, camY + viewH);
     const int copyW = srcX1 - srcX0;
     const int copyH = srcY1 - srcY0;
-    const int dstX0 = srcX0 - m_camX;
-    const int dstY0 = srcY0 - m_camY;
+    const int dstX0 = srcX0 - camX;
+    const int dstY0 = srcY0 - camY;
 
     if (copyW > 0 && copyH > 0) {
         for (int y = 0; y < copyH; ++y) {
@@ -641,7 +960,7 @@ void FieldMap::render(
             std::vector<BackdropTileSlice> slices;
             plan_backdrop_visible_tiles(
                 m_mapW, m_mapH, je.tileW1x, je.tileH1x,
-                m_camX, m_camY, viewW, viewH, slices);
+                camX, camY, viewW, viewH, slices);
             for (const auto& sl : slices) {
                 auto tilePic = get_or_load_jpg_tile(sl.tx, sl.ty, sl.tileX1x, sl.tileY1x, sl.tileW1x, sl.tileH1x);
                 if (!tilePic) continue;
@@ -661,27 +980,116 @@ void FieldMap::render(
     }
 
     // 3. Y-sorted actors (player + visible NPCs, strictly 1x Bucket C).
+    // When outFgBgra8 is active during sub-pixel scrolling, draw NPCs locked to integer world-minus-camX
+    // (zero sawtooth after PSMain shifts by subX/subY) and draw the camera-tracking player into outFgBgra8
+    // unshifted (with MK*.SF2 and front-NPC cutouts) so neither player nor backdrop ever jitters.
     // Note: MB*.SF2 is the walkmesh collision mask (checked in is_walkable), never drawn visibly.
-    std::vector<const FieldActor*> drawList;
+    const bool useFg = (outFgBgra8 != nullptr) && (subX != 0.0f || subY != 0.0f);
+    auto write_rgb16_bgra = [is565](uint16_t c, uint8_t* dst) {
+        const uint8_t r5 = static_cast<uint8_t>((c >> (is565 ? 11 : 10)) & 31u);
+        const uint8_t b5 = static_cast<uint8_t>(c & 31u);
+        dst[0] = static_cast<uint8_t>((b5 << 3) | (b5 >> 2));
+        if (is565) {
+            const uint8_t g6 = static_cast<uint8_t>((c >> 5) & 63u);
+            dst[1] = static_cast<uint8_t>((g6 << 2) | (g6 >> 4));
+        } else {
+            const uint8_t g5 = static_cast<uint8_t>((c >> 5) & 31u);
+            dst[1] = static_cast<uint8_t>((g5 << 3) | (g5 >> 2));
+        }
+        dst[2] = static_cast<uint8_t>((r5 << 3) | (r5 >> 2));
+        dst[3] = 255u;
+    };
+
+    struct DrawActorEntry {
+        const FieldActor* actor;
+        int relX;
+        int relY;
+        float sortY;
+    };
+    std::vector<DrawActorEntry> drawList;
     drawList.reserve(m_npcs.size() + 1u);
-    if (m_player.visible) drawList.push_back(&m_player);
+    int playerRelX = 0;
+    int playerRelY = 0;
+    auto push_actor = [&](const FieldActor& a, bool isPlayer) {
+        const float axf = a.interpInit
+            ? (static_cast<float>(a.prevX) + (static_cast<float>(a.x) - static_cast<float>(a.prevX)) * t)
+            : static_cast<float>(a.x);
+        const float ayf = a.interpInit
+            ? (static_cast<float>(a.prevY) + (static_cast<float>(a.y) - static_cast<float>(a.prevY)) * t)
+            : static_cast<float>(a.y);
+        const int relX = (useFg && !isPlayer)
+            ? (static_cast<int>(std::lround(axf)) - camX)
+            : static_cast<int>(std::lround(axf - camXf));
+        const int relY = (useFg && !isPlayer)
+            ? (static_cast<int>(std::lround(ayf)) - camY)
+            : static_cast<int>(std::lround(ayf - camYf));
+        if (!isPlayer && (relX + 128 < 0 || relX - 128 > viewW || relY + 128 < 0 || relY - 160 > viewH)) {
+            return;
+        }
+        if (isPlayer) {
+            playerRelX = relX;
+            playerRelY = relY;
+        }
+        drawList.push_back(DrawActorEntry{&a, relX, relY, ayf});
+    };
+    if (m_player.visible) push_actor(m_player, true);
     for (const auto& npc : m_npcs) {
         if (!npc.visible || npc.isInvisibleMask || !npc.sprite) continue;
-        if (npc.x + 128 < m_camX || npc.x - 128 > m_camX + viewW ||
-            npc.y + 128 < m_camY || npc.y - 160 > m_camY + viewH) {
+        push_actor(npc, false);
+    }
+    std::stable_sort(drawList.begin(), drawList.end(), [](const DrawActorEntry& a, const DrawActorEntry& b) {
+        return a.sortY < b.sortY;
+    });
+
+    std::vector<uint16_t> fgA, fgB;
+    bool playerDrawnToFg = false;
+    const size_t pxCount = static_cast<size_t>(viewW) * static_cast<size_t>(viewH);
+    for (const auto& entry : drawList) {
+        if (useFg && entry.actor == &m_player) {
+            fgA.assign(pxCount, 0x0000u);
+            fgB.assign(pxCount, 0xFFFFu);
+            blit_actor_1x(*entry.actor, entry.relX, entry.relY, fgA.data(), viewW, viewH, fmt, fade32);
+            blit_actor_1x(*entry.actor, entry.relX, entry.relY, fgB.data(), viewW, viewH, fmt, fade32);
+            for (size_t i = 0; i < pxCount; ++i) {
+                if (fgA[i] != 0x0000u || fgB[i] != 0xFFFFu) {
+                    write_rgb16_bgra(fgA[i], outFgBgra8 + i * 4u);
+                }
+            }
+            playerDrawnToFg = true;
             continue;
         }
-        drawList.push_back(&npc);
-    }
-    std::stable_sort(drawList.begin(), drawList.end(), [](const FieldActor* a, const FieldActor* b) {
-        return a->y < b->y;
-    });
-    for (const FieldActor* a : drawList) {
-        blit_actor_1x(*a, fb16, viewW, viewH, fmt, fade32);
+        blit_actor_1x(*entry.actor, entry.relX, entry.relY, fb16, viewW, viewH, fmt, fade32);
+        if (useFg && playerDrawnToFg &&
+            std::abs(entry.relX - playerRelX) < 160 && std::abs(entry.relY - playerRelY) < 200) {
+            fgA.assign(pxCount, 0x0000u);
+            fgB.assign(pxCount, 0xFFFFu);
+            blit_actor_1x(*entry.actor, entry.relX, entry.relY, fgA.data(), viewW, viewH, fmt, fade32);
+            blit_actor_1x(*entry.actor, entry.relX, entry.relY, fgB.data(), viewW, viewH, fmt, fade32);
+            for (size_t i = 0; i < pxCount; ++i) {
+                if (fgA[i] != 0x0000u || fgB[i] != 0xFFFFu) {
+                    outFgBgra8[i * 4u + 3u] = 0u;
+                }
+            }
+        }
     }
 
     // 4. Foreground Z-occlusion mask MK*.SF2: restores backdrop pixels over actors behind pillars/bushes.
-    apply_foreground_occlusion_mask(fb16, viewW, viewH, fmt, fade32);
+    apply_foreground_occlusion_mask(fb16, viewW, viewH, fmt, fade32, camX, camY);
+    if (useFg && !m_foregroundMask.empty() && fade32 > 0) {
+        const int sx0 = std::max(0, camX);
+        const int sy0 = std::max(0, camY);
+        const int sx1 = std::min(m_mapW, camX + viewW);
+        const int sy1 = std::min(m_mapH, camY + viewH);
+        for (int my = sy0; my < sy1; ++my) {
+            const uint8_t* maskRow = m_foregroundMask.data() + static_cast<size_t>(my) * static_cast<size_t>(m_mapW);
+            uint8_t* fgRow = outFgBgra8 + static_cast<size_t>(my - camY) * static_cast<size_t>(viewW) * 4u;
+            for (int mx = sx0; mx < sx1; ++mx) {
+                if (maskRow[mx] != 0u) {
+                    fgRow[static_cast<size_t>(mx - camX) * 4u + 3u] = 0u;
+                }
+            }
+        }
+    }
 }
 
 } // namespace hsj

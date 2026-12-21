@@ -42,14 +42,14 @@
         "start_frame": 363,
         "end_frame": 500,
         "zh": "「....而我，又將向何處而去？」",
-        "en": "\"...And whither am I bound from here?\"",
+        "en": "\"...And where am I bound from here?\"",
         "mask_bottom_bar": false
       },
       {
         "start_frame": 681,
         "end_frame": 819,
         "zh": "「....我記不得那麼多了。但是....」",
-        "en": "\"...I can no longer remember so much. Yet...\"",
+        "en": "\"...So much has faded from my memory. Yet...\"",
         "mask_bottom_bar": false
       },
       {
@@ -128,7 +128,7 @@
         "start_frame": 1105,
         "end_frame": 1172,
         "zh": "『天契律障』竟然...",
-        "en": "The Heavenly Pact Barrier actually...",
+        "en": "Even the Heavenly Pact Barrier...",
         "mask_bottom_bar": true
       },
       {
@@ -198,21 +198,21 @@
         "start_frame": 1914,
         "end_frame": 1983,
         "zh": "別這樣.. 我感到『天契律障』越來越強了...",
-        "en": "Do not do this... I can feel the Heavenly Pact Barrier growing ever stronger...",
+        "en": "Do not do this... I can feel the Heavenly Pact Barrier growing stronger...",
         "mask_bottom_bar": true
       },
       {
         "start_frame": 1990,
         "end_frame": 2059,
         "zh": "再這樣下去，即使幽垠之戒的力量也會抵受不住的..",
-        "en": "If this goes on, even the power of the Ring of the Nether Void will not withstand it...",
+        "en": "If this continues, even the Ring of the Nether Void will not withstand it...",
         "mask_bottom_bar": true
       },
       {
         "start_frame": 2079,
         "end_frame": 2148,
         "zh": "... 不管怎樣，我絕不會鬆手的！...",
-        "en": "...No matter what happens, I will never let go!...",
+        "en": "...No matter what happens, I will never let go!",
         "mask_bottom_bar": true
       },
       {
@@ -226,7 +226,7 @@
         "start_frame": 2357,
         "end_frame": 2425,
         "zh": "終究還是... 別了.....",
-        "en": "In the end... it is farewell...",
+        "en": "In the end... farewell...",
         "mask_bottom_bar": true
       },
       {
@@ -305,14 +305,14 @@
         "start_frame": 1054,
         "end_frame": 1099,
         "zh": "... 夏侯大哥!",
-        "en": "...Big Brother Xiahou!",
+        "en": "...Xiahou!",
         "mask_bottom_bar": true
       },
       {
         "start_frame": 1105,
         "end_frame": 1172,
         "zh": "『天契律障』竟然...",
-        "en": "The Heavenly Pact Barrier actually...",
+        "en": "Even the Heavenly Pact Barrier...",
         "mask_bottom_bar": true
       },
       {
@@ -326,7 +326,7 @@
         "start_frame": 1289,
         "end_frame": 1373,
         "zh": "夏侯大哥，我也想永遠待在你身邊，聽你叫我璇妹的聲音",
-        "en": "Big Brother Xiahou, I wanted to stay by your side forever too, listening to you call my name...",
+        "en": "Xiahou, I wanted to stay at your side forever too, listening to you call my name...",
         "mask_bottom_bar": true
       },
       {
@@ -361,14 +361,14 @@
         "start_frame": 1666,
         "end_frame": 1735,
         "zh": "夏侯大哥，我知道，我永遠取代不了冰璃姊姊的位置..",
-        "en": "Big Brother Xiahou, I know I could never take Sister Bing Li's place...",
+        "en": "Xiahou, I know I could never take Bing Li's place...",
         "mask_bottom_bar": true
       },
       {
         "start_frame": 1742,
         "end_frame": 1811,
         "zh": "但你會因此永遠記著，我這個話總是說不出口的傻姑娘..",
-        "en": "Yet because of this, you'll always remember this foolish girl who could never say what was in her heart...",
+        "en": "At least now you'll always remember this foolish girl who could never say what was in her heart...",
         "mask_bottom_bar": true
       },
       {
@@ -382,7 +382,7 @@
         "start_frame": 1914,
         "end_frame": 1983,
         "zh": "夏侯大哥.. 我感到那『天契律障』越來越強了...",
-        "en": "Big Brother Xiahou... I can feel the Heavenly Pact Barrier growing stronger...",
+        "en": "Xiahou... I can feel the Heavenly Pact Barrier growing stronger...",
         "mask_bottom_bar": true
       },
       {
@@ -396,7 +396,7 @@
         "start_frame": 2079,
         "end_frame": 2148,
         "zh": "... 不管怎樣，我絕不會鬆手的!...",
-        "en": "...No matter what happens, I won't let go!...",
+        "en": "...No matter what happens, I won't let go!",
         "mask_bottom_bar": true
       },
       {
@@ -410,7 +410,7 @@
         "start_frame": 2357,
         "end_frame": 2425,
         "zh": "夏侯大哥，咱們... 別了.....",
-        "en": "Big Brother Xiahou... farewell...",
+        "en": "Xiahou... farewell...",
         "mask_bottom_bar": true
       },
       {

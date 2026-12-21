@@ -93,6 +93,13 @@ bool apply_ychjl_exe_strings_from_file(
     const std::string& jsonPath,
     std::string* outReason = nullptr);
 
+// Switches previously applied RAM .EXE string pointers between localized EN and original ZH.
+bool set_ychjl_exe_strings_enabled(bool enableEn);
+
+// Toggles RPG.exe DrawMsg inter-character spacing (0x004020CB / 0x004048B0 / 0x004049CE) between
+// 0 px (compact English VWF matching wordwrap budget) and 5 px (original Chinese spacing).
+bool set_ychjl_char_spacing_enabled(HMODULE mainExe, bool compactAscii, std::string* outReason = nullptr);
+
 // Returns the localized UTF-16 window title loaded from exe_win_title (empty if not overridden).
 const std::wstring& localized_window_title_utf16();
 

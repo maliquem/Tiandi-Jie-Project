@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from tools.audit_trilogy_l10n import find_phase6_style_violations
 from tools.hsj import classify_assets, dat_codec, fmv_subtitles, sf2_codec
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -281,6 +282,24 @@ class TestHsjFmvSubtitles(unittest.TestCase):
             self.assertEqual(res["total_cues"], 125)
             loaded = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(loaded["movie_count"], 9)
+
+    def test_phase_6_2c_anti_calque_anti_wooden_anti_archaic(self) -> None:
+        sources = [("catalog", fmv_subtitles.HSJ_FMV_SUBTITLES_CATALOG)]
+        if TRAD_FMV_JSON.is_file():
+            sources.append(("tracked_json", json.loads(TRAD_FMV_JSON.read_text(encoding="utf-8"))["movies"]))
+        if EN_FMV_JSON.is_file():
+            sources.append(("runtime_json", json.loads(EN_FMV_JSON.read_text(encoding="utf-8"))["movies"]))
+        for label, movies in sources:
+            for mov, cues in movies.items():
+                for i, cue in enumerate(cues):
+                    en = cue["en"]
+                    hits = find_phase6_style_violations(en)
+                    self.assertEqual(
+                        hits,
+                        [],
+                        f"Banned Phase 6.2C phrase {hits!r} in {label} {mov}[{i}]: {en!r}",
+                    )
+                    self.assertNotIn("....", en, f"Unnormalized 4+ dot ellipsis in {label} {mov}[{i}]: {en!r}")
 
 
 if __name__ == "__main__":

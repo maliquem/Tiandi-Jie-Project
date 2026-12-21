@@ -16,6 +16,8 @@ constexpr uint32_t kRvaMenuMgrPtr = 0x004B01F0u;    // VA 0x008B01F0 -> CMenu* (
 constexpr uint32_t kRvaUiOverlayFlag = 0x0049F81Eu; // VA 0x0089F81E -> uint8 modal UI/menu/FMV overlay flag
 constexpr uint32_t kRvaActiveMapPtr = 0x0049F804u;  // VA 0x0089F804 -> CMap* (+0x219 = m_suspended)
 constexpr uint32_t kCMapSuspendedOffset = 0x219u;   // Checked at 0x0040B053 in CMap::Render; set at 0x0040B0A1
+constexpr uint32_t kRvaCamX = 0x00578514u;          // VA 0x00978514 -> int32 camX
+constexpr uint32_t kRvaCamY = 0x00578518u;          // VA 0x00978518 -> int32 camY
 constexpr uint32_t kRvaMapMinX = 0x00578524u;       // VA 0x00978524 -> int32 mapMinX
 constexpr uint32_t kRvaMapMaxX = 0x0057852Cu;       // VA 0x0097852C -> int32 mapMaxX
 
@@ -214,22 +216,16 @@ static const WidescreenPatchSite kPatchSites[] = {
 };
 
 bool read_u32_seh(const uint8_t* base, uint32_t rva, uint32_t& outVal) {
-    __try {
+    return run_seh([&] {
         outVal = *reinterpret_cast<const uint32_t*>(base + rva);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
 }
 
 bool read_u8_ptr_seh(uintptr_t addr, uint8_t& outVal) {
     if (addr < 0x10000u) return false;
-    __try {
+    return run_seh([&] {
         outVal = *reinterpret_cast<const uint8_t*>(addr);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
 }
 
 } // namespace
@@ -419,6 +415,51 @@ SceneGeometry detect_active_scene_geometry(
 
     return compute_scene_geometry(
         widescreenEnabled, surfaceW, surfaceH, binkActive, menuOrFightActive, mapActive, mapWidth);
+}
+
+FrameMotionMeta query_ychjl_motion_meta(HMODULE mainExe, bool binkHookActive) {
+    FrameMotionMeta meta{};
+    if (!mainExe) {
+        meta.isFmv = binkHookActive;
+        return meta;
+    }
+
+    const auto* base = reinterpret_cast<const uint8_t*>(mainExe);
+    bool binkActive = binkHookActive;
+    uint32_t binkPlayerAddr = 0;
+    if (!binkActive && read_u32_seh(base, kRvaBinkPlayerPtr, binkPlayerAddr) && binkPlayerAddr >= 0x10000u) {
+        uint8_t isPlaying = 0;
+        if (read_u8_ptr_seh(static_cast<uintptr_t>(binkPlayerAddr) + 0x0Au, isPlaying) && isPlaying != 0) {
+            binkActive = true;
+        }
+    }
+    meta.isFmv = binkActive;
+
+    uint32_t menuPtr = 0;
+    uint8_t uiOverlay = 0;
+    const bool hasUiOverlay =
+        read_u8_ptr_seh(reinterpret_cast<uintptr_t>(base + kRvaUiOverlayFlag), uiOverlay) && (uiOverlay != 0);
+    const bool menuActive = (read_u32_seh(base, kRvaMenuMgrPtr, menuPtr) && (menuPtr != 0)) || hasUiOverlay;
+    uint32_t mapPtr = 0;
+    bool mapActive = read_u32_seh(base, kRvaActiveMapPtr, mapPtr) && (mapPtr >= 0x10000u);
+    if (mapActive) {
+        uint8_t mapSuspended = 0;
+        if (read_u8_ptr_seh(static_cast<uintptr_t>(mapPtr) + kCMapSuspendedOffset, mapSuspended) && mapSuspended != 0) {
+            mapActive = false;
+        }
+    }
+    meta.uiOverlayActive = menuActive || !mapActive || binkActive;
+
+    if (mapActive && !binkActive && !menuActive) {
+        uint32_t rawX = 0;
+        uint32_t rawY = 0;
+        if (read_u32_seh(base, kRvaCamX, rawX) && read_u32_seh(base, kRvaCamY, rawY)) {
+            meta.camX = static_cast<int32_t>(rawX);
+            meta.camY = static_cast<int32_t>(rawY);
+            meta.hasCamera = true;
+        }
+    }
+    return meta;
 }
 
 } // namespace ychjl

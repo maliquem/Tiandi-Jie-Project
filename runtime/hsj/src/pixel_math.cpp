@@ -424,6 +424,98 @@ bool resolve_hsj_overlay_path(
     return try_resolve(collapse_dot_segments(cleanRoot + "\\" + normIn));
 }
 
+RECT compute_window_mode_rect(
+    const RECT& rcMonitor,
+    const RECT& rcWork,
+    bool borderless,
+    bool borderlessFitMonitor,
+    int clientW,
+    int clientH,
+    DWORD& outStyle) {
+    const int reqW = std::max(640, clientW);
+    const int reqH = std::max(480, clientH);
+    if (borderless) {
+        outStyle = WS_POPUP | WS_VISIBLE;
+        const int monW = std::max(640, static_cast<int>(rcMonitor.right - rcMonitor.left));
+        const int monH = std::max(480, static_cast<int>(rcMonitor.bottom - rcMonitor.top));
+        if (borderlessFitMonitor) {
+            return rcMonitor;
+        }
+        const int w = std::min(reqW, monW);
+        const int h = std::min(reqH, monH);
+        const int x = rcMonitor.left + std::max(0, (monW - w) / 2);
+        const int y = rcMonitor.top + std::max(0, (monH - h) / 2);
+        return RECT{x, y, x + w, y + h};
+    }
+
+    outStyle = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+    const int workW = std::max(640, static_cast<int>(rcWork.right - rcWork.left));
+    const int workH = std::max(480, static_cast<int>(rcWork.bottom - rcWork.top));
+    RECT adj{0, 0, std::min(reqW, workW), std::min(reqH, workH)};
+    AdjustWindowRect(&adj, outStyle, FALSE);
+    const int w = std::min(static_cast<int>(adj.right - adj.left), workW);
+    const int h = std::min(static_cast<int>(adj.bottom - adj.top), workH);
+    const int x = rcWork.left + std::max(0, (workW - w) / 2);
+    const int y = rcWork.top + std::max(0, (workH - h) / 2);
+    return RECT{x, y, x + w, y + h};
+}
+
+void apply_window_mode(
+    HWND hwnd,
+    const RuntimeConfig& cfg,
+    WINDOWPLACEMENT& savedPlacement,
+    bool& wasBorderless,
+    bool forceResizeWindowed) {
+    if (!hwnd || cfg.headless) return;
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(MONITORINFO);
+    if (!GetMonitorInfoW(mon, &mi)) return;
+
+    const bool wantBorderless = cfg.borderlessWindow || cfg.fullscreen;
+    if (wantBorderless) {
+        if (!wasBorderless) {
+            savedPlacement.length = sizeof(WINDOWPLACEMENT);
+            GetWindowPlacement(hwnd, &savedPlacement);
+        } else if (forceResizeWindowed) {
+            DWORD dummyStyle = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+            savedPlacement.length = sizeof(WINDOWPLACEMENT);
+            savedPlacement.showCmd = SW_SHOWNORMAL;
+            savedPlacement.rcNormalPosition = compute_window_mode_rect(
+                mi.rcMonitor, mi.rcWork, false, false,
+                cfg.windowWidth, cfg.windowHeight, dummyStyle);
+        }
+        DWORD style = WS_POPUP | WS_VISIBLE;
+        const RECT rc = compute_window_mode_rect(
+            mi.rcMonitor, mi.rcWork, true, cfg.borderlessFitMonitor,
+            cfg.windowWidth, cfg.windowHeight, style);
+        SetWindowLongW(hwnd, GWL_STYLE, static_cast<LONG>(style));
+        SetWindowPos(
+            hwnd, HWND_TOP,
+            rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+            SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        wasBorderless = true;
+    } else {
+        DWORD style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        SetWindowLongW(hwnd, GWL_STYLE, static_cast<LONG>(style));
+        if (wasBorderless && !forceResizeWindowed && savedPlacement.length == sizeof(WINDOWPLACEMENT)) {
+            SetWindowPlacement(hwnd, &savedPlacement);
+            SetWindowPos(
+                hwnd, nullptr, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        } else {
+            const RECT rc = compute_window_mode_rect(
+                mi.rcMonitor, mi.rcWork, false, false,
+                cfg.windowWidth, cfg.windowHeight, style);
+            SetWindowPos(
+                hwnd, nullptr,
+                rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+                SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        }
+        wasBorderless = false;
+    }
+}
+
 void toggle_borderless_fullscreen(
     HWND hwnd,
     bool headless,

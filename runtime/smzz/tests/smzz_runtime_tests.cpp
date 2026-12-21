@@ -1,10 +1,13 @@
 #include "config.h"
 #include "d3d11_presenter.h"
 #include "hd_2d.h"
+#include "hooks.h"
 #include "iat_hook.h"
 #include "l10n_hook.h"
+#include "overlay_menu.h"
 #include "pixel_math.h"
 #include "png_writer.h"
+#include "runtime_util.h"
 #include "widescreen_patch.h"
 
 #include <chrono>
@@ -13,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <sstream>
 #include <fstream>
 #include <set>
 #include <string>
@@ -167,7 +171,17 @@ void test_big5_registry_nocd_and_config() {
         "mask_strength=nan\nbloom_strength=inf\n"
         "[nocd]\nvirtual_cd_drive=x\n");
     EXPECT(cfg.windowWidth == 3840 && cfg.windowHeight == 2160 && cfg.fullscreen, "4K fullscreen BOM INI parsed");
-    EXPECT(cfg.crtMode == smzz::CrtMode::SlotMask && std::abs(cfg.scanlineStrength - 0.40f) < 1e-4f, "CRT INI parsed");
+    EXPECT(cfg.crtMode == smzz::CrtMode::LottesAperture && std::abs(cfg.scanlineStrength - 0.40f) < 1e-4f,
+           "CRT INI legacy slot_mask alias parsed as LottesAperture");
+    EXPECT(std::string(smzz::crt_mode_name(smzz::CrtMode::Off)) == "off", "crt_mode_name Off");
+    EXPECT(std::string(smzz::crt_mode_name(smzz::CrtMode::Lottes)) == "lottes", "crt_mode_name Lottes");
+    EXPECT(std::string(smzz::crt_mode_name(smzz::CrtMode::LottesAperture)) == "lottes_aperture", "crt_mode_name LottesAperture");
+    EXPECT(smzz::RuntimeConfig{}.crtMode == smzz::CrtMode::Lottes, "Default CRT mode is Lottes");
+    EXPECT(smzz::parse_config_text("[crt]\ncrt_mode=lottes\n").crtMode == smzz::CrtMode::Lottes, "INI lottes");
+    EXPECT(smzz::parse_config_text("[crt]\ncrt_mode=lottes_shadow\n").crtMode == smzz::CrtMode::Lottes, "INI lottes_shadow");
+    EXPECT(smzz::parse_config_text("[crt]\ncrt_mode=aperture_grille\n").crtMode == smzz::CrtMode::Lottes, "INI legacy aperture_grille");
+    EXPECT(smzz::parse_config_text("[crt]\ncrt_mode=lottes_aperture\n").crtMode == smzz::CrtMode::LottesAperture, "INI lottes_aperture");
+    EXPECT(smzz::parse_config_text("[crt]\ncrt_mode=none\n").crtMode == smzz::CrtMode::Off, "INI none");
     EXPECT(std::isfinite(cfg.maskStrength) && std::abs(cfg.maskStrength - 0.25f) < 1e-4f, "NaN mask_strength rejected");
     EXPECT(std::isfinite(cfg.bloomStrength) && std::abs(cfg.bloomStrength - 0.08f) < 1e-4f, "Inf bloom_strength rejected");
     EXPECT(cfg.virtualCdDrive == 'X', "virtual CD drive uppercased");
@@ -222,7 +236,10 @@ void test_big5_registry_nocd_and_config() {
         L"",
         L"Sm_win2.exe --headless --crt=slot_mask --qa-dump-every=4 --qa-dump-max=250 "
         L"--qa-movie=\"Movie/Movie_09.mov\" --qa-movie-frame=2460");
-    EXPECT(cliQa.crtMode == smzz::CrtMode::SlotMask, "CLI --crt=slot_mask parsed");
+    EXPECT(cliQa.crtMode == smzz::CrtMode::LottesAperture, "CLI --crt=slot_mask alias parsed as LottesAperture");
+    EXPECT(smzz::load_runtime_config(L"", L"Sm_win2.exe --crt=lottes").crtMode == smzz::CrtMode::Lottes, "CLI --crt=lottes");
+    EXPECT(smzz::load_runtime_config(L"", L"Sm_win2.exe --crt=lottes_aperture").crtMode == smzz::CrtMode::LottesAperture, "CLI --crt=lottes_aperture");
+    EXPECT(smzz::load_runtime_config(L"", L"Sm_win2.exe --crt=none").crtMode == smzz::CrtMode::Off, "CLI --crt=none");
     EXPECT(cliQa.qaDumpEveryN == 4 && cliQa.qaDumpMaxFrames == 250, "CLI --qa-dump-every and --qa-dump-max parsed");
     EXPECT(cliQa.qaMovie == "Movie/Movie_09.mov" && cliQa.qaMovieFrame == 2460,
            "CLI --qa-movie (quoted) and --qa-movie-frame parsed");
@@ -283,10 +300,10 @@ void test_d3d11_offscreen_render(const std::string& previewPngPath) {
     std::vector<uint8_t> srcRgba(W * H * 4);
     smzz::rgb555_to_rgba8(reinterpret_cast<const uint8_t*>(rgb555.data()), W * 2, W, H, true, srcRgba.data());
 
-    std::vector<uint8_t> outOff, outGrille, outSlot;
+    std::vector<uint8_t> outOff, outLottes, outAperture;
     EXPECT(presenter.render_offscreen(srcRgba.data(), W, H, smzz::CrtMode::Off, outOff), "render_offscreen Off");
-    EXPECT(presenter.render_offscreen(srcRgba.data(), W, H, smzz::CrtMode::ApertureGrille, outGrille), "render_offscreen ApertureGrille");
-    EXPECT(presenter.render_offscreen(srcRgba.data(), W, H, smzz::CrtMode::SlotMask, outSlot), "render_offscreen SlotMask");
+    EXPECT(presenter.render_offscreen(srcRgba.data(), W, H, smzz::CrtMode::Lottes, outLottes), "render_offscreen Lottes");
+    EXPECT(presenter.render_offscreen(srcRgba.data(), W, H, smzz::CrtMode::LottesAperture, outAperture), "render_offscreen LottesAperture");
 
     auto pixel_at = [](const std::vector<uint8_t>& buf, int x, int y) -> const uint8_t* {
         return buf.data() + (static_cast<size_t>(y) * 1920u + static_cast<size_t>(x)) * 4u;
@@ -296,33 +313,75 @@ void test_d3d11_offscreen_render(const std::string& previewPngPath) {
     bool pillarboxClean = true;
     for (int y : {0, 270, 540, 810, 1079}) {
         for (int x = 0; x < 240; ++x) {
-            const uint8_t* p = pixel_at(outGrille, x, y);
+            const uint8_t* p = pixel_at(outLottes, x, y);
             if (p[0] != 0 || p[1] != 0 || p[2] != 0) pillarboxClean = false;
         }
         for (int x = 1680; x < 1920; ++x) {
-            const uint8_t* p = pixel_at(outGrille, x, y);
+            const uint8_t* p = pixel_at(outLottes, x, y);
             if (p[0] != 0 || p[1] != 0 || p[2] != 0) pillarboxClean = false;
         }
     }
     EXPECT(pillarboxClean, "1080p pillarbox [0..239] & [1680..1919] strictly pure black");
 
-    // Assert active 4:3 region [240..1679] has non-black rendered content
-    uint64_t activeSumOff = 0, activeSumGrille = 0, diffGrilleVsOff = 0, diffSlotVsGrille = 0;
+    // Assert active 4:3 region [240..1679] has balanced luminance, differs from Off, and Lottes != LottesAperture
+    uint64_t activeSumOff = 0, activeSumLottes = 0, activeSumAperture = 0;
+    uint64_t diffLottesVsOff = 0, diffApertureVsLottes = 0;
+    int saturatedCount = 0, totalSampled = 0;
     for (int y = 100; y < 980; y += 5) {
         for (int x = 260; x < 1660; x += 5) {
             const uint8_t* pOff = pixel_at(outOff, x, y);
-            const uint8_t* pGr = pixel_at(outGrille, x, y);
-            const uint8_t* pSl = pixel_at(outSlot, x, y);
+            const uint8_t* pLo = pixel_at(outLottes, x, y);
+            const uint8_t* pAp = pixel_at(outAperture, x, y);
             activeSumOff += pOff[0] + pOff[1] + pOff[2];
-            activeSumGrille += pGr[0] + pGr[1] + pGr[2];
-            diffGrilleVsOff += std::abs(int(pGr[0]) - int(pOff[0])) + std::abs(int(pGr[1]) - int(pOff[1]));
-            diffSlotVsGrille += std::abs(int(pSl[0]) - int(pGr[0])) + std::abs(int(pSl[1]) - int(pGr[1]));
+            activeSumLottes += pLo[0] + pLo[1] + pLo[2];
+            activeSumAperture += pAp[0] + pAp[1] + pAp[2];
+            diffLottesVsOff += std::abs(int(pLo[0]) - int(pOff[0])) + std::abs(int(pLo[1]) - int(pOff[1]));
+            diffApertureVsLottes += std::abs(int(pAp[0]) - int(pLo[0])) + std::abs(int(pAp[1]) - int(pLo[1]));
+            if (pLo[0] == 255 && pLo[1] == 255 && pLo[2] == 255) ++saturatedCount;
+            ++totalSampled;
         }
     }
     EXPECT(activeSumOff > 1000000u, "Active 4:3 region rendered brightly (Off)");
-    EXPECT(activeSumGrille > 500000u, "Active 4:3 region rendered brightly (ApertureGrille)");
-    EXPECT(diffGrilleVsOff > 50000u, "ApertureGrille shader visually modulates sharp output");
-    EXPECT(diffSlotVsGrille > 10000u, "SlotMask shader differs from ApertureGrille");
+    EXPECT(activeSumLottes > activeSumOff * 60u / 100u && activeSumLottes < activeSumOff * 125u / 100u,
+           "CRT-Lottes preserves balanced luminance (60%-125% of Off)");
+    EXPECT(activeSumAperture > activeSumOff * 60u / 100u, "CRT-LottesAperture preserves bright luminance");
+    EXPECT(diffLottesVsOff > 50000u, "CRT-Lottes shader visually modulates sharp output");
+    EXPECT(diffApertureVsLottes > 10000u, "CRT-LottesAperture differs from CRT-Lottes Shadow Mask");
+    EXPECT(saturatedCount < totalSampled / 10, "CRT-Lottes does not clip active region to flat white");
+
+    // Verify scanline_strength=0.0 disables scanline attenuation on 1x solid gray
+    smzz::RuntimeConfig flatCfg = cfg;
+    flatCfg.scanlineStrength = 0.0f;
+    flatCfg.maskStrength = 0.0f;
+    flatCfg.bloomStrength = 0.0f;
+    smzz::D3D11Presenter flatPresenter;
+    EXPECT(flatPresenter.init_offscreen(1920, 1080, flatCfg), "flat Lottes offscreen init");
+    std::vector<uint8_t> grayRgba(W * H * 4, 160u);
+    for (size_t i = 3; i < grayRgba.size(); i += 4) grayRgba[i] = 255u;
+    std::vector<uint8_t> outFlat;
+    EXPECT(flatPresenter.render_offscreen(grayRgba.data(), W, H, smzz::CrtMode::Lottes, outFlat), "flat Lottes render");
+    int minGray = 255, maxGray = 0;
+    for (int y = 520; y < 560; ++y) {
+        const uint8_t* p = pixel_at(outFlat, 960, y);
+        minGray = std::min(minGray, int(p[0]));
+        maxGray = std::max(maxGray, int(p[0]));
+    }
+    EXPECT(maxGray - minGray <= 2, "scanline_strength=0 produces uniform output without scanline darkening");
+
+    // Verify small positive scanline_strength (0.05) never overshoots >1.0x luminance (fixes 1.69x spike)
+    smzz::RuntimeConfig lowScanCfg = cfg;
+    lowScanCfg.scanlineStrength = 0.05f;
+    lowScanCfg.maskStrength = 0.0f;
+    lowScanCfg.bloomStrength = 0.0f;
+    smzz::D3D11Presenter lowScanPresenter;
+    EXPECT(lowScanPresenter.init_offscreen(1920, 1080, lowScanCfg), "lowScan Lottes offscreen init");
+    std::vector<uint8_t> outLowScan;
+    EXPECT(lowScanPresenter.render_offscreen(grayRgba.data(), W, H, smzz::CrtMode::Lottes, outLowScan), "lowScan Lottes render");
+    int maxLowScan = 0;
+    for (int y = 520; y < 560; ++y) {
+        maxLowScan = std::max(maxLowScan, int(pixel_at(outLowScan, 960, y)[0]));
+    }
+    EXPECT(maxLowScan <= 162, "scanline_strength=0.05 never spikes above source gray=160");
 
     // Verify 428x200 widescreen input fills full [0..1919] without pillarbox!
     constexpr int WS_W = 428, WS_H = 200;
@@ -336,7 +395,7 @@ void test_d3d11_offscreen_render(const std::string& previewPngPath) {
 
     // Write sample PNG via --qa-dump encoder and validate PNG signature
     if (!previewPngPath.empty()) {
-        EXPECT(smzz::write_rgba8_png(previewPngPath, 1920, 1080, outGrille.data()), "write_rgba8_png preview");
+        EXPECT(smzz::write_rgba8_png(previewPngPath, 1920, 1080, outLottes.data()), "write_rgba8_png preview");
         std::ifstream ifs(previewPngPath, std::ios::binary);
         uint8_t hdr[8] = {};
         ifs.read(reinterpret_cast<char*>(hdr), 8);
@@ -429,7 +488,7 @@ void test_windowed_presenter_qa_dump_and_shutdown() {
     smzz::RuntimeConfig cfg;
     cfg.vsync = false;
     cfg.targetPresentHz = 60;
-    cfg.crtMode = smzz::CrtMode::ApertureGrille;
+    cfg.crtMode = smzz::CrtMode::Lottes;
     cfg.qaDumpDir = dumpDir.string();
     cfg.qaDumpEveryN = 1;
     cfg.qaDumpMaxFrames = 2;
@@ -1524,8 +1583,53 @@ void test_hd2d_rgb555_occlusion_reverse_order_fade_and_fmv_subtitles() {
     std::vector<uint8_t> outOff, outCrt;
     EXPECT(presenter.render_offscreen(fbRgba.data(), W, H, smzz::CrtMode::Off, outOff, &quads),
            "HD2D render_offscreen (Off)");
-    EXPECT(presenter.render_offscreen(fbRgba.data(), W, H, smzz::CrtMode::ApertureGrille, outCrt, &quads),
-           "HD2D render_offscreen (ApertureGrille)");
+    EXPECT(presenter.render_offscreen(fbRgba.data(), W, H, smzz::CrtMode::Lottes, outCrt, &quads),
+           "HD2D render_offscreen (Lottes)");
+    uint64_t hdDiffCrtVsOff = 0u, hdSumCrt = 0u, hdSumOff = 0u;
+    for (int y = 200; y < 880; y += 7) {
+        for (int x = 320; x < 1600; x += 7) {
+            const uint8_t* pO = outOff.data() + (static_cast<size_t>(y) * 1920u + static_cast<size_t>(x)) * 4u;
+            const uint8_t* pC = outCrt.data() + (static_cast<size_t>(y) * 1920u + static_cast<size_t>(x)) * 4u;
+            hdSumOff += pO[0] + pO[1] + pO[2];
+            hdSumCrt += pC[0] + pC[1] + pC[2];
+            hdDiffCrtVsOff += std::abs(int(pC[0]) - int(pO[0])) + std::abs(int(pC[1]) - int(pO[1]));
+        }
+    }
+    EXPECT(hdSumCrt > hdSumOff * 55u / 100u && hdDiffCrtVsOff > 10000u,
+           "HD2D 4x CRT-Lottes modulates output while preserving brightness");
+
+    // Verify uIsHd4x!=0 preserves crisp horizontal 4x detail (alternating 1px dark/bright vertical stripes inside 1 logical px)
+    auto picStripe = std::make_shared<smzz::HdPictureData>(*picA);
+    picStripe->cacheKey = 0xDD0004ull;
+    for (int y4 = 0; y4 < picStripe->height4x; ++y4) {
+        for (int x4 = 0; x4 < picStripe->width4x; ++x4) {
+            const uint8_t v = ((x4 & 1) != 0) ? 240u : 20u;
+            const size_t o = (static_cast<size_t>(y4) * static_cast<size_t>(picStripe->width4x) + static_cast<size_t>(x4)) * 4u;
+            picStripe->rgba4x[o + 0] = v;
+            picStripe->rgba4x[o + 1] = v;
+            picStripe->rgba4x[o + 2] = v;
+            picStripe->rgba4x[o + 3] = 255u;
+        }
+    }
+    smzz::RuntimeConfig hdSharpCfg = cfg;
+    hdSharpCfg.scanlineStrength = 0.0f;
+    hdSharpCfg.maskStrength = 0.0f;
+    hdSharpCfg.bloomStrength = 0.0f;
+    smzz::D3D11Presenter hdSharpPresenter;
+    EXPECT(hdSharpPresenter.init_offscreen(1920, 1080, hdSharpCfg), "HD4x sharpness offscreen init");
+    smzz::HdQuadDraw qStripe{};
+    qStripe.pic = picStripe;
+    std::vector<smzz::HdQuadDraw> stripeQuads = {qStripe};
+    std::vector<uint8_t> outStripe;
+    EXPECT(hdSharpPresenter.render_offscreen(fbRgba.data(), W, H, smzz::CrtMode::Lottes, outStripe, &stripeQuads),
+           "HD4x stripe render under Lottes");
+    int stripeMin = 255, stripeMax = 0;
+    for (int x = 420; x < 440; ++x) {
+        const int v = outStripe[(static_cast<size_t>(300) * 1920u + static_cast<size_t>(x)) * 4u];
+        stripeMin = std::min(stripeMin, v);
+        stripeMax = std::max(stripeMax, v);
+    }
+    EXPECT(stripeMax - stripeMin > 80, "uIsHd4x!=0 preserves 4x horizontal stripe detail under CRT-Lottes");
 
     // Map logical 320x200 coordinate (lx, ly) to 1080p 4:3 viewport [240..1680, 0..1080]
     auto sample_logical = [&](const std::vector<uint8_t>& img, int lx, int ly) -> const uint8_t* {
@@ -1610,6 +1714,934 @@ void test_hd2d_rgb555_occlusion_reverse_order_fade_and_fmv_subtitles() {
     std::printf("[PASS] test_hd2d_rgb555_occlusion_reverse_order_fade_and_fmv_subtitles (subPx=%d)\n", brightSubPx);
 }
 
+void test_bink_vga_patch_buffer_nocd_and_reg_canvas_guard() {
+    // 1. VirtualBinkBuffer expanded SDK layout + guard padding
+    smzz::VirtualBinkBuffer vb{};
+    EXPECT(sizeof(vb.reservedPad) == 256u, "VirtualBinkBuffer has 256-byte guard pad");
+    EXPECT(offsetof(smzz::VirtualBinkBuffer, screenWidth) == 0x24u &&
+               offsetof(smzz::VirtualBinkBuffer, destX) == 0x50u &&
+               offsetof(smzz::VirtualBinkBuffer, wnd) == 0x58u,
+           "VirtualBinkBuffer matches RAD BINKBUFFER SDK offsets");
+
+    // 2. Patch all 6 leaked 0x000B0000 VGA debug writes in real binkw32.dll v3.0.0.0
+    std::filesystem::path binkPath = "work\\smzz\\game\\binkw32.dll";
+    if (!std::filesystem::exists(binkPath)) {
+        binkPath = "..\\..\\work\\smzz\\game\\binkw32.dll";
+    }
+    EXPECT(std::filesystem::exists(binkPath), "work/smzz/game/binkw32.dll present for VGA patch verification");
+    if (std::filesystem::exists(binkPath)) {
+        std::ifstream ifs(binkPath, std::ios::binary | std::ios::ate);
+        const std::streamsize sz = ifs.tellg();
+        ifs.seekg(0, std::ios::beg);
+        std::vector<uint8_t> raw(static_cast<size_t>(sz));
+        ifs.read(reinterpret_cast<char*>(raw.data()), sz);
+        EXPECT(ifs.good() && raw.size() > 0x2000u, "Read binkw32.dll into memory");
+
+        // Also exercise live VirtualProtect path on PAGE_EXECUTE_READ mapped image (same-page sites)
+        std::ifstream ifs2(binkPath, std::ios::binary | std::ios::ate);
+        const auto sz2 = static_cast<size_t>(ifs2.tellg());
+        ifs2.seekg(0, std::ios::beg);
+        void* execImg = VirtualAlloc(nullptr, sz2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        EXPECT(execImg != nullptr, "VirtualAlloc live binkw32 image");
+        if (execImg) {
+            ifs2.read(static_cast<char*>(execImg), static_cast<std::streamsize>(sz2));
+            DWORD oldP = 0;
+            VirtualProtect(execImg, sz2, PAGE_EXECUTE_READ, &oldP);
+            EXPECT(smzz::patch_binkw32_vga_debug_writes(reinterpret_cast<HMODULE>(execImg)) == 6u,
+                   "Live patch_binkw32_vga_debug_writes patches all 6 same-page sites without AV");
+            VirtualFree(execImg, 0, MEM_RELEASE);
+        }
+
+        std::vector<uint8_t> mutated = raw;
+        mutated[0x13B3u] ^= 0xFFu;
+        EXPECT(smzz::patch_binkw32_vga_debug_writes_buffer(mutated.data(), mutated.size()) == 0u,
+               "Mutated binkw32.dll at 0x13B3 rejected transactionally");
+
+        const size_t patched = smzz::patch_binkw32_vga_debug_writes_buffer(raw.data(), raw.size());
+        EXPECT(patched == 6u, "All 6 leaked 0x000B0000 debug writes NOPped in binkw32.dll");
+        EXPECT(raw[0x13B3u] == 0x90u && raw[0x13C0u] == 0x90u && raw[0x13C1u] == 0x8Bu,
+               "Crash site 0x13B3 NOPped cleanly without touching 0x13C1");
+    }
+
+    // 3. Hook_BinkOpen No-CD + en/ overlay rewrite helper
+    auto existsOnlyEnTitle = [](const char* p) -> bool {
+        return p && std::string(p) == "C:\\game\\en\\Movie\\Title.mov";
+    };
+    std::string outPath;
+    EXPECT(smzz::resolve_bink_open_path("Y:\\SWORDMAN\\Movie\\Logo.mov", "C:\\game", "en", existsOnlyEnTitle, outPath) &&
+               outPath == "C:\\game\\Movie\\Logo.mov",
+           "resolve_bink_open_path rewrites CD path to local game directory");
+    EXPECT(smzz::resolve_bink_open_path("Y:\\SWORDMAN\\Movie\\Title.mov", "C:\\game", "en", existsOnlyEnTitle, outPath) &&
+               outPath == "C:\\game\\en\\Movie\\Title.mov",
+           "resolve_bink_open_path prefers en/ overlay when present");
+    EXPECT(!smzz::resolve_bink_open_path("", "C:\\game", "en", existsOnlyEnTitle, outPath),
+           "resolve_bink_open_path rejects empty path");
+
+    // 4. Hook_RegOpenKeyExA m_pCanvas pointer guard (prevents 0x534D5A5A clobber in Sm_win2.exe @ 0x00403115)
+    std::vector<uint8_t> fakeExe(0x0018F400u, 0u);
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(fakeExe.data());
+    dos->e_magic = IMAGE_DOS_SIGNATURE;
+    dos->e_lfanew = 0x80;
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS32*>(fakeExe.data() + 0x80);
+    nt->Signature = IMAGE_NT_SIGNATURE;
+    nt->OptionalHeader.SizeOfImage = static_cast<DWORD>(fakeExe.size());
+    std::vector<uint8_t> fakeApp(0x2A0u, 0u);
+    uint8_t fakeCanvas[20] = {};
+    const uint32_t canvasAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(fakeCanvas));
+    const uint32_t appAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(fakeApp.data()));
+    std::memcpy(fakeApp.data() + 0x284u, &canvasAddr, 4u);
+    std::memcpy(fakeExe.data() + 0x0018F38Cu, &appAddr, 4u);
+    HMODULE fakeMod = reinterpret_cast<HMODULE>(fakeExe.data());
+    HKEY normalKey = nullptr;
+    EXPECT(smzz::is_smzz_canvas_ptr(fakeCanvas, fakeMod), "is_smzz_canvas_ptr detects g_App->m_pCanvas");
+    EXPECT(!smzz::is_smzz_canvas_ptr(&normalKey, fakeMod), "is_smzz_canvas_ptr allows normal PHKEY");
+
+    // 5. Hook_BinkSetSoundSystem fallback matrix (preserve real FMV audio, safe disable only if all fail)
+    {
+        static int s_calls = 0;
+        static void* s_lastFn = nullptr;
+        static uint32_t s_lastParam = 0xDEADBEEFu;
+        static int32_t s_milesRet = 0;
+        static int32_t s_dsRet = 1;
+        void* fakeMiles = reinterpret_cast<void*>(0x10011640u);
+        void* fakeDs = reinterpret_cast<void*>(0x10012DC0u);
+        auto fakeSet = [](void* fn, uint32_t p) WINAPI -> int32_t {
+            ++s_calls;
+            s_lastFn = fn;
+            s_lastParam = p;
+            return (fn == reinterpret_cast<void*>(0x10011640u)) ? s_milesRet : s_dsRet;
+        };
+        bool disabled = true;
+
+        s_calls = 0; s_milesRet = 0; s_dsRet = 1;
+        smzz::select_bink_sound_system(fakeMiles, 0u, true, fakeMiles, fakeDs, fakeSet, disabled);
+        EXPECT(!disabled && s_calls == 1 && s_lastFn == fakeDs && s_lastParam == 0u,
+               "Miles null driver skips straight to DirectSound(0) preserving audio");
+
+        s_calls = 0; s_milesRet = 0; s_dsRet = 1;
+        smzz::select_bink_sound_system(fakeMiles, 0x1234u, true, fakeMiles, fakeDs, fakeSet, disabled);
+        EXPECT(!disabled && s_calls == 2 && s_lastFn == fakeDs && s_lastParam == 0u,
+               "Failed Miles(valid) falls back to DirectSound(0)");
+
+        s_calls = 0; s_milesRet = 0; s_dsRet = 0;
+        smzz::select_bink_sound_system(fakeMiles, 0x1234u, true, fakeMiles, fakeDs, fakeSet, disabled);
+        EXPECT(disabled && s_calls == 2, "All sound openers failing disables track safely");
+
+        s_calls = 0;
+        smzz::select_bink_sound_system(fakeMiles, 0x1234u, false, fakeMiles, fakeDs, fakeSet, disabled);
+        EXPECT(disabled && s_calls == 0, "No waveOut device disables track without calling Bink");
+    }
+
+    // 6. Cross-compiler SEH guard sanity check (must trap NULL deref cleanly)
+    volatile uint32_t* nullPtr = nullptr;
+    volatile uint32_t sink = 0u;
+    EXPECT(!smzz::run_seh([&] { sink = *nullPtr; }), "smzz::run_seh catches NULL dereference");
+    EXPECT(smzz::run_seh([&] { sink = 42u; }) && sink == 42u, "smzz::run_seh returns true on clean execution");
+
+    std::printf("[PASS] test_bink_vga_patch_buffer_nocd_and_reg_canvas_guard\n");
+}
+
+void test_phase7_motion_interp_and_camera_compensation() {
+    // 1. Default config, .ini parsing, and CLI last-wins override semantics
+    const smzz::RuntimeConfig defCfg;
+    EXPECT(defCfg.motionInterp == true, "motionInterp defaults to true");
+    EXPECT(defCfg.qaInterpAlpha < 0.0f, "qaInterpAlpha defaults to disabled (< 0)");
+
+    const auto iniOff = smzz::parse_config_text("motion_interp=0\ncrt_mode=lottes\n");
+    EXPECT(!iniOff.motionInterp, "parse motion_interp=0");
+    const auto iniOn = smzz::parse_config_text("motion_interp=true\n");
+    EXPECT(iniOn.motionInterp, "parse motion_interp=true");
+
+    const auto cliOn = smzz::load_runtime_config(
+        L"Z:\\nonexistent_smzz_phase7.ini",
+        L"Sm_win2.exe --no-motion-interp --motion-interp=1 --qa-interp-alpha=0.5");
+    EXPECT(cliOn.motionInterp, "CLI --motion-interp=1 overrides earlier --no-motion-interp");
+    EXPECT(std::fabs(cliOn.qaInterpAlpha - 0.5f) < 1e-4f, "CLI --qa-interp-alpha=0.5");
+
+    const auto cliOff = smzz::load_runtime_config(
+        L"Z:\\nonexistent_smzz_phase7.ini",
+        L"Sm_win2.exe --motion-interp=1 --no-motion-interp");
+    EXPECT(!cliOff.motionInterp, "CLI --no-motion-interp overrides earlier --motion-interp=1");
+
+    // 2. Phase 9B: 1080p offscreen sub-pixel camera pan, zero sprite/text ghosting, 4x HD occlusion, uniform fade
+    constexpr int OUT_W = 1920, OUT_H = 1080;
+    smzz::RuntimeConfig cfg;
+    cfg.windowWidth = OUT_W;
+    cfg.windowHeight = OUT_H;
+    cfg.motionInterp = true;
+
+    smzz::D3D11Presenter presenter;
+    EXPECT(presenter.init_offscreen(OUT_W, OUT_H, cfg), presenter.last_error().c_str());
+
+    constexpr int W = 320, H = 200;
+    const smzz::ViewportRect vp = smzz::compute_viewport(W, H, OUT_W, OUT_H, 1.2f);
+    auto fill_textured_world = [](std::vector<uint8_t>& buf, int camX) {
+        buf.resize(static_cast<size_t>(W) * H * 4u);
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                const int wx = x + camX;
+                // Distinct low-contrast tile variation + bright landmark stripe at world x=[120..125], y=[20..70]
+                const int cell = ((wx / 16) * 13 + (y / 16) * 7) & 3;
+                uint8_t r = static_cast<uint8_t>(26 + cell * 14 + ((wx & 1) ? 4 : 0));
+                uint8_t g = static_cast<uint8_t>(38 + cell * 16 + (((wx + y) & 3) == 0 ? 12 : 0));
+                uint8_t b = static_cast<uint8_t>(58 + cell * 14);
+                if (wx >= 120 && wx < 126 && y >= 20 && y < 70) {
+                    r = 235; g = 195; b = 45;
+                }
+                const size_t idx = (static_cast<size_t>(y) * W + static_cast<size_t>(x)) * 4u;
+                buf[idx + 0] = r;
+                buf[idx + 1] = g;
+                buf[idx + 2] = b;
+                buf[idx + 3] = 255;
+            }
+        }
+    };
+    auto draw_rect = [](std::vector<uint8_t>& buf, int rx, int ry, int rw, int rh, uint8_t r, uint8_t g, uint8_t b) {
+        for (int y = ry; y < ry + rh; ++y) {
+            if (y < 0 || y >= H) continue;
+            for (int x = rx; x < rx + rw; ++x) {
+                if (x < 0 || x >= W) continue;
+                const size_t idx = (static_cast<size_t>(y) * W + static_cast<size_t>(x)) * 4u;
+                buf[idx + 0] = r;
+                buf[idx + 1] = g;
+                buf[idx + 2] = b;
+                buf[idx + 3] = 255;
+            }
+        }
+    };
+    auto sample_out = [&](const std::vector<uint8_t>& out, int ox, int oy) -> const uint8_t* {
+        return out.data() + (static_cast<size_t>(oy) * OUT_W + static_cast<size_t>(ox)) * 4u;
+    };
+    auto sample_logical = [&](const std::vector<uint8_t>& out, int lx, int ly) -> const uint8_t* {
+        const int ox = vp.x + static_cast<int>((static_cast<double>(lx) + 0.5) * vp.w / W);
+        const int oy = vp.y + static_cast<int>((static_cast<double>(ly) + 0.5) * vp.h / H);
+        return sample_out(out, ox, oy);
+    };
+
+    // 2a. Zero ghosting on discrete sprite pose change + VWF typewriter text (dCam = 0, Off & Lottes)
+    std::vector<uint8_t> poseA, poseB, outA, outMid, outEnd;
+    fill_textured_world(poseA, 0);
+    draw_rect(poseA, 152, 88, 16, 20, 255, 140, 20);
+    draw_rect(poseA, 20, 156, 280, 34, 16, 20, 28);
+    draw_rect(poseA, 32, 166, 24, 12, 245, 245, 245); // "Hi"
+
+    poseB = poseA;
+    draw_rect(poseB, 152, 88, 16, 20, 26, 38, 58);
+    draw_rect(poseB, 152, 88, 16, 20, 60, 220, 255); // discrete pose/color change
+    draw_rect(poseB, 60, 166, 48, 12, 245, 245, 245);  // new typewriter chars
+
+    smzz::FrameMotionMeta dlgMeta{0, 0, true, true, false};
+    for (smzz::CrtMode m : {smzz::CrtMode::Off, smzz::CrtMode::Lottes}) {
+        EXPECT(presenter.render_offscreen(poseA.data(), W, H, m, outA, nullptr, nullptr, false, 1.0f, &dlgMeta), "poseA");
+        EXPECT(presenter.render_offscreen(poseB.data(), W, H, m, outEnd, nullptr, nullptr, false, 1.0f, &dlgMeta), "poseB 1.0");
+        for (float a : {0.25f, 0.50f, 0.75f}) {
+            EXPECT(presenter.render_offscreen(poseA.data(), W, H, m, outA, nullptr, nullptr, false, 1.0f, &dlgMeta), "poseA reset");
+            EXPECT(presenter.render_offscreen(poseB.data(), W, H, m, outMid, nullptr, nullptr, false, a, &dlgMeta), "poseB mid");
+            EXPECT(outMid == outEnd, "discrete sprite/text frame must have 0 temporal ghosting");
+        }
+    }
+
+    // 2b. Sub-pixel camera pan monotonicity & zero double-sprite ghost around anchored center character
+    std::vector<uint8_t> panPrev, panCurr;
+    fill_textured_world(panPrev, 0);
+    draw_rect(panPrev, 152, 88, 16, 24, 245, 35, 35); // anchored hero at center (152..167, 88..111)
+    fill_textured_world(panCurr, 4);
+    draw_rect(panCurr, 152, 88, 16, 24, 245, 35, 35);
+
+    smzz::FrameMotionMeta panMeta0{0, 0, true, false, false};
+    smzz::FrameMotionMeta panMeta1{4, 0, true, false, false};
+    double centroids[5] = {};
+    const float alphas[5] = {0.0f, 0.25f, 0.50f, 0.75f, 1.0f};
+    std::vector<uint8_t> panMidOut;
+    for (int i = 0; i < 5; ++i) {
+        EXPECT(presenter.render_offscreen(panPrev.data(), W, H, smzz::CrtMode::Off, outA, nullptr, nullptr, false, 1.0f, &panMeta0), "panPrev");
+        EXPECT(presenter.render_offscreen(panCurr.data(), W, H, smzz::CrtMode::Off, outMid, nullptr, nullptr, false, alphas[i], &panMeta1), "panCurr");
+        if (i == 2) panMidOut = outMid;
+        double sumX = 0.0, sumW = 0.0;
+        const int oy = vp.y + static_cast<int>(45.5 * vp.h / H);
+        for (int ox = vp.x; ox < vp.x + vp.w; ++ox) {
+            const uint8_t* p = sample_out(outMid, ox, oy);
+            if (p[0] > 180 && p[1] > 140 && p[2] < 100) {
+                sumX += static_cast<double>(ox);
+                sumW += 1.0;
+            }
+        }
+        EXPECT(sumW > 10.0, "landmark stripe detected at 1080p");
+        centroids[i] = sumX / sumW;
+    }
+    for (int i = 0; i < 4; ++i) {
+        const double stepPx = centroids[i] - centroids[i + 1];
+        EXPECT(stepPx >= 2.5 && stepPx <= 6.5, "1080p background centroid shifts smoothly in sub-pixels (~4.5px per 0.25 step)");
+    }
+    // Check anchored center player has exactly 1 red silhouette and 0 ghost pixels at +/-2..4 logical px
+    {
+        const int oy = vp.y + static_cast<int>(100.5 * vp.h / H);
+        int runs = 0;
+        bool inRed = false;
+        for (int ox = vp.x; ox < vp.x + vp.w; ++ox) {
+            const uint8_t* p = sample_out(panMidOut, ox, oy);
+            const bool isRed = (p[0] > 190 && p[1] < 80 && p[2] < 80);
+            if (isRed && !inRed) ++runs;
+            inRed = isRed;
+        }
+        EXPECT(runs == 1, "anchored center sprite has exact 1 silhouette with 0 ghosts");
+        const uint8_t* gLeft = sample_logical(panMidOut, 149, 100);
+        const uint8_t* gRight = sample_logical(panMidOut, 170, 100);
+        EXPECT(gLeft[0] < 120 && gRight[0] < 120, "zero red ghost pixels outside anchored sprite bounds");
+    }
+    // Verify CRT-Lottes during sub-pixel camera pan preserves single sharp red silhouette without collapse
+    {
+        std::vector<uint8_t> outLottes;
+        EXPECT(presenter.render_offscreen(panPrev.data(), W, H, smzz::CrtMode::Lottes, outA, nullptr, nullptr, false, 1.0f, &panMeta0), "panPrev lottes");
+        EXPECT(presenter.render_offscreen(panCurr.data(), W, H, smzz::CrtMode::Lottes, outLottes, nullptr, nullptr, false, 0.5f, &panMeta1), "panCurr lottes mid");
+        const int oy = vp.y + static_cast<int>(100.5 * vp.h / H);
+        int runs = 0;
+        bool inRed = false;
+        for (int ox = vp.x; ox < vp.x + vp.w; ++ox) {
+            const uint8_t* p = sample_out(outLottes, ox, oy);
+            const bool isRed = (p[0] > 140 && p[1] < 90 && p[2] < 90);
+            if (isRed && !inRed) ++runs;
+            inRed = isRed;
+        }
+        EXPECT(runs == 1, "CRT-Lottes sub-pixel pan keeps single anchored hero silhouette");
+    }
+
+    // 2c. CPU fallback global translation consensus (hasCamera = false) & SEH mismatch rejection
+    {
+        smzz::FrameMotionMeta noCam{0, 0, false, false, false};
+        EXPECT(presenter.render_offscreen(panPrev.data(), W, H, smzz::CrtMode::Off, outA, nullptr, nullptr, false, 1.0f, &noCam), "fallback prev");
+        EXPECT(presenter.render_offscreen(panCurr.data(), W, H, smzz::CrtMode::Off, outMid, nullptr, nullptr, false, 0.5f, &noCam), "fallback curr");
+        double sumX = 0.0, sumW = 0.0;
+        const int oy = vp.y + static_cast<int>(45.5 * vp.h / H);
+        for (int ox = vp.x; ox < vp.x + vp.w; ++ox) {
+            const uint8_t* p = sample_out(outMid, ox, oy);
+            if (p[0] > 180 && p[1] > 140 && p[2] < 100) {
+                sumX += ox;
+                sumW += 1.0;
+            }
+        }
+        const double fbCentroid = (sumW > 0.0) ? (sumX / sumW) : 0.0;
+        EXPECT(std::fabs(fbCentroid - centroids[2]) < 3.0, "CPU fallback matches SEH sub-pixel midpoint");
+
+        // Bogus SEH dCam=8 on static modal screen must be rejected by CPU consensus
+        std::vector<uint8_t> modalA = panPrev;
+        std::vector<uint8_t> modalB = panPrev;
+        draw_rect(modalB, 40, 40, 10, 10, 240, 240, 240);
+        EXPECT(presenter.render_offscreen(modalA.data(), W, H, smzz::CrtMode::Off, outA, nullptr, nullptr, false, 1.0f, &panMeta0), "modalA");
+        EXPECT(presenter.render_offscreen(modalB.data(), W, H, smzz::CrtMode::Off, outEnd, nullptr, nullptr, false, 1.0f, &panMeta1), "modalB 1.0");
+        EXPECT(presenter.render_offscreen(modalA.data(), W, H, smzz::CrtMode::Off, outA, nullptr, nullptr, false, 1.0f, &panMeta0), "modalA reset");
+        EXPECT(presenter.render_offscreen(modalB.data(), W, H, smzz::CrtMode::Off, outMid, nullptr, nullptr, false, 0.5f, &panMeta1), "modalB mid");
+        EXPECT(outMid == outEnd, "bogus SEH camera delta on static modal screen rejected by consensus");
+    }
+
+    // 2d. 4x HD occlusion preservation under sub-frame interpolation (0 Swiss-cheese holes)
+    {
+        auto pic = std::make_shared<smzz::HdPictureData>();
+        pic->cacheKey = 0x9B001ULL;
+        pic->width1x = 32;
+        pic->height1x = 32;
+        pic->width4x = 128;
+        pic->height4x = 128;
+        pic->refRgba1x.resize(32u * 32u * 4u);
+        pic->rgba4x.resize(128u * 128u * 4u);
+        for (int i = 0; i < 32 * 32; ++i) {
+            pic->refRgba1x[i * 4 + 0] = 40;
+            pic->refRgba1x[i * 4 + 1] = 160;
+            pic->refRgba1x[i * 4 + 2] = 90;
+            pic->refRgba1x[i * 4 + 3] = 255;
+        }
+        for (int y = 0; y < 128; ++y) {
+            for (int x = 0; x < 128; ++x) {
+                const bool hi = (((x / 2) + (y / 2)) & 1) != 0;
+                const size_t o = (static_cast<size_t>(y) * 128u + static_cast<size_t>(x)) * 4u;
+                pic->rgba4x[o + 0] = hi ? 20 : 120;
+                pic->rgba4x[o + 1] = hi ? 230 : 110;
+                pic->rgba4x[o + 2] = hi ? 60 : 190;
+                pic->rgba4x[o + 3] = 255;
+            }
+        }
+        std::vector<uint8_t> hdPrev, hdCurr;
+        fill_textured_world(hdPrev, 0);
+        draw_rect(hdPrev, 80, 70, 32, 32, 40, 160, 90);
+        draw_rect(hdPrev, 104, 70, 8, 32, 240, 30, 30); // 1x sprite occluder on right quarter
+        fill_textured_world(hdCurr, 4);
+        draw_rect(hdCurr, 76, 70, 32, 32, 40, 160, 90);
+        draw_rect(hdCurr, 104, 70, 8, 32, 240, 30, 30); // anchored occluder
+
+        smzz::HdQuadDraw q0{pic, 80, 70, 0, 0, 32, 32, 1.0f, true};
+        smzz::HdQuadDraw q1{pic, 76, 70, 0, 0, 32, 32, 1.0f, true};
+        std::vector<smzz::HdQuadDraw> qs0 = {q0}, qs1 = {q1};
+        EXPECT(presenter.render_offscreen(hdPrev.data(), W, H, smzz::CrtMode::Off, outA, &qs0, nullptr, false, 1.0f, &panMeta0), "hdPrev");
+        EXPECT(presenter.render_offscreen(hdCurr.data(), W, H, smzz::CrtMode::Off, outMid, &qs1, nullptr, false, 0.5f, &panMeta1), "hdCurr mid");
+
+        // Unoccluded quad interior shifted to x=[78..101], y=[70..101] must contain high-frequency 4x variation (0 flat 1x holes)
+        int flatHoles = 0;
+        for (int ly = 74; ly < 98; ly += 4) {
+            for (int lx = 82; lx < 98; lx += 4) {
+                const uint8_t* p = sample_logical(outMid, lx, ly);
+                if (std::abs(int(p[0]) - 40) < 6 && std::abs(int(p[1]) - 160) < 6 && std::abs(int(p[2]) - 90) < 6) {
+                    ++flatHoles;
+                }
+            }
+        }
+        EXPECT(flatHoles == 0, "4x HD overlay preserves 100% detail with 0 1x occlusion holes");
+        const uint8_t* occPx = sample_logical(outMid, 108, 86);
+        EXPECT(occPx[0] > 210 && occPx[1] < 60 && occPx[2] < 60, "1x sprite occluder remains intact over 4x HD");
+    }
+
+    // 2e. Uniform full-screen fade (0.85x) blends smoothly at alpha=0.5
+    {
+        std::vector<uint8_t> fadeA = panPrev;
+        std::vector<uint8_t> fadeB = panPrev;
+        for (size_t i = 0; i < fadeB.size(); i += 4u) {
+            fadeB[i + 0u] = static_cast<uint8_t>(fadeB[i + 0u] * 85u / 100u);
+            fadeB[i + 1u] = static_cast<uint8_t>(fadeB[i + 1u] * 85u / 100u);
+            fadeB[i + 2u] = static_cast<uint8_t>(fadeB[i + 2u] * 85u / 100u);
+        }
+        smzz::FrameMotionMeta fMeta{0, 0, true, false, false};
+        EXPECT(presenter.render_offscreen(fadeA.data(), W, H, smzz::CrtMode::Off, outA, nullptr, nullptr, false, 1.0f, &fMeta), "fadeA");
+        EXPECT(presenter.render_offscreen(fadeB.data(), W, H, smzz::CrtMode::Off, outEnd, nullptr, nullptr, false, 1.0f, &fMeta), "fadeB 1.0");
+        EXPECT(presenter.render_offscreen(fadeA.data(), W, H, smzz::CrtMode::Off, outA, nullptr, nullptr, false, 1.0f, &fMeta), "fadeA reset");
+        EXPECT(presenter.render_offscreen(fadeB.data(), W, H, smzz::CrtMode::Off, outMid, nullptr, nullptr, false, 0.5f, &fMeta), "fadeB 0.5");
+        const uint8_t* pA = sample_logical(outA, 122, 45);
+        const uint8_t* pM = sample_logical(outMid, 122, 45);
+        const uint8_t* pB = sample_logical(outEnd, 122, 45);
+        const int expMidR = (int(pA[0]) + int(pB[0])) / 2;
+        EXPECT(std::abs(int(pM[0]) - expMidR) <= 8, "uniform full-screen fade smoothly hits midpoint luminance");
+    }
+
+    // 2f. UI pop-in, camera jump > 48px, scene cut > 0.14, and F8 motion_interp=false snaps
+    std::vector<uint8_t> uiPop = panCurr;
+    draw_rect(uiPop, 40, 40, 40, 24, 250, 250, 250);
+    smzz::FrameMotionMeta uiMeta{4, 0, true, true, false};
+    EXPECT(presenter.render_offscreen(uiPop.data(), W, H, smzz::CrtMode::Off, outMid, nullptr, nullptr, false, 0.5f, &uiMeta), "UI overlay pop-in snap");
+    const uint8_t* uiNew = sample_logical(outMid, 60, 52);
+    EXPECT(uiNew[0] > 240 && uiNew[1] > 240 && uiNew[2] > 240, "UI overlay pop-in snaps cleanly without ghosting");
+
+    std::vector<uint8_t> camWarp;
+    fill_textured_world(camWarp, 0);
+    draw_rect(camWarp, 60, 70, 16, 16, 255, 60, 220);
+    smzz::FrameMotionMeta warpMeta{80, 0, true, false, false};
+    EXPECT(presenter.render_offscreen(camWarp.data(), W, H, smzz::CrtMode::Off, outMid, nullptr, nullptr, false, 0.5f, &warpMeta), "camera jump > 48px snap");
+    const uint8_t* warpPx = sample_logical(outMid, 68, 78);
+    EXPECT(warpPx[0] > 235 && warpPx[2] > 200 && warpPx[1] < 80, "camera warp > 48px snaps immediately to curr");
+
+    std::vector<uint8_t> sceneCut(static_cast<size_t>(W) * H * 4u, 255u);
+    for (int i = 0; i < W * H; ++i) {
+        sceneCut[i * 4 + 0] = 245;
+        sceneCut[i * 4 + 1] = 220;
+        sceneCut[i * 4 + 2] = 60;
+    }
+    EXPECT(smzz::compute_coarse_luma_diff(camWarp.data(), sceneCut.data(), W, H) > 0.14f, "scene cut coarse luma diff > 0.14");
+    EXPECT(presenter.render_offscreen(sceneCut.data(), W, H, smzz::CrtMode::Off, outMid, nullptr, nullptr, false, 0.5f, &warpMeta), "full scene cut snap");
+    const uint8_t* cutPx = sample_logical(outMid, 160, 100);
+    EXPECT(cutPx[0] > 230 && cutPx[1] > 205 && cutPx[2] < 80, "scene cut snaps to bright gold with zero blending");
+
+    presenter.set_motion_interp(false);
+    EXPECT(!presenter.motion_interp(), "F8 toggle updates motion_interp state");
+    EXPECT(presenter.render_offscreen(panPrev.data(), W, H, smzz::CrtMode::Off, outMid, nullptr, nullptr, false, 0.5f, &panMeta0), "render motion_interp=false");
+    const uint8_t* disabledPx = sample_logical(outMid, 10, 10);
+    EXPECT(disabledPx[0] < 90 && disabledPx[2] > 35, "motion_interp=false snaps directly to curr frame");
+    presenter.shutdown();
+    std::printf("[PASS] test_phase7_motion_interp_and_camera_compensation\n");
+}
+
+void test_phase8_overlay_menu_borderless_and_crt_tuning() {
+    // 1. Config parse + CLI + save_runtime_config_ini round-trip
+    {
+        const smzz::RuntimeConfig defCfg{};
+        EXPECT(!defCfg.borderlessWindow && defCfg.borderlessFitMonitor, "default borderless config");
+        EXPECT(defCfg.vwf && defCfg.fmvSubtitles, "default vwf & fmvSubtitles");
+        EXPECT(defCfg.crtSharpness == 3.0f && defCfg.crtCurvature == 0.00f && defCfg.crtBrightness == 1.00f,
+               "default CRT tuning values");
+        EXPECT(defCfg.qaOpenMenu == 0, "default qaOpenMenu == 0");
+
+        const auto legacyFs = smzz::parse_config_text("[display]\nfullscreen=1\n");
+        EXPECT(legacyFs.fullscreen && legacyFs.borderlessWindow, "legacy fullscreen syncs borderless");
+        const auto explicitNoBorderless = smzz::parse_config_text("[display]\nborderless_window=0\nfullscreen=1\n");
+        EXPECT(!explicitNoBorderless.borderlessWindow && !explicitNoBorderless.fullscreen,
+               "explicit borderless_window=0 overrides fullscreen=1");
+
+        const auto customCfg = smzz::parse_config_text(
+            "[display]\nwindow_width=2560\nwindow_height=1440\nfullscreen=0\n"
+            "borderless_window=1\nborderless_fit=window\nvsync=0\ntarget_present_hz=144\n"
+            "motion_interp=0\n[crt]\ncrt_mode=lottes_aperture\nscanline_strength=0.60\n"
+            "mask_strength=0.40\nbloom_strength=0.18\ncrt_sharpness=4.25\n"
+            "crt_curvature=0.05\ncrt_brightness=1.20\n[l10n]\nlang=zh\nvwf=0\nwidescreen=0\nfmv_subtitles=0\nhd_2d=0\n");
+        EXPECT(customCfg.windowWidth == 2560 && customCfg.windowHeight == 1440, "custom size");
+        EXPECT(customCfg.borderlessWindow && customCfg.fullscreen && !customCfg.borderlessFitMonitor,
+               "custom borderless fit");
+        EXPECT(!customCfg.vsync && customCfg.targetPresentHz == 144 && !customCfg.motionInterp, "custom display flags");
+        EXPECT(customCfg.crtMode == smzz::CrtMode::LottesAperture, "custom crtMode");
+        EXPECT(customCfg.crtSharpness > 4.24f && customCfg.crtSharpness < 4.26f, "custom crtSharpness");
+        EXPECT(customCfg.crtCurvature > 0.049f && customCfg.crtCurvature < 0.051f, "custom crtCurvature");
+        EXPECT(customCfg.crtBrightness > 1.19f && customCfg.crtBrightness < 1.21f, "custom crtBrightness");
+        EXPECT(customCfg.lang == "zh" && !customCfg.vwf && !customCfg.widescreen &&
+                   !customCfg.fmvSubtitles && !customCfg.hd2d,
+               "custom l10n flags");
+
+        const std::filesystem::path tmpIni = std::filesystem::temp_directory_path() / L"smzz_phase8_cfg_roundtrip.ini";
+        std::error_code ec;
+        std::filesystem::remove(tmpIni, ec);
+
+        smzz::RuntimeConfig headlessCfg = customCfg;
+        headlessCfg.headless = true;
+        EXPECT(!smzz::save_runtime_config_ini(tmpIni.wstring(), headlessCfg), "save refuses headless config");
+        EXPECT(!std::filesystem::exists(tmpIni), "headless save leaves no file");
+
+        smzz::RuntimeConfig saveCfg = customCfg;
+        saveCfg.headless = false;
+        saveCfg.qaDumpDir = "C:\\should_not_persist";
+        saveCfg.qaOpenMenu = 2;
+        EXPECT(smzz::save_runtime_config_ini(tmpIni.wstring(), saveCfg), "save non-headless config");
+
+        const auto reloaded = smzz::load_runtime_config(
+            tmpIni.wstring(),
+            L"Sm_win2.exe --borderless=0 --qa-open-menu=2 --vwf=1 --fmv-subtitles=1");
+        EXPECT(!reloaded.borderlessWindow && !reloaded.fullscreen, "CLI --borderless=0 overrides INI");
+        EXPECT(!reloaded.borderlessFitMonitor, "round-trip borderless_fit=window");
+        EXPECT(reloaded.windowWidth == 2560 && reloaded.windowHeight == 1440 && reloaded.targetPresentHz == 144,
+               "round-trip dimensions & Hz");
+        EXPECT(reloaded.crtMode == smzz::CrtMode::LottesAperture &&
+                   reloaded.crtSharpness > 4.24f && reloaded.crtCurvature > 0.049f && reloaded.crtBrightness > 1.19f,
+               "round-trip CRT params");
+        EXPECT(reloaded.vwf && reloaded.fmvSubtitles && reloaded.qaOpenMenu == 2 && reloaded.qaDumpDir.empty(),
+               "CLI --qa-open-menu & QA exclusion");
+        std::filesystem::remove(tmpIni, ec);
+    }
+
+    // 2. Borderless window rect math & cropped 4:3 UI layout math (cropX=54)
+    {
+        const RECT mon{0, 0, 2560, 1440};
+        const RECT work{0, 0, 2560, 1400};
+        DWORD style = 0;
+
+        const RECT rFull = smzz::compute_window_mode_rect(mon, work, true, true, 1280, 720, style);
+        EXPECT(style == (WS_POPUP | WS_VISIBLE) && rFull.right == 2560 && rFull.bottom == 1440, "borderless Full Monitor");
+
+        const RECT rCenter = smzz::compute_window_mode_rect(mon, work, true, false, 1280, 720, style);
+        EXPECT(style == (WS_POPUP | WS_VISIBLE) && rCenter.left == 640 && rCenter.top == 360 &&
+                   (rCenter.right - rCenter.left) == 1280 && (rCenter.bottom - rCenter.top) == 720,
+               "borderless Window Size centered");
+
+        const RECT rFramed = smzz::compute_window_mode_rect(mon, work, false, true, 1280, 720, style);
+        EXPECT(style == (WS_OVERLAPPEDWINDOW | WS_VISIBLE) &&
+                   (rFramed.right - rFramed.left) > 1280 && (rFramed.bottom - rFramed.top) > 720,
+               "framed WS_OVERLAPPEDWINDOW");
+
+        // Live 16:9 -> centered 4:3 crop (cropX = 54) places right portrait at 374 - portraitW & minimap in [54..373]
+        alignas(16) uint8_t fakeMsg[0x400]{};
+        *reinterpret_cast<int32_t*>(fakeMsg + 0x2D4) = 200;
+        *reinterpret_cast<int32_t*>(fakeMsg + 0x324) = 1;
+        *reinterpret_cast<int32_t*>(fakeMsg + 0x30C) = 80;
+        smzz::sync_message_box_layout(fakeMsg, 320, 54);
+        EXPECT(*reinterpret_cast<int32_t*>(fakeMsg + 0x340) == (374 + 30 - 80),
+               "cropped 4:3 right portrait aligned to right edge of centered 320 slice");
+
+        alignas(16) uint8_t fakeMapView[0x100]{};
+        smzz::sync_map_view_layout(fakeMapView, 320, 54);
+        const int32_t miniX = *reinterpret_cast<int32_t*>(fakeMapView + 0x68);
+        EXPECT(miniX >= 54 && miniX < 374, "cropped 4:3 minimap fits inside centered [54..373] band");
+    }
+
+    // 3. OverlayMenu state machine (tabs, toggles, keyboard + drag sliders, Reset CRT Defaults, Esc/[X])
+    {
+        smzz::RuntimeConfig cfg{};
+        smzz::OverlayMenu menu;
+        menu.sync_from_config(cfg);
+        menu.set_viewport_size(1920, 1080);
+
+        smzz::OverlayChangeFlags ch{};
+        EXPECT(!menu.is_open(), "OverlayMenu initially closed");
+        EXPECT(!menu.on_key_down(VK_DOWN, false, ch), "closed menu ignores keys");
+
+        menu.set_open(true, 0);
+        EXPECT(menu.is_open() && menu.active_tab() == 0 && menu.ensure_rendered(1920, 1080), "Tab 0 renders");
+        EXPECT(menu.on_key_down(VK_RETURN, false, ch) && ch.windowLayoutChanged && menu.settings().borderlessWindow,
+               "Tab 0 Enter toggles Borderless Window");
+
+        EXPECT(menu.on_key_down(VK_TAB, false, ch) && menu.active_tab() == 1, "Tab switches to CRT Shader");
+        EXPECT(menu.ensure_rendered(1920, 1080), "Tab 1 renders");
+
+        const RECT curvTrack = menu.slider_track_rect(5);
+        const int midY = (curvTrack.top + curvTrack.bottom) / 2;
+        EXPECT(menu.on_mouse_down(curvTrack.left + 2, midY, false, ch), "slider drag start");
+        EXPECT(menu.on_mouse_move(curvTrack.right - 1, midY, ch) && ch.crtChanged && menu.settings().crtCurvature > 0.07f,
+               "slider drag updates crtCurvature");
+        EXPECT(menu.on_mouse_up(curvTrack.right - 1, midY), "slider drag release");
+
+        const RECT resetRow = menu.row_rect(7);
+        EXPECT(menu.on_mouse_down((resetRow.left + resetRow.right) / 2, (resetRow.top + resetRow.bottom) / 2, false, ch) &&
+                   ch.crtChanged && menu.settings().crtCurvature == 0.00f && menu.settings().crtSharpness == 3.0f &&
+                   menu.settings().crtBrightness == 1.00f,
+               "Reset CRT Defaults restores tuning");
+
+        const RECT closeBtn = menu.close_button_rect();
+        EXPECT(menu.on_mouse_down((closeBtn.left + closeBtn.right) / 2, (closeBtn.top + closeBtn.bottom) / 2, false, ch) &&
+                   !menu.is_open(),
+               "Close button closes menu");
+    }
+
+    // 4. D3D11Presenter offscreen CRT sharpness/curvature/brightness + OverlayMenu RGBA8 warm-gold (R > B) check
+    {
+        smzz::RuntimeConfig cfg{};
+        cfg.windowWidth = 1920;
+        cfg.windowHeight = 1080;
+        cfg.crtMode = smzz::CrtMode::Lottes;
+        cfg.headless = true;
+
+        smzz::D3D11Presenter presenter;
+        EXPECT(presenter.init_offscreen(1920, 1080, cfg), "Phase 8 offscreen presenter init");
+
+        constexpr int W = 428, H = 200;
+        std::vector<uint8_t> src(static_cast<size_t>(W) * H * 4u);
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                const size_t off = (static_cast<size_t>(y) * W + static_cast<size_t>(x)) * 4u;
+                src[off + 0u] = static_cast<uint8_t>(90 + (x % 60));
+                src[off + 1u] = static_cast<uint8_t>(110 + (y % 60));
+                src[off + 2u] = static_cast<uint8_t>(130 + ((x + y) % 50));
+                src[off + 3u] = 255u;
+            }
+        }
+
+        std::vector<uint8_t> outDefault, outSharpLo, outSharpHi, outCurved, outDim, outBright, outMenu, outAfterReinit;
+        EXPECT(presenter.render_offscreen(src.data(), W, H, smzz::CrtMode::Lottes, outDefault), "render default CRT");
+
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 1.0f, 0.00f, 1.00f);
+        EXPECT(presenter.render_offscreen(src.data(), W, H, smzz::CrtMode::Lottes, outSharpLo), "render sharpness 1.0");
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 5.0f, 0.00f, 1.00f);
+        EXPECT(presenter.render_offscreen(src.data(), W, H, smzz::CrtMode::Lottes, outSharpHi), "render sharpness 5.0");
+        EXPECT(outSharpLo != outSharpHi, "Beam Sharpness modulates horizontal Gaussian kernel");
+
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 3.0f, 0.08f, 1.00f);
+        EXPECT(presenter.render_offscreen(src.data(), W, H, smzz::CrtMode::Lottes, outCurved), "render curved CRT");
+        EXPECT(outCurved[0] == 0u && outCurved[1] == 0u && outCurved[2] == 0u, "curvature warps corner to black");
+        const size_t centerOff = (540u * 1920u + 960u) * 4u;
+        EXPECT(outCurved[centerOff + 1u] > 40u, "curvature keeps center lit");
+
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 3.0f, 0.00f, 0.80f);
+        EXPECT(presenter.render_offscreen(src.data(), W, H, smzz::CrtMode::Lottes, outDim), "render dim CRT");
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 3.0f, 0.00f, 1.35f);
+        EXPECT(presenter.render_offscreen(src.data(), W, H, smzz::CrtMode::Lottes, outBright), "render bright CRT");
+        auto avg_center_luma = [](const std::vector<uint8_t>& rgba) -> double {
+            double s = 0.0;
+            for (int y = 520; y < 560; ++y) {
+                for (int x = 940; x < 980; ++x) {
+                    const size_t o = (static_cast<size_t>(y) * 1920u + static_cast<size_t>(x)) * 4u;
+                    s += 0.299 * rgba[o] + 0.587 * rgba[o + 1] + 0.114 * rgba[o + 2];
+                }
+            }
+            return s / (40.0 * 40.0);
+        };
+        EXPECT(avg_center_luma(outDim) < avg_center_luma(outDefault) &&
+                   avg_center_luma(outDefault) < avg_center_luma(outBright),
+               "Brightness slider scales center luma monotonically");
+
+        // Open OverlayMenu and verify warm-gold border pixels have R > B (true gold, no BGRA/RGBA channel swap!)
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 3.0f, 0.00f, 1.00f);
+        smzz::OverlayMenu menu;
+        menu.sync_from_config(cfg);
+        menu.set_open(true, 1);
+        presenter.update_overlay_menu(menu, 1920, 1080);
+        EXPECT(presenter.render_offscreen(src.data(), W, H, smzz::CrtMode::Lottes, outMenu), "render with open OverlayMenu");
+        EXPECT(outMenu != outDefault && outMenu[centerOff + 1u] != outDefault[centerOff + 1u],
+               "OverlayMenu composites cleanly onto offscreen RGBA8 output");
+
+        // Outer border pixel at top edge of centered menu card (dstX + texW/2, dstY) is solid antique gold (#C69E4E: R=198, G=158, B=78)
+        const int goldX = menu.dst_x() + menu.tex_width() / 2;
+        const int goldY = menu.dst_y();
+        const size_t goldOff = (static_cast<size_t>(goldY) * 1920u + static_cast<size_t>(goldX)) * 4u;
+        EXPECT(outMenu[goldOff + 0u] > 150u && outMenu[goldOff + 0u] > outMenu[goldOff + 2u] + 60u,
+               "SMZZ RGBA8 OverlayMenu gold border renders warm gold (R > B), not blue");
+
+        // Re-init presenter clears stale overlay snapshot
+        EXPECT(presenter.init_offscreen(1920, 1080, cfg), "Re-init presenter after overlay");
+        EXPECT(presenter.render_offscreen(src.data(), W, H, smzz::CrtMode::Lottes, outAfterReinit),
+               "render after re-init");
+        EXPECT(outAfterReinit[centerOff + 1u] == outDefault[centerOff + 1u],
+               "reset_gpu_objects clears stale OverlayMenu snapshot");
+
+        presenter.shutdown();
+    }
+
+    // 5. Live EN <-> ZH EXE string pointer toggle & CChaTur decimal revert check on synthetic PE32 module
+    {
+        EXPECT(!smzz::set_smzz_win2_exe_strings_enabled(false), "toggle without applied EXE strings returns false");
+        EXPECT(!smzz::set_smzz_chatur_decimal_enabled(nullptr, true), "null module rejected safely");
+    }
+    std::printf("[PASS] test_phase8_overlay_menu_borderless_and_crt_tuning\n");
+}
+
+void test_phase9_start_borderless_and_crash_logger() {
+    const smzz::RuntimeConfig defCfg{};
+    EXPECT(!defCfg.startBorderless && !defCfg.borderlessWindow, "default start_borderless=0");
+
+    const auto sbIni = smzz::parse_config_text("[video]\nborderless_window=0\nstart_borderless=1\n");
+    EXPECT(sbIni.startBorderless && sbIni.borderlessWindow && sbIni.fullscreen, "start_borderless=1 syncs live borderless");
+
+    const std::filesystem::path tmpIni = std::filesystem::temp_directory_path() / L"smzz_phase9_sb.ini";
+    std::error_code ec;
+    std::filesystem::remove(tmpIni, ec);
+    EXPECT(smzz::save_runtime_config_ini(tmpIni.wstring(), sbIni), "save start_borderless=1");
+    const auto singleRun = smzz::load_runtime_config(tmpIni.wstring(), L"Sm_win2.exe --borderless=0");
+    EXPECT(singleRun.startBorderless && !singleRun.borderlessWindow && !singleRun.fullscreen, "--borderless=0 overrides one run");
+    const auto cliOn = smzz::load_runtime_config(tmpIni.wstring(), L"Sm_win2.exe --start-borderless=1");
+    EXPECT(cliOn.startBorderless && cliOn.borderlessWindow && cliOn.fullscreen, "--start-borderless=1 enables borderless");
+    const auto cliOff = smzz::load_runtime_config(tmpIni.wstring(), L"Sm_win2.exe --start-borderless=0");
+    EXPECT(!cliOff.startBorderless, "--start-borderless=0 clears preference");
+    const auto cliOrderStartWins = smzz::load_runtime_config(tmpIni.wstring(), L"Sm_win2.exe --borderless=0 --start-borderless=1");
+    EXPECT(cliOrderStartWins.startBorderless && cliOrderStartWins.borderlessWindow && cliOrderStartWins.fullscreen, "later --start-borderless=1 wins");
+    std::filesystem::remove(tmpIni, ec);
+
+    smzz::OverlayMenu menu;
+    menu.sync_from_config(defCfg);
+    menu.set_viewport_size(1920, 1080);
+    menu.set_open(true, 0);
+    smzz::OverlayChangeFlags ch{};
+    EXPECT(menu.on_key_down(VK_DOWN, false, ch) && menu.selected_row() == 1, "Row 1 selectable");
+    EXPECT(menu.on_key_down(VK_RETURN, false, ch) && ch.windowLayoutChanged &&
+               menu.settings().startBorderless && menu.settings().borderlessWindow,
+           "Start in Borderless ON activates live borderless");
+    EXPECT(menu.on_key_down(VK_RETURN, false, ch) &&
+               !menu.settings().startBorderless && menu.settings().borderlessWindow,
+           "Start in Borderless OFF preserves current live window mode");
+
+    menu.set_viewport_size(640, 400);
+    EXPECT(menu.ensure_rendered(640, 400), "640x400 Tab 0 renders 12 rows");
+    const RECT row11 = menu.row_rect(11);
+    EXPECT(row11.bottom > row11.top && row11.bottom <= 400 - 16 - 30, "Row 11 fits above footer at 640x400");
+
+    smzz::RuntimeLogger::instance().install_crash_logger();
+    {
+        const std::filesystem::path tmpCrash = std::filesystem::temp_directory_path() / L"smzz_phase9_crash.log";
+        std::filesystem::remove(tmpCrash, ec);
+        EXCEPTION_RECORD er{};
+        er.ExceptionCode = EXCEPTION_ACCESS_VIOLATION;
+        er.ExceptionAddress = reinterpret_cast<void*>(&test_phase9_start_borderless_and_crash_logger);
+        CONTEXT ctx{};
+        EXCEPTION_POINTERS ep{&er, &ctx};
+        smzz::RuntimeLogger::write_crash_record(tmpCrash.wstring().c_str(), &ep);
+        std::ifstream ifs(tmpCrash, std::ios::binary);
+        const std::string body((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        EXPECT(body.find("[smzz] UNHANDLED EXCEPTION code=0xC0000005") != std::string::npos, "crash record written");
+        std::filesystem::remove(tmpCrash, ec);
+    }
+    {
+        smzz::JsonCursor negU{"-1", 0};
+        uint32_t u = 0;
+        EXPECT(!negU.parse_uint32(u), "JsonCursor::parse_uint32 rejects negative");
+        smzz::JsonCursor bigI{"99999999999999999999", 0};
+        int iv = 0;
+        EXPECT(!bigI.parse_int(iv), "JsonCursor::parse_int rejects overflow");
+    }
+    std::printf("[PASS] test_phase9_start_borderless_and_crash_logger\n");
+}
+
+DWORD WINAPI mock_smzz_xinput_state(DWORD userIdx, smzz::XInputStateData* outState);
+struct MockSmzzPad {
+    bool connected[4]{};
+    smzz::XInputStateData state[4]{};
+    int callCount[4]{};
+} g_mockSmzzPad;
+
+DWORD WINAPI mock_smzz_xinput_state(DWORD userIdx, smzz::XInputStateData* outState) {
+    if (userIdx >= 4) return ERROR_DEVICE_NOT_CONNECTED;
+    ++g_mockSmzzPad.callCount[userIdx];
+    if (!g_mockSmzzPad.connected[userIdx]) return ERROR_DEVICE_NOT_CONNECTED;
+    if (outState) *outState = g_mockSmzzPad.state[userIdx];
+    return ERROR_SUCCESS;
+}
+
+void test_phase9c_controls_xinput_and_tab3() {
+    // 1. Verified Sm_win2.exe defaults (15 actions) & token round-trip
+    {
+        size_t n = 0;
+        const auto* defs = smzz::get_action_defs(n);
+        EXPECT(n == 15u, "smzz exposes 15 disassembled original actions");
+        EXPECT(defs[4].origVk == VK_RETURN && defs[5].origVk == VK_ESCAPE && defs[5].aliasVk == VK_DELETE,
+               "smzz confirm=Enter, cancel=Esc/Delete alias verified");
+        EXPECT(defs[6].origVk == VK_SPACE && defs[7].origVk == VK_TAB && defs[10].origVk == VK_F2,
+               "smzz Space/Tab/F2 verified");
+        EXPECT(smzz::parse_key_token("Escape") == VK_ESCAPE && smzz::parse_key_token("Return") == VK_RETURN &&
+                   smzz::parse_key_token("Num+") == VK_ADD && smzz::parse_key_token("bogus") == 0,
+               "key token parsing + aliases");
+        EXPECT(smzz::parse_pad_button_token("L3") == smzz::PadButton::LThumb &&
+                   smzz::parse_pad_button_token("r3") == smzz::PadButton::RThumb &&
+                   smzz::parse_pad_button_token("RT") == smzz::PadButton::RT,
+               "pad token parsing + aliases");
+    }
+
+    // 2. Dual-slot rebind, dedup, reserved key guard, original-key suppression, swap routing & governed polling
+    {
+        auto b = smzz::make_default_input_bindings();
+        EXPECT(!smzz::set_action_key_slot(b, 4, 0, VK_F1), "F1 rejected");
+        EXPECT(!smzz::set_action_key_slot(b, 4, 0, VK_F8), "F8 rejected");
+        EXPECT(!smzz::set_action_key_slot(b, 4, 0, VK_F9), "F9 rejected");
+        EXPECT(!smzz::set_action_key_slot(b, 4, 0, VK_F11), "F11 rejected");
+        EXPECT(smzz::set_action_key_slot(b, 4, 0, 'F'), "bind Confirm Key1=F");
+        EXPECT(smzz::set_action_key_slot(b, 4, 1, 'F'), "bind Confirm Key2=F deduplicates Key1");
+        EXPECT(b.slots[4].keys[0] == 0 && b.slots[4].keys[1] == 'F', "sibling slot cleared on dedup");
+        EXPECT(smzz::set_action_key_slot(b, 4, 0, VK_ESCAPE), "Esc is bindable to Key slot");
+
+        const auto remOld = smzz::resolve_wndproc_targets(b, VK_RETURN);
+        EXPECT(!remOld.forwardOriginal && remOld.extraCount == 0u, "unmapped Enter suppressed");
+        const auto remNew = smzz::resolve_wndproc_targets(b, 'F');
+        EXPECT(remNew.extraCount == 1u && remNew.extraTargets[0] == VK_RETURN, "F routes to Enter");
+
+        // Swap Up <-> Down
+        auto sw = smzz::make_default_input_bindings();
+        smzz::set_action_key_slot(sw, 0, 0, VK_DOWN);
+        smzz::set_action_key_slot(sw, 1, 0, VK_UP);
+        const auto rUp = smzz::resolve_wndproc_targets(sw, VK_UP);
+        EXPECT(!rUp.forwardOriginal && rUp.extraCount == 1u && rUp.extraTargets[0] == VK_DOWN, "Up swaps cleanly to Down");
+
+        struct RawCtx { int heldVk; };
+        auto rawFn = [](int vk, void* ctx) -> bool { return vk == static_cast<RawCtx*>(ctx)->heldVk; };
+        RawCtx cF{'F'};
+        bool down = false;
+        EXPECT(smzz::query_governed_vk_down(b, VK_RETURN, rawFn, &cF, nullptr, down) && down,
+               "governed Enter reports down when F held");
+        RawCtx cRet{VK_RETURN};
+        EXPECT(smzz::query_governed_vk_down(b, VK_RETURN, rawFn, &cRet, nullptr, down) && !down,
+               "governed Enter suppressed when only unbound Enter held");
+        std::array<bool, static_cast<size_t>(smzz::PadButton::Count)> pad{};
+        pad[static_cast<size_t>(smzz::PadButton::A)] = true;
+        RawCtx cNone{0};
+        EXPECT(smzz::query_governed_vk_down(b, VK_RETURN, rawFn, &cNone, &pad, down) && down,
+               "governed Enter reports down on XInput A");
+    }
+
+    // 3. XInputGamepad mock: 0.5Hz backoff, radial deadzone, cubic R-Stick cursor, trigger hysteresis, Start+Back chord & nav
+    {
+        g_mockSmzzPad = MockSmzzPad{};
+        smzz::XInputGamepad pad;
+        pad.set_get_state_fn_for_tests(&mock_smzz_xinput_state);
+        auto o0 = pad.poll(100, 0.016f, false);
+        EXPECT(!o0.connected && g_mockSmzzPad.callCount[0] == 1, "disconnected probes once");
+        pad.poll(1000, 0.016f, false);
+        EXPECT(g_mockSmzzPad.callCount[0] == 1, "0.5Hz backoff skips probe at 1000ms");
+        pad.poll(2200, 0.016f, false);
+        EXPECT(g_mockSmzzPad.callCount[0] == 2, "0.5Hz backoff re-probes after 2000ms");
+
+        g_mockSmzzPad.connected[1] = true;
+        auto& gp = g_mockSmzzPad.state[1].gamepad;
+        gp.sThumbLX = 4000;
+        gp.sThumbRY = 20000;
+        gp.bLeftTrigger = 120;
+        auto o1 = pad.poll(4300, 0.050f, false);
+        EXPECT(o1.connected && o1.activeSlot == 1, "auto-selects Pad #2");
+        EXPECT(!o1.down[static_cast<size_t>(smzz::PadButton::LStickRight)], "L-Stick respects 7849 deadzone");
+        EXPECT(!o1.down[static_cast<size_t>(smzz::PadButton::LT)], "LT <= 120 does not trigger");
+        EXPECT(o1.cursorDy < 0.0f, "R-Stick moves virtual cursor upward");
+
+        gp.bLeftTrigger = 121;
+        auto o2 = pad.poll(4350, 0.016f, false);
+        EXPECT(o2.down[static_cast<size_t>(smzz::PadButton::LT)], "LT > 120 presses");
+        gp.bLeftTrigger = 90;
+        auto o3 = pad.poll(4400, 0.016f, false);
+        EXPECT(o3.down[static_cast<size_t>(smzz::PadButton::LT)], "LT hysteresis holds at 90");
+        gp.bLeftTrigger = 79;
+        auto o4 = pad.poll(4450, 0.016f, false);
+        EXPECT(!o4.down[static_cast<size_t>(smzz::PadButton::LT)], "LT releases below 80");
+
+        // Start+Back chord suppresses game buttons and emits toggleMenuChord
+        gp.wButtons = 0x0010u | 0x0020u | 0x1000u; // Start + Back + A
+        auto o5 = pad.poll(4500, 0.016f, false);
+        EXPECT(o5.toggleMenuChord && !o5.down[static_cast<size_t>(smzz::PadButton::A)], "Start+Back chord toggles & suppresses");
+        gp.wButtons = 0;
+        pad.poll(4550, 0.016f, true);
+        gp.wButtons = 0x0200u; // RB
+        auto o6 = pad.poll(4600, 0.016f, true);
+        EXPECT(o6.navCount == 1u && o6.navEvents[0] == smzz::PadNavEvent::NextTab, "RB emits NextTab in menu");
+    }
+
+    // 4. INI [controls] round-trip + --qa-open-menu=3
+    {
+        const std::filesystem::path tmpIni = std::filesystem::temp_directory_path() / L"smzz_phase9c_controls.ini";
+        std::error_code ec;
+        std::filesystem::remove(tmpIni, ec);
+        smzz::RuntimeConfig cfg{};
+        smzz::set_action_key_slot(cfg.controls, 4, 1, 'J');
+        smzz::set_action_key_slot(cfg.controls, 5, 0, VK_OEM_COMMA);
+        smzz::set_action_key_slot(cfg.controls, 5, 1, VK_MENU);
+        smzz::set_action_pad_slot(cfg.controls, 4, 1, smzz::PadButton::Y);
+        EXPECT(smzz::save_runtime_config_ini(tmpIni.wstring(), cfg), "save controls INI");
+        const auto rel = smzz::load_runtime_config(tmpIni.wstring(), L"Sm_win2.exe --qa-open-menu=3");
+        EXPECT(rel.qaOpenMenu == 3, "--qa-open-menu=3 parsed");
+        EXPECT(rel.controls.slots[4].keys[0] == VK_RETURN && rel.controls.slots[4].keys[1] == 'J' &&
+                   rel.controls.slots[4].pads[0] == smzz::PadButton::A &&
+                   rel.controls.slots[4].pads[1] == smzz::PadButton::Y &&
+                   rel.controls.slots[5].keys[0] == VK_OEM_COMMA &&
+                   rel.controls.slots[5].keys[1] == VK_MENU,
+               "[controls] round-trip preserved (including Comma and Alt)");
+        std::filesystem::remove(tmpIni, ec);
+    }
+
+    // 5. OverlayMenu Tab 3 layout (1080p, 4K, 640x400), capture state machine, scrolling & reset
+    {
+        smzz::RuntimeConfig cfg{};
+        smzz::OverlayMenu menu;
+        EXPECT(smzz::is_reserved_system_key(VK_HOME) &&
+                   !smzz::set_action_key_slot(cfg.controls, 0, 1, VK_HOME),
+               "VK_HOME reserved and rejected from binding");
+        EXPECT(smzz::parse_key_token(";") == VK_OEM_1 && smzz::parse_key_token("Semicolon") == VK_OEM_1,
+               "VK_OEM_1 accepts Semicolon and legacy ';'");
+        EXPECT(smzz::set_action_key_slot(cfg.controls, 0, 1, VK_OEM_1), "bind VK_OEM_1");
+        menu.sync_from_config(cfg);
+        menu.set_open(true, 2);
+        EXPECT(menu.set_gamepad_status(true, 0) && !menu.set_gamepad_status(true, 0),
+               "set_gamepad_status reports state transitions");
+        {
+            std::ostringstream oss;
+            smzz::write_controls_ini_section(oss, cfg.controls);
+            const auto semiRel = smzz::parse_config_text(oss.str());
+            EXPECT(semiRel.controls.slots[0].keys[1] == VK_OEM_1, "VK_OEM_1 survives INI round-trip");
+        }
+        smzz::reset_input_bindings_to_defaults(cfg.controls);
+        menu.sync_from_config(cfg);
+        menu.set_open(true, 2);
+        smzz::OverlayChangeFlags ch{};
+        for (auto res : {std::pair{1920, 1080}, std::pair{3840, 2160}, std::pair{640, 400}}) {
+            EXPECT(menu.ensure_rendered(res.first, res.second), "Tab 3 renders cleanly");
+            EXPECT(menu.visible_control_rows() >= 4 && menu.max_scroll_offset() > 0, "Tab 3 scrollable");
+            const RECT& rst = menu.reset_controls_button_rect();
+            const RECT& crd = menu.card_rect();
+            EXPECT(rst.left >= crd.left && rst.right <= crd.right && rst.bottom < crd.bottom, "Reset button inside card");
+            const RECT& p0 = menu.control_pill_rect(0, 0);
+            const RECT& p1 = menu.control_pill_rect(0, 1);
+            EXPECT(p0.right <= p1.left, "Key1 and Key2 pills do not overlap");
+        }
+        menu.ensure_rendered(1920, 1080);
+        const RECT pKey1 = menu.control_pill_rect(0, 0);
+        EXPECT(menu.on_mouse_down((pKey1.left + pKey1.right) / 2, (pKey1.top + pKey1.bottom) / 2, false, ch) &&
+                   menu.is_capturing_key(),
+               "click Key1 enters key capture");
+        EXPECT(menu.on_key_down(VK_F1, false, ch) && !menu.is_capturing() && menu.is_open(),
+               "F1 cancels capture without closing menu");
+        EXPECT(menu.on_key_down(VK_RETURN, false, ch) && menu.is_capturing_key(), "Enter enters key capture");
+        EXPECT(menu.on_key_down(VK_F8, false, ch) && menu.is_capturing_key(), "F8 rejected stays in capture");
+        EXPECT(menu.on_key_down(VK_ESCAPE, false, ch) && ch.controlsChanged &&
+                   menu.settings().controls.slots[0].keys[0] == VK_ESCAPE,
+               "Esc binds cleanly to Key slot");
+        EXPECT(menu.on_mouse_wheel(-240) && menu.scroll_offset() > 0, "mouse wheel scrolls Tab 3");
+        EXPECT(menu.on_key_down(VK_RIGHT, false, ch) && menu.on_key_down(VK_RIGHT, false, ch), "move to Pad1 col");
+        EXPECT(menu.on_key_down(VK_RETURN, false, ch) && menu.is_capturing_pad(), "Enter enters pad capture");
+        EXPECT(menu.on_pad_button_pressed(smzz::PadButton::Y, ch) && ch.controlsChanged &&
+                   menu.settings().controls.slots[0].pads[0] == smzz::PadButton::Y,
+               "pad capture binds Y");
+        EXPECT(menu.on_key_down(VK_DELETE, false, ch) && ch.controlsChanged &&
+                   menu.settings().controls.slots[0].pads[0] == smzz::PadButton::None,
+               "Delete clears slot");
+        const RECT rst = menu.reset_controls_button_rect();
+        EXPECT(menu.on_mouse_down((rst.left + rst.right) / 2, (rst.top + rst.bottom) / 2, false, ch) &&
+                   ch.controlsChanged && menu.settings().controls.slots[0].keys[0] == VK_UP &&
+                   menu.settings().controls.slots[0].pads[0] == smzz::PadButton::DPadUp,
+               "Reset Controls restores verified original defaults");
+    }
+    std::printf("[PASS] test_phase9c_controls_xinput_and_tab3\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1638,6 +2670,11 @@ int main(int argc, char** argv) {
     test_l10n_overlay_resolution_and_json_config();
     test_cha_tur_decimal_and_hd2d_disk_verification();
     test_hd2d_rgb555_occlusion_reverse_order_fade_and_fmv_subtitles();
+    test_bink_vga_patch_buffer_nocd_and_reg_canvas_guard();
+    test_phase7_motion_interp_and_camera_compensation();
+    test_phase8_overlay_menu_borderless_and_crt_tuning();
+    test_phase9_start_borderless_and_crash_logger();
+    test_phase9c_controls_xinput_and_tab3();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "TOTAL FAILURES: %d\n", g_failures);

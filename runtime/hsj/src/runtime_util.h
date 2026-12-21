@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <climits>
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cwchar>
 #include <fstream>
 #include <mutex>
 #include <string>
@@ -366,6 +368,9 @@ public:
     void set_log_path(const std::wstring& path) {
         std::lock_guard<std::mutex> lk(m_mutex);
         m_path = path;
+        const size_t copyLen = std::min(path.size(), std::size(s_crashLogPath) - 1u);
+        std::wmemcpy(s_crashLogPath, path.data(), copyLen);
+        s_crashLogPath[copyLen] = L'\0';
         if (!m_path.empty()) {
             std::ofstream ofs(m_path.c_str(), std::ios::binary | std::ios::trunc);
         }
@@ -386,9 +391,120 @@ public:
         }
     }
 
+    const std::wstring& log_path() const { return m_path; }
+
+    void install_crash_logger() {
+        static std::atomic<bool> s_installed{false};
+        if (s_installed.exchange(true, std::memory_order_acq_rel)) return;
+        s_prevFilter = SetUnhandledExceptionFilter(&unhandled_filter);
+    }
+
+    static void write_crash_record(const wchar_t* path, EXCEPTION_POINTERS* ep) {
+        if (!path || path[0] == L'\0' || !ep || !ep->ExceptionRecord) return;
+        HANDLE h = CreateFileW(
+            path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return;
+        char line[512] = {};
+        void* faultAddr = ep->ExceptionRecord->ExceptionAddress;
+        HMODULE mod = nullptr;
+        char modName[64] = "unknown";
+        DWORD rva = 0;
+        if (GetModuleHandleExA(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCSTR>(faultAddr), &mod) && mod) {
+            rva = static_cast<DWORD>(
+                reinterpret_cast<uintptr_t>(faultAddr) - reinterpret_cast<uintptr_t>(mod));
+            char fullMod[MAX_PATH] = {};
+            const DWORD mlen = GetModuleFileNameA(mod, fullMod, static_cast<DWORD>(std::size(fullMod)));
+            if (mlen > 0 && mlen < static_cast<DWORD>(std::size(fullMod))) {
+                const char* base = fullMod;
+                for (const char* p = fullMod; *p; ++p) {
+                    if (*p == '\\' || *p == '/') base = p + 1;
+                }
+                std::snprintf(modName, sizeof(modName), "%s", base);
+            }
+        }
+        int len = 0;
+#if defined(_M_IX86)
+        const CONTEXT* c = ep->ContextRecord;
+        len = std::snprintf(
+            line, sizeof(line),
+            "[hsj] UNHANDLED EXCEPTION code=0x%08lX addr=%p mod=%s+0x%08lX "
+            "EAX=%08lX EBX=%08lX ECX=%08lX EDX=%08lX ESI=%08lX EDI=%08lX EBP=%08lX ESP=%08lX EIP=%08lX\r\n",
+            static_cast<unsigned long>(ep->ExceptionRecord->ExceptionCode), faultAddr, modName,
+            static_cast<unsigned long>(rva),
+            c ? static_cast<unsigned long>(c->Eax) : 0ul,
+            c ? static_cast<unsigned long>(c->Ebx) : 0ul,
+            c ? static_cast<unsigned long>(c->Ecx) : 0ul,
+            c ? static_cast<unsigned long>(c->Edx) : 0ul,
+            c ? static_cast<unsigned long>(c->Esi) : 0ul,
+            c ? static_cast<unsigned long>(c->Edi) : 0ul,
+            c ? static_cast<unsigned long>(c->Ebp) : 0ul,
+            c ? static_cast<unsigned long>(c->Esp) : 0ul,
+            c ? static_cast<unsigned long>(c->Eip) : 0ul);
+#elif defined(_M_X64)
+        const CONTEXT* c = ep->ContextRecord;
+        len = std::snprintf(
+            line, sizeof(line),
+            "[hsj] UNHANDLED EXCEPTION code=0x%08lX addr=%p mod=%s+0x%08lX "
+            "RAX=%016llX RBX=%016llX RCX=%016llX RDX=%016llX RSI=%016llX RDI=%016llX RBP=%016llX RSP=%016llX RIP=%016llX\r\n",
+            static_cast<unsigned long>(ep->ExceptionRecord->ExceptionCode), faultAddr, modName,
+            static_cast<unsigned long>(rva),
+            c ? static_cast<unsigned long long>(c->Rax) : 0ull,
+            c ? static_cast<unsigned long long>(c->Rbx) : 0ull,
+            c ? static_cast<unsigned long long>(c->Rcx) : 0ull,
+            c ? static_cast<unsigned long long>(c->Rdx) : 0ull,
+            c ? static_cast<unsigned long long>(c->Rsi) : 0ull,
+            c ? static_cast<unsigned long long>(c->Rdi) : 0ull,
+            c ? static_cast<unsigned long long>(c->Rbp) : 0ull,
+            c ? static_cast<unsigned long long>(c->Rsp) : 0ull,
+            c ? static_cast<unsigned long long>(c->Rip) : 0ull);
+#else
+        len = std::snprintf(
+            line, sizeof(line),
+            "[hsj] UNHANDLED EXCEPTION code=0x%08lX addr=%p mod=%s+0x%08lX\r\n",
+            static_cast<unsigned long>(ep->ExceptionRecord->ExceptionCode), faultAddr, modName,
+            static_cast<unsigned long>(rva));
+#endif
+        if (len > 0) {
+            DWORD written = 0;
+            WriteFile(h, line, static_cast<DWORD>(std::min<int>(len, static_cast<int>(sizeof(line) - 1))), &written, nullptr);
+            FlushFileBuffers(h);
+        }
+        CloseHandle(h);
+    }
+
 private:
+    static inline LPTOP_LEVEL_EXCEPTION_FILTER s_prevFilter = nullptr;
+    static inline wchar_t s_crashLogPath[1024] = {};
+
+    static LONG WINAPI unhandled_filter(EXCEPTION_POINTERS* ep) {
+        write_crash_record(s_crashLogPath, ep);
+        return s_prevFilter ? s_prevFilter(ep) : EXCEPTION_CONTINUE_SEARCH;
+    }
+
     std::mutex m_mutex;
     std::wstring m_path;
 };
+
+#if defined(_MSC_VER)
+inline bool call_seh_thunk(void (*thunk)(void*), void* ctx) {
+    __try {
+        thunk(ctx);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+template <typename Fn>
+inline bool run_seh(Fn&& fn) {
+    auto thunk = [](void* ctx) {
+        (*static_cast<Fn*>(ctx))();
+    };
+    return call_seh_thunk(thunk, &fn);
+}
+#endif
 
 } // namespace hsj

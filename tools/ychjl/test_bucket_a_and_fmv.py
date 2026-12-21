@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from tools.audit_trilogy_l10n import find_phase6_style_violations
 from tools.ychjl import classify_assets, dat_codec, fmv_subtitles, localize_bucket_a_sf2, msg_codec, sf2_codec
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -83,6 +84,23 @@ class TestFmvSubtitlesComplete(unittest.TestCase):
         if RUNTIME_FMV_JSON.is_file():
             rt = json.loads(RUNTIME_FMV_JSON.read_text(encoding="utf-8"))
             self.assertEqual(src, rt)
+
+    def test_phase_6_2b_anti_calque_anti_wooden_anti_archaic(self) -> None:
+        sources = [("catalog", fmv_subtitles.YCHJL_FMV_SUBTITLES_CATALOG)]
+        if SOURCE_FMV_JSON.is_file():
+            sources.append(("tracked_json", json.loads(SOURCE_FMV_JSON.read_text(encoding="utf-8"))["movies"]))
+        if RUNTIME_FMV_JSON.is_file():
+            sources.append(("runtime_json", json.loads(RUNTIME_FMV_JSON.read_text(encoding="utf-8"))["movies"]))
+        for label, movies in sources:
+            for mov, cues in movies.items():
+                for i, cue in enumerate(cues):
+                    en = cue["en"]
+                    hits = find_phase6_style_violations(en)
+                    self.assertEqual(
+                        hits,
+                        [],
+                        f"Banned Phase 6.2B phrase {hits!r} in {label} {mov}[{i}]: {en!r}",
+                    )
 
 
 class TestBucketALocalizerSynthetic(unittest.TestCase):

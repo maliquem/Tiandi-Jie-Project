@@ -137,14 +137,23 @@ std::string normalize_bgm_entry(const std::string& miscPath) {
     return s;
 }
 
+void compute_unit_visual_offset(const BattleUnit& u, int& outOx, int& outOy) {
+    outOx = 0;
+    outOy = 0;
+    if (u.animTimer <= 0) return;
+    if (u.animKind == BattleAnimKind::Attack) {
+        const int dir = u.isAlly ? -1 : 1;
+        const int mag = std::min(12, (u.animTimer > 7) ? ((16 - u.animTimer) * 3) : (u.animTimer * 2));
+        outOx = dir * std::max(0, mag);
+    } else if (u.animKind == BattleAnimKind::Hit) {
+        const int dir = u.isAlly ? 1 : -1;
+        outOx = dir * ((u.animTimer & 1) ? 4 : -3);
+    }
+}
+
 } // namespace
 
-bool BattleScene::init(const Vfs& vfs, const BucketBManifest* hdManifest, SurfacePixelFormat fmt, bool headless) {
-    shutdown();
-    m_fmt = fmt;
-    m_hdManifest = hdManifest;
-    m_headless = headless;
-
+void BattleScene::load_ui_sprites(const Vfs& vfs, const BucketBManifest* hdManifest, SurfacePixelFormat fmt) {
     // Bucket-B 4x eligible 2D art (ONLY ITF_0012 and ITF_0210 inside Fight/Itf)
     m_itf0012.load_from_vfs(vfs, "Fight/Itf/itf_0012.SF2", "", fmt, hdManifest);
     m_itf0210.load_from_vfs(vfs, "Fight/Itf/itf_0210.SF2", "", fmt, hdManifest);
@@ -154,9 +163,22 @@ bool BattleScene::init(const Vfs& vfs, const BucketBManifest* hdManifest, Surfac
     m_itf0025.load_from_vfs(vfs, "Fight/Itf/itf_0025.SF2", "", fmt, nullptr);
     m_itf0053.load_from_vfs(vfs, "Fight/Itf/itf_0053.SF2", "", fmt, nullptr);
     m_itf0400.load_from_vfs(vfs, "Fight/Itf/itf_0400.SF2", "", fmt, nullptr);
+}
 
+bool BattleScene::init(const Vfs& vfs, const BucketBManifest* hdManifest, SurfacePixelFormat fmt, bool headless) {
+    shutdown();
+    m_fmt = fmt;
+    m_hdManifest = hdManifest;
+    m_headless = headless;
+    load_ui_sprites(vfs, hdManifest, fmt);
     m_initialized = true;
     return true;
+}
+
+void BattleScene::reload_localized_assets(const Vfs& vfs, const BucketBManifest* hdManifest) {
+    if (!m_initialized) return;
+    m_hdManifest = hdManifest;
+    load_ui_sprites(vfs, hdManifest, m_fmt);
 }
 
 void BattleScene::shutdown() {
@@ -305,6 +327,7 @@ bool BattleScene::start_encounter(
         u.footX = kAllyCoords[m_allies.size()][0];
         u.footY = kAllyCoords[m_allies.size()][1];
         u.atbGauge = 350 + static_cast<int>(m_allies.size()) * 90;
+        u.prevAtbGauge = u.atbGauge;
         u.sprites = load_actor_sprites(vfs, api, slot.charId);
         m_allies.push_back(std::move(u));
     }
@@ -348,6 +371,7 @@ bool BattleScene::start_encounter(
         u.footX = kEnemySlots[static_cast<size_t>(posIdx)][0];
         u.footY = kEnemySlots[static_cast<size_t>(posIdx)][1];
         u.atbGauge = 180 + static_cast<int>(i) * 75;
+        u.prevAtbGauge = u.atbGauge;
         u.sprites = load_actor_sprites(vfs, api, -1);
         m_enemies.push_back(std::move(u));
     }
@@ -424,6 +448,19 @@ std::vector<BattleScene::ItemEntry> BattleScene::build_usable_items(const Campai
     return out;
 }
 
+void BattleScene::spawn_float_number(int x, int y, std::string text, uint8_t r, uint8_t g, uint8_t b, int ticksLeft) {
+    BattleFloatingNumber fn{};
+    fn.x = x;
+    fn.y = y;
+    fn.prevY = y;
+    fn.text = std::move(text);
+    fn.r = r;
+    fn.g = g;
+    fn.b = b;
+    fn.ticksLeft = ticksLeft;
+    m_floatNums.push_back(std::move(fn));
+}
+
 void BattleScene::apply_attack(
     BattleUnit& attacker,
     BattleUnit& target,
@@ -472,6 +509,9 @@ void BattleScene::apply_attack(
     target.hp = std::max(0, target.hp - dmg);
     target.animKind = BattleAnimKind::Hit;
     target.animTimer = 10;
+    target.prevOffsetX = target.currOffsetX;
+    target.prevOffsetY = target.currOffsetY;
+    compute_unit_visual_offset(target, target.currOffsetX, target.currOffsetY);
 
     char numBuf[32];
     if (dmg == 0) {
@@ -481,12 +521,12 @@ void BattleScene::apply_attack(
     } else {
         std::snprintf(numBuf, sizeof(numBuf), "-%d", dmg);
     }
-    m_floatNums.push_back(BattleFloatingNumber{
+    spawn_float_number(
         target.footX - 14, target.footY - 76, numBuf,
-        isCrit ? static_cast<uint8_t>(255) : static_cast<uint8_t>(255),
+        255u,
         isCrit ? static_cast<uint8_t>(220) : static_cast<uint8_t>(110),
         isCrit ? static_cast<uint8_t>(80) : static_cast<uint8_t>(96),
-        22});
+        22);
 }
 
 void BattleScene::apply_heal_skill(BattleUnit& caster, const FirttechSkill& skill) {
@@ -496,8 +536,7 @@ void BattleScene::apply_heal_skill(BattleUnit& caster, const FirttechSkill& skil
         const int32_t before = ally.hp;
         ally.hp = std::min(ally.maxHp, ally.hp + amount);
         const int32_t gained = std::max(1, ally.hp - before);
-        m_floatNums.push_back(BattleFloatingNumber{
-            ally.footX - 16, ally.footY - 76, "+" + std::to_string(gained), 120, 245, 140, 22});
+        spawn_float_number(ally.footX - 16, ally.footY - 76, "+" + std::to_string(gained), 120, 245, 140, 22);
     };
     if (skill.areaType >= 2) {
         for (auto& a : m_allies) heal_one(a);
@@ -610,12 +649,16 @@ void BattleScene::execute_ally_command(
     BattleUnit& actor = m_allies[static_cast<size_t>(m_activeAllyIdx)];
     actor.defending = false;
     actor.atbGauge = 0;
+    actor.prevAtbGauge = 0;
 
     if (m_pendingKind == PendingActionKind::Attack) {
         const int tidx = std::clamp(m_targetCursor, 0, static_cast<int>(m_enemies.size()) - 1);
         BattleUnit& tgt = m_enemies[static_cast<size_t>(tidx)];
         actor.animKind = BattleAnimKind::Attack;
         actor.animTimer = 14;
+        actor.prevOffsetX = actor.currOffsetX;
+        actor.prevOffsetY = actor.currOffsetY;
+        compute_unit_visual_offset(actor, actor.currOffsetX, actor.currOffsetY);
         apply_attack(actor, tgt, false, nullptr, tables);
         m_bannerText = actor.name + " attacks " + tgt.name + "!";
         if (!m_headless) audio.play_sfx_from_vfs(vfs, "Fight/Audio/wav0000.wav");
@@ -625,6 +668,9 @@ void BattleScene::execute_ally_command(
             actor.mp -= std::max(0, sk->mpCost);
             actor.animKind = BattleAnimKind::Attack;
             actor.animTimer = 16;
+            actor.prevOffsetX = actor.currOffsetX;
+            actor.prevOffsetY = actor.currOffsetY;
+            compute_unit_visual_offset(actor, actor.currOffsetX, actor.currOffsetY);
             m_bannerText = actor.name + " uses " + sk->name + "!";
             if (sk->targetScope == 2) {
                 apply_heal_skill(actor, *sk);
@@ -649,8 +695,7 @@ void BattleScene::execute_ally_command(
                 if (it->healHpFlag == 100) {
                     const int32_t delta = std::max(1, std::max(flat, (ally.maxHp * pct) / 100));
                     ally.hp = std::min(ally.maxHp, ally.hp + delta);
-                    m_floatNums.push_back(BattleFloatingNumber{
-                        ally.footX - 16, ally.footY - 76, "+" + std::to_string(delta) + " HP", 120, 245, 140, 22});
+                    spawn_float_number(ally.footX - 16, ally.footY - 76, "+" + std::to_string(delta) + " HP", 120, 245, 140, 22);
                 }
                 if (it->healMpFlag == 100) {
                     const int32_t delta = std::max(1, std::max(flat, (ally.maxMp * pct) / 100));
@@ -708,6 +753,7 @@ void BattleScene::execute_enemy_turn(size_t enemyIdx, const GameTables& tables, 
         enemy.mp -= std::max(0, chosenSkill->mpCost);
         enemy.animKind = BattleAnimKind::Attack;
         enemy.animTimer = 14;
+        compute_unit_visual_offset(enemy, enemy.currOffsetX, enemy.currOffsetY);
         m_bannerText = enemy.name + " casts " + chosenSkill->name + "!";
         if (chosenSkill->areaType >= 2) {
             for (int aIdx : livingAllies) {
@@ -721,12 +767,14 @@ void BattleScene::execute_enemy_turn(size_t enemyIdx, const GameTables& tables, 
         enemy.defending = true;
         enemy.animKind = BattleAnimKind::Defend;
         enemy.animTimer = 14;
+        compute_unit_visual_offset(enemy, enemy.currOffsetX, enemy.currOffsetY);
         m_bannerText = enemy.name + " braces in defense.";
     } else {
         const int tgtIdx = livingAllies[next_rand() % livingAllies.size()];
         BattleUnit& tgt = m_allies[static_cast<size_t>(tgtIdx)];
         enemy.animKind = BattleAnimKind::Attack;
         enemy.animTimer = 14;
+        compute_unit_visual_offset(enemy, enemy.currOffsetX, enemy.currOffsetY);
         apply_attack(enemy, tgt, false, nullptr, tables);
         m_bannerText = enemy.name + " attacks " + tgt.name + "!";
         if (!m_headless) audio.play_sfx_from_vfs(vfs, "Fight/Audio/wav0000.wav");
@@ -742,18 +790,23 @@ void BattleScene::step_tick_25hz(CampaignState& campaign, const GameTables& tabl
 
     auto tick_unit_anims = [](std::vector<BattleUnit>& list) {
         for (auto& u : list) {
+            u.prevAtbGauge = u.atbGauge;
+            u.prevOffsetX = u.currOffsetX;
+            u.prevOffsetY = u.currOffsetY;
             if (u.animTimer > 0) {
                 --u.animTimer;
                 if (u.animTimer == 0 && u.animKind != BattleAnimKind::Victory) {
                     u.animKind = u.defending ? BattleAnimKind::Defend : BattleAnimKind::Idle;
                 }
             }
+            compute_unit_visual_offset(u, u.currOffsetX, u.currOffsetY);
         }
     };
     tick_unit_anims(m_allies);
     tick_unit_anims(m_enemies);
 
     for (auto it = m_floatNums.begin(); it != m_floatNums.end();) {
+        it->prevY = it->y;
         --it->ticksLeft;
         it->y -= 1;
         if (it->ticksLeft <= 0) it = m_floatNums.erase(it);
@@ -810,7 +863,8 @@ void BattleScene::render_actor_sprite(
     int fbW,
     int fbH,
     SurfacePixelFormat fmt,
-    bool flipX) {
+    bool flipX,
+    float alpha) {
     if (!u.is_alive()) return;
     std::shared_ptr<Sf2Sprite> sp = u.sprites.idle;
     if (u.animKind == BattleAnimKind::Attack && u.sprites.attack) sp = u.sprites.attack;
@@ -819,39 +873,45 @@ void BattleScene::render_actor_sprite(
     else if (u.animKind == BattleAnimKind::Victory && u.sprites.victory) sp = u.sprites.victory;
     if (!sp || sp->frame_count() == 0u) return;
 
-    // SF2 anim[0] is empty sentinel; anim[1..N-1] carry real subframes with shadow+sprite.
-    uint32_t nonEmptyCount = 0u;
+    const int visOffX = lerp_i32(u.prevOffsetX, u.currOffsetX, alpha);
+    const int visOffY = lerp_i32(u.prevOffsetY, u.currOffsetY, alpha);
+
+    // SF2 anim[0] is empty sentinel; anim[1..N-1] carry real poses/keyframes with durationTicks.
+    uint32_t totalDuration = 0u;
     for (uint32_t ai = 1u; ai < sp->anim_count(); ++ai) {
         const Sf2AnimRecord* ar = sp->get_anim(ai);
-        if (ar && !ar->subframes.empty()) ++nonEmptyCount;
+        if (ar && !ar->subframes.empty()) {
+            totalDuration += std::max<uint32_t>(1u, ar->durationTicks);
+        }
     }
 
-    if (nonEmptyCount > 0u) {
-        const uint32_t targetSlot = (m_animTick / 4u) % nonEmptyCount;
+    if (totalDuration > 0u) {
+        const uint32_t targetTick = m_animTick % totalDuration;
         uint32_t animIdx = 1u;
-        uint32_t seen = 0u;
+        uint32_t accum = 0u;
         for (uint32_t ai = 1u; ai < sp->anim_count(); ++ai) {
             const Sf2AnimRecord* ar = sp->get_anim(ai);
             if (ar && !ar->subframes.empty()) {
-                if (seen == targetSlot) {
+                const uint32_t dur = std::max<uint32_t>(1u, ar->durationTicks);
+                if (targetTick < accum + dur) {
                     animIdx = ai;
                     break;
                 }
-                ++seen;
+                accum += dur;
             }
         }
         const Sf2AnimRecord* ar = sp->get_anim(animIdx);
         const int anchorX = ar->bboxX + ar->bboxW / 2;
         const int anchorY = ar->bboxY + ar->bboxH;
-        const int offX = u.footX - anchorX;
-        const int offY = u.footY - anchorY;
+        const int offX = u.footX - anchorX + visOffX;
+        const int offY = u.footY - anchorY + visOffY;
         sp->blit_anim(animIdx, offX, offY, fb16, fbW, fbH, fmt, 32, false, nullptr, flipX);
     } else {
         const uint32_t fIdx = (m_animTick / 4u) % sp->frame_count();
         const Sf2DecodedFrame* fr = sp->get_frame(fIdx);
         const int pw = fr ? fr->pixelW : sp->canvas_width();
         const int ph = fr ? fr->pixelH : sp->canvas_height();
-        sp->blit_to_fb(fIdx, u.footX - pw / 2, u.footY - ph, fb16, fbW, fbH, fmt, 32, false, nullptr, flipX);
+        sp->blit_to_fb(fIdx, u.footX - pw / 2 + visOffX, u.footY - ph + visOffY, fb16, fbW, fbH, fmt, 32, false, nullptr, flipX);
     }
 }
 
@@ -863,7 +923,8 @@ void BattleScene::render_party_hud(
     const VwfFont& font,
     bool vwfEnabled,
     bool hdEnabled,
-    std::vector<HdQuadDraw>* outHdQuads) {
+    std::vector<HdQuadDraw>* outHdQuads,
+    float alpha) {
     const auto colTitle = std::array<uint8_t, 3>{248, 224, 152};
     const auto colBody = std::array<uint8_t, 3>{240, 232, 212};
     const auto colMuted = std::array<uint8_t, 3>{170, 162, 144};
@@ -913,7 +974,8 @@ void BattleScene::render_party_hud(
             : (a.defending ? "ATB [DEF]" : "ATB");
         font.draw_text(fb16, fbW, fbH, fmt, cx + 8, 434, atbLabel, vwfEnabled, true,
                        colMuted[0], colMuted[1], colMuted[2], true);
-        draw_bar_16(fb16, fbW, fbH, fmt, cx + 8, 452, cardW - 16, 7, a.atbGauge, kAtbMax, 240, 198, 86);
+        const int interpAtb = lerp_i32(a.prevAtbGauge, a.atbGauge, alpha);
+        draw_bar_16(fb16, fbW, fbH, fmt, cx + 8, 452, cardW - 16, 7, interpAtb, kAtbMax, 240, 198, 86);
     }
 }
 
@@ -1056,7 +1118,8 @@ void BattleScene::render(
     const GameTables& tables,
     bool vwfEnabled,
     bool hdEnabled,
-    std::vector<HdQuadDraw>* outHdQuads) {
+    std::vector<HdQuadDraw>* outHdQuads,
+    float alpha) {
     if (m_phase == BattlePhase::Inactive || !fb16 || fbW < kViewW || fbH < kViewH) return;
 
     std::fill(fb16, fb16 + static_cast<size_t>(fbW) * static_cast<size_t>(fbH), 0u);
@@ -1093,7 +1156,7 @@ void BattleScene::render(
     for (size_t i = 0; i < m_enemies.size(); ++i) {
         const auto& e = m_enemies[i];
         if (!e.is_alive() && !(m_phase == BattlePhase::AnimAction && e.animTimer > 0)) continue;
-        render_actor_sprite(e, fb16, fbW, fbH, fmt, false);
+        render_actor_sprite(e, fb16, fbW, fbH, fmt, false, alpha);
 
         const bool targeted = (m_phase == BattlePhase::CommandMenu &&
                                m_subMenu == BattleSubMenu::TargetEnemy &&
@@ -1114,7 +1177,7 @@ void BattleScene::render(
     for (size_t i = 0; i < m_allies.size(); ++i) {
         const auto& a = m_allies[i];
         if (!a.is_alive()) continue;
-        render_actor_sprite(a, fb16, fbW, fbH, fmt, false);
+        render_actor_sprite(a, fb16, fbW, fbH, fmt, false, alpha);
 
         const bool isActive = (m_phase == BattlePhase::CommandMenu && m_activeAllyIdx == static_cast<int>(i));
         const bool targeted = (m_phase == BattlePhase::CommandMenu &&
@@ -1128,12 +1191,13 @@ void BattleScene::render(
 
     if (font.is_loaded()) {
         for (const auto& fn : m_floatNums) {
-            font.draw_text(fb16, fbW, fbH, fmt, std::clamp(fn.x + 28, 8, 590), std::clamp(fn.y - 12, 68, 320),
+            const int drawY = lerp_i32(fn.prevY, fn.y, alpha);
+            font.draw_text(fb16, fbW, fbH, fmt, std::clamp(fn.x + 28, 8, 590), std::clamp(drawY - 12, 68, 320),
                            fn.text, vwfEnabled, true, fn.r, fn.g, fn.b, true);
         }
     }
 
-    render_party_hud(fb16, fbW, fbH, fmt, font, vwfEnabled, hdEnabled, outHdQuads);
+    render_party_hud(fb16, fbW, fbH, fmt, font, vwfEnabled, hdEnabled, outHdQuads, alpha);
     if (m_phase == BattlePhase::CommandMenu) {
         render_command_ui(fb16, fbW, fbH, fmt, font, campaign, tables, vwfEnabled);
     } else if (m_phase == BattlePhase::VictoryPanel) {
@@ -1164,6 +1228,7 @@ void BattleScene::handle_main_menu_key(int vKey) {
                 BattleUnit& a = m_allies[static_cast<size_t>(m_activeAllyIdx)];
                 a.defending = true;
                 a.atbGauge = 0;
+                a.prevAtbGauge = 0;
                 a.animKind = BattleAnimKind::Defend;
                 a.animTimer = 14;
                 m_bannerText = a.name + " takes a defensive stance.";

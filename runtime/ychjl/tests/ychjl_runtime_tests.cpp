@@ -6,6 +6,7 @@
 #include "hooks.h"
 #include "iat_hook.h"
 #include "l10n_hook.h"
+#include "overlay_menu.h"
 #include "pixel_math.h"
 #include "png_writer.h"
 #include "runtime_util.h"
@@ -17,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <sstream>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -149,7 +151,20 @@ void test_config_and_vwf() {
     const auto cfg = ychjl::parse_config_text(ini);
     CHECK(cfg.windowWidth == 2560 && cfg.windowHeight == 1440);
     CHECK(cfg.pixelFormat == ychjl::SurfacePixelFormat::Rgb555);
-    CHECK(cfg.crtMode == ychjl::CrtMode::SlotMask);
+    CHECK(cfg.crtMode == ychjl::CrtMode::LottesAperture);
+    CHECK(ychjl::parse_config_text("").crtMode == ychjl::CrtMode::Lottes);
+    CHECK(ychjl::parse_config_text("crt_mode=none\n").crtMode == ychjl::CrtMode::Off);
+    CHECK(ychjl::parse_config_text("crt_mode=0\n").crtMode == ychjl::CrtMode::Off);
+    CHECK(ychjl::parse_config_text("crt_mode=lottes\n").crtMode == ychjl::CrtMode::Lottes);
+    CHECK(ychjl::parse_config_text("crt_mode=lottes_shadow\n").crtMode == ychjl::CrtMode::Lottes);
+    CHECK(ychjl::parse_config_text("crt_mode=aperture_grille\n").crtMode == ychjl::CrtMode::Lottes);
+    CHECK(ychjl::parse_config_text("crt_mode=1\n").crtMode == ychjl::CrtMode::Lottes);
+    CHECK(ychjl::parse_config_text("crt_mode=lottes_aperture\n").crtMode == ychjl::CrtMode::LottesAperture);
+    CHECK(ychjl::parse_config_text("crt_mode=slot_mask\n").crtMode == ychjl::CrtMode::LottesAperture);
+    CHECK(ychjl::parse_config_text("crt_mode=2\n").crtMode == ychjl::CrtMode::LottesAperture);
+    CHECK(std::string(ychjl::crt_mode_name(ychjl::CrtMode::Off)) == "off");
+    CHECK(std::string(ychjl::crt_mode_name(ychjl::CrtMode::Lottes)) == "lottes");
+    CHECK(std::string(ychjl::crt_mode_name(ychjl::CrtMode::LottesAperture)) == "lottes_aperture");
     CHECK(cfg.language == "en" && cfg.vwf);
     CHECK(cfg.headless && cfg.qaExitAfterDumps == 5);
 
@@ -282,11 +297,13 @@ void test_ddraw4_com_proxy() {
     CHECK(desc.dwWidth == 640 && desc.dwHeight == 480 && desc.lPitch == 1280);
     CHECK(desc.ddpfPixelFormat.dwGBitMask == 0x07E0u);
 
-    // Lock backbuffer, fill with RGB565 green (0x07E0), Unlock, then Flip -> must present green!
+    // Lock backbuffer, capture lpSurface, fill with RGB565 green (0x07E0), Unlock, then Flip -> must present green
+    // AND keep lpSurface heap pointers invariant across Flip()!
     DDSURFACEDESC2 lockDesc{};
     lockDesc.dwSize = sizeof(lockDesc);
     CHECK(SUCCEEDED(backBuf->Lock(nullptr, &lockDesc, 0, nullptr)));
     CHECK(lockDesc.lpSurface != nullptr && lockDesc.lPitch == 1280);
+    void* const backPtrBeforeFlip = lockDesc.lpSurface;
     auto* px = static_cast<uint16_t*>(lockDesc.lpSurface);
     for (int i = 0; i < 640 * 480; ++i) px[i] = 0x07E0u;
     CHECK(SUCCEEDED(backBuf->Unlock(nullptr)));
@@ -295,6 +312,9 @@ void test_ddraw4_com_proxy() {
     CHECK(SUCCEEDED(primary->Flip(nullptr, DDFLIP_WAIT)));
     CHECK(presentedCount == 1 && lastW == 640 && lastH == 480);
     CHECK(firstPixelR == 0 && firstPixelG == 255 && firstPixelB == 0);
+    CHECK(SUCCEEDED(backBuf->Lock(nullptr, &lockDesc, 0, nullptr)));
+    CHECK(lockDesc.lpSurface == backPtrBeforeFlip);
+    CHECK(SUCCEEDED(backBuf->Unlock(nullptr)));
 
     // BltFast with source color key test
     DDSURFACEDESC2 offDesc{};
@@ -459,6 +479,57 @@ void test_d3d11_offscreen_and_rqabuf() {
     CHECK(std::filesystem::exists(burstDir / "frame_00002.png"));
     CHECK(std::filesystem::exists(burstDir / "manifest.json"));
     CHECK(!std::filesystem::exists(burstDir / "manifest.json.tmp"));
+
+    // VFS long-path regression test (exact Release/2 path > 100B that overflowed 0x00449F50 / 0x00449980).
+    const char* rel2TitlePath =
+        "C:\\src\\Tiandi Jie Project\\Release\\2 - Tiandi Jie Prequel - Youcheng Huanjian Lu (2001)\\MultiMedia\\Menus\\MEN9300.SF2";
+    const std::string lowerDir = ychjl::extract_lower_dir_for_vfs(rel2TitlePath);
+    CHECK(lowerDir == "\\src\\tiandi jie project\\release\\2 - tiandi jie prequel - youcheng huanjian lu (2001)\\multimedia\\menus\\");
+    CHECK(lowerDir.find("menus") != std::string::npos);
+    CHECK(ychjl::extract_basename_for_vfs(rel2TitlePath) == "MEN9300.SF2");
+    CHECK(ychjl::extract_lower_dir_for_vfs("..\\MultiMedia\\Menus\\MEN9300.SF2") == "..\\multimedia\\menus\\");
+    CHECK(ychjl::extract_basename_for_vfs("MEN9300.SF2") == "MEN9300.SF2");
+    CHECK(ychjl::extract_lower_dir_for_vfs("C:MEN9300.SF2").empty());
+    CHECK(ychjl::extract_basename_for_vfs("C:MEN9300.SF2") == "MEN9300.SF2");
+
+    // Verify CRT-Lottes offscreen shader modes (1x Shadow/Aperture, 0.05f no-overshoot, and 4x HD crispness).
+    {
+        std::vector<uint8_t> grayBgra(640u * 480u * 4u, 0u);
+        for (size_t i = 0; i < 640u * 480u; ++i) {
+            grayBgra[i * 4 + 0] = 180u;
+            grayBgra[i * 4 + 1] = 180u;
+            grayBgra[i * 4 + 2] = 180u;
+            grayBgra[i * 4 + 3] = 255u;
+        }
+        ychjl::RuntimeConfig crtCfg;
+        crtCfg.windowWidth = 640;
+        crtCfg.windowHeight = 480;
+        crtCfg.scanlineStrength = 0.35f;
+        crtCfg.maskStrength = 0.25f;
+        crtCfg.bloomStrength = 0.08f;
+        ychjl::D3D11Presenter crtPres;
+        CHECK(crtPres.init_offscreen(640, 480, crtCfg));
+        std::vector<uint8_t> offOut, shadowOut, apertureOut;
+        CHECK(crtPres.render_offscreen_bgra8(grayBgra.data(), 640, 480, ychjl::CrtMode::Off, offOut));
+        CHECK(crtPres.render_offscreen_bgra8(grayBgra.data(), 640, 480, ychjl::CrtMode::Lottes, shadowOut));
+        CHECK(crtPres.render_offscreen_bgra8(grayBgra.data(), 640, 480, ychjl::CrtMode::LottesAperture, apertureOut));
+        CHECK(shadowOut != offOut && apertureOut != offOut && shadowOut != apertureOut);
+        crtPres.shutdown();
+
+        // Low scanline_strength=0.05f with mask=0/bloom=0 must NOT overshoot above input brightness (180).
+        crtCfg.scanlineStrength = 0.05f;
+        crtCfg.maskStrength = 0.0f;
+        crtCfg.bloomStrength = 0.0f;
+        CHECK(crtPres.init_offscreen(640, 480, crtCfg));
+        std::vector<uint8_t> lowScanOut;
+        CHECK(crtPres.render_offscreen_bgra8(grayBgra.data(), 640, 480, ychjl::CrtMode::Lottes, lowScanOut));
+        uint8_t maxChan = 0u;
+        for (size_t i = 0; i < lowScanOut.size(); i += 4u) {
+            maxChan = std::max(maxChan, std::max(lowScanOut[i], std::max(lowScanOut[i + 1], lowScanOut[i + 2])));
+        }
+        CHECK(maxChan <= 181u);
+        crtPres.shutdown();
+    }
 
     std::filesystem::remove_all(tmpDir, ec);
 }
@@ -1044,6 +1115,23 @@ void test_hd2d_compositor_occlusion_and_tiling() {
         CHECK(!ychjl::evaluate_quad_visibility_and_fade(
             blackQuad, reinterpret_cast<const uint8_t*>(blackFb.data()), W * 2, W, H, ychjl::SurfacePixelFormat::Rgb565, true));
 
+        // 4x HD composite under CRT-Lottes (uIsHd4x != 0) must keep unoccluded emerald bright and occluded magenta crisp.
+        {
+            ychjl::RuntimeConfig lottesCfg;
+            lottesCfg.crtMode = ychjl::CrtMode::Lottes;
+            lottesCfg.scanlineStrength = 0.35f;
+            lottesCfg.maskStrength = 0.25f;
+            lottesCfg.bloomStrength = 0.08f;
+            ychjl::D3D11Presenter lottesPres;
+            CHECK(lottesPres.init_offscreen(W, H, lottesCfg));
+            std::vector<uint8_t> hdLottesOut;
+            CHECK(lottesPres.render_offscreen_bgra8(
+                fbBgra.data(), W, H, ychjl::CrtMode::Lottes, hdLottesOut, nullptr, false, &quads));
+            CHECK(hdLottesOut[offHd + 1u] > 180u && hdLottesOut[offHd + 2u] < 90u);
+            CHECK(hdLottesOut[offSpr + 0u] > 180u && hdLottesOut[offSpr + 1u] < 60u && hdLottesOut[offSpr + 2u] > 180u);
+            lottesPres.shutdown();
+        }
+
         presenter.shutdown();
     }
 
@@ -1060,7 +1148,8 @@ void test_hd2d_compositor_occlusion_and_tiling() {
             ychjl::BucketBManifest realMan;
             std::string err;
             CHECK(ychjl::load_bucket_b_manifest_file(ychjl::wide_to_utf8(manPath.wstring()), realMan, &err));
-            CHECK(realMan.sf2Entries.size() == 78u || realMan.sf2Entries.size() == 85u || realMan.sf2Entries.size() == 86u);
+            CHECK(realMan.sf2Entries.size() == 78u || realMan.sf2Entries.size() == 85u ||
+                  realMan.sf2Entries.size() == 86u || realMan.sf2Entries.size() == 87u);
             CHECK(realMan.jpgEntries.size() == 355u);
             if (realMan.sf2Entries.size() >= 85u) {
                 int enCount = 0;
@@ -1106,6 +1195,737 @@ void test_hd2d_compositor_occlusion_and_tiling() {
     }
 }
 
+void test_phase7_motion_interp_and_camera_compensation() {
+    // 1. Default config, .ini parsing, and CLI last-wins override semantics
+    const ychjl::RuntimeConfig defCfg;
+    CHECK(defCfg.motionInterp == true);
+    CHECK(defCfg.qaInterpAlpha < 0.0f);
+
+    const auto iniOff = ychjl::parse_config_text("motion_interp=0\ncrt_mode=lottes\n");
+    CHECK(!iniOff.motionInterp);
+    const auto iniOn = ychjl::parse_config_text("motion_interp=true\n");
+    CHECK(iniOn.motionInterp);
+
+    const auto cliOn = ychjl::load_runtime_config(
+        L"Z:\\nonexistent_ychjl_phase7.ini",
+        L"RPG.exe --no-motion-interp --motion-interp=1 --qa-interp-alpha=0.5");
+    CHECK(cliOn.motionInterp);
+    CHECK(cliOn.qaInterpAlpha > 0.49f && cliOn.qaInterpAlpha < 0.51f);
+
+    const auto cliOff = ychjl::load_runtime_config(
+        L"Z:\\nonexistent_ychjl_phase7.ini",
+        L"RPG.exe --motion-interp=1 --no-motion-interp");
+    CHECK(!cliOff.motionInterp);
+
+    // 2. Phase 9B: 1080p offscreen sub-pixel camera pan, zero sprite/text ghosting, 4x HD occlusion, uniform fade
+    constexpr int OUT_W = 1920, OUT_H = 1080;
+    ychjl::RuntimeConfig cfg;
+    cfg.windowWidth = OUT_W;
+    cfg.windowHeight = OUT_H;
+    cfg.motionInterp = true;
+
+    ychjl::D3D11Presenter presenter;
+    CHECK(presenter.init_offscreen(OUT_W, OUT_H, cfg));
+
+    constexpr int W = 640, H = 480;
+    const ychjl::ViewportRect vp = ychjl::compute_viewport(W, H, OUT_W, OUT_H, 1.0f);
+    auto fill_textured_world_bgra = [](std::vector<uint8_t>& buf, int camX) {
+        buf.resize(static_cast<size_t>(W) * H * 4u);
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                const int wx = x + camX;
+                const int cell = ((wx / 24) * 13 + (y / 24) * 7) & 3;
+                uint8_t r = static_cast<uint8_t>(26 + cell * 14 + ((wx & 1) ? 4 : 0));
+                uint8_t g = static_cast<uint8_t>(38 + cell * 16 + (((wx + y) & 3) == 0 ? 12 : 0));
+                uint8_t b = static_cast<uint8_t>(58 + cell * 14);
+                if (wx >= 240 && wx < 252 && y >= 40 && y < 140) {
+                    r = 235; g = 195; b = 45;
+                }
+                const size_t idx = (static_cast<size_t>(y) * W + static_cast<size_t>(x)) * 4u;
+                buf[idx + 0] = b;
+                buf[idx + 1] = g;
+                buf[idx + 2] = r;
+                buf[idx + 3] = 255;
+            }
+        }
+    };
+    auto draw_rect = [](std::vector<uint8_t>& buf, int rx, int ry, int rw, int rh, uint8_t r, uint8_t g, uint8_t b) {
+        for (int y = ry; y < ry + rh; ++y) {
+            if (y < 0 || y >= H) continue;
+            for (int x = rx; x < rx + rw; ++x) {
+                if (x < 0 || x >= W) continue;
+                const size_t idx = (static_cast<size_t>(y) * W + static_cast<size_t>(x)) * 4u;
+                buf[idx + 0] = b;
+                buf[idx + 1] = g;
+                buf[idx + 2] = r;
+                buf[idx + 3] = 255;
+            }
+        }
+    };
+    auto sample_out = [&](const std::vector<uint8_t>& out, int ox, int oy) -> const uint8_t* {
+        return out.data() + (static_cast<size_t>(oy) * OUT_W + static_cast<size_t>(ox)) * 4u;
+    };
+    auto sample_logical = [&](const std::vector<uint8_t>& out, int lx, int ly) -> const uint8_t* {
+        const int ox = vp.x + static_cast<int>((static_cast<double>(lx) + 0.5) * vp.w / W);
+        const int oy = vp.y + static_cast<int>((static_cast<double>(ly) + 0.5) * vp.h / H);
+        return sample_out(out, ox, oy);
+    };
+
+    // 2a. Zero ghosting on discrete sprite pose change + VWF typewriter text (dCam = 0, Off & Lottes)
+    std::vector<uint8_t> poseA, poseB, outA, outMid, outEnd;
+    fill_textured_world_bgra(poseA, 0);
+    draw_rect(poseA, 304, 216, 32, 40, 255, 135, 20);
+    draw_rect(poseA, 40, 380, 560, 72, 16, 20, 28);
+    draw_rect(poseA, 64, 400, 48, 24, 245, 245, 245);
+
+    poseB = poseA;
+    draw_rect(poseB, 304, 216, 32, 40, 60, 220, 255);
+    draw_rect(poseB, 120, 400, 96, 24, 245, 245, 245);
+
+    ychjl::FrameMotionMeta dlgMeta{0, 0, true, true, false};
+    for (ychjl::CrtMode m : {ychjl::CrtMode::Off, ychjl::CrtMode::Lottes}) {
+        CHECK(presenter.render_offscreen_bgra8(poseA.data(), W, H, m, outA, nullptr, false, nullptr, 1.0f, &dlgMeta));
+        CHECK(presenter.render_offscreen_bgra8(poseB.data(), W, H, m, outEnd, nullptr, false, nullptr, 1.0f, &dlgMeta));
+        for (float a : {0.25f, 0.50f, 0.75f}) {
+            CHECK(presenter.render_offscreen_bgra8(poseA.data(), W, H, m, outA, nullptr, false, nullptr, 1.0f, &dlgMeta));
+            CHECK(presenter.render_offscreen_bgra8(poseB.data(), W, H, m, outMid, nullptr, false, nullptr, a, &dlgMeta));
+            CHECK(outMid == outEnd);
+        }
+    }
+
+    // 2b. Sub-pixel camera pan monotonicity & zero double-sprite ghost around anchored center character
+    std::vector<uint8_t> panPrev, panCurr;
+    fill_textured_world_bgra(panPrev, 0);
+    draw_rect(panPrev, 304, 216, 32, 48, 245, 35, 35); // BGRA: B=35, G=35, R=245
+    fill_textured_world_bgra(panCurr, 4);
+    draw_rect(panCurr, 304, 216, 32, 48, 245, 35, 35);
+
+    ychjl::FrameMotionMeta panMeta0{0, 0, true, false, false};
+    ychjl::FrameMotionMeta panMeta1{4, 0, true, false, false};
+    double centroids[5] = {};
+    const float alphas[5] = {0.0f, 0.25f, 0.50f, 0.75f, 1.0f};
+    std::vector<uint8_t> panMidOut;
+    for (int i = 0; i < 5; ++i) {
+        CHECK(presenter.render_offscreen_bgra8(panPrev.data(), W, H, ychjl::CrtMode::Off, outA, nullptr, false, nullptr, 1.0f, &panMeta0));
+        CHECK(presenter.render_offscreen_bgra8(panCurr.data(), W, H, ychjl::CrtMode::Off, outMid, nullptr, false, nullptr, alphas[i], &panMeta1));
+        if (i == 2) panMidOut = outMid;
+        double sumX = 0.0, sumW = 0.0;
+        const int oy = vp.y + static_cast<int>(90.5 * vp.h / H);
+        for (int ox = vp.x; ox < vp.x + vp.w; ++ox) {
+            const uint8_t* p = sample_out(outMid, ox, oy);
+            if (p[2] > 180 && p[1] > 140 && p[0] < 100) {
+                sumX += static_cast<double>(ox);
+                sumW += 1.0;
+            }
+        }
+        CHECK(sumW > 10.0);
+        centroids[i] = sumX / sumW;
+    }
+    for (int i = 0; i < 4; ++i) {
+        const double stepPx = centroids[i] - centroids[i + 1];
+        CHECK(stepPx >= 1.2 && stepPx <= 3.4); // ~2.25 screen px per 0.25 step at 1080p
+    }
+    {
+        const int oy = vp.y + static_cast<int>(240.5 * vp.h / H);
+        int runs = 0;
+        bool inRed = false;
+        for (int ox = vp.x; ox < vp.x + vp.w; ++ox) {
+            const uint8_t* p = sample_out(panMidOut, ox, oy);
+            const bool isRed = (p[2] > 190 && p[1] < 80 && p[0] < 80);
+            if (isRed && !inRed) ++runs;
+            inRed = isRed;
+        }
+        CHECK(runs == 1);
+        const uint8_t* gLeft = sample_logical(panMidOut, 300, 240);
+        const uint8_t* gRight = sample_logical(panMidOut, 340, 240);
+        CHECK(gLeft[2] < 120 && gRight[2] < 120);
+    }
+    // Verify CRT-Lottes during sub-pixel camera pan preserves single sharp red silhouette
+    {
+        std::vector<uint8_t> outLottes;
+        CHECK(presenter.render_offscreen_bgra8(panPrev.data(), W, H, ychjl::CrtMode::Lottes, outA, nullptr, false, nullptr, 1.0f, &panMeta0));
+        CHECK(presenter.render_offscreen_bgra8(panCurr.data(), W, H, ychjl::CrtMode::Lottes, outLottes, nullptr, false, nullptr, 0.5f, &panMeta1));
+        const int oy = vp.y + static_cast<int>(240.5 * vp.h / H);
+        int runs = 0;
+        bool inRed = false;
+        for (int ox = vp.x; ox < vp.x + vp.w; ++ox) {
+            const uint8_t* p = sample_out(outLottes, ox, oy);
+            const bool isRed = (p[2] > 140 && p[1] < 90 && p[0] < 90);
+            if (isRed && !inRed) ++runs;
+            inRed = isRed;
+        }
+        CHECK(runs == 1);
+    }
+
+    // 2c. CPU fallback consensus (hasCamera = false) & SEH mismatch rejection
+    {
+        ychjl::FrameMotionMeta noCam{0, 0, false, false, false};
+        CHECK(presenter.render_offscreen_bgra8(panPrev.data(), W, H, ychjl::CrtMode::Off, outA, nullptr, false, nullptr, 1.0f, &noCam));
+        CHECK(presenter.render_offscreen_bgra8(panCurr.data(), W, H, ychjl::CrtMode::Off, outMid, nullptr, false, nullptr, 0.5f, &noCam));
+        double sumX = 0.0, sumW = 0.0;
+        const int oy = vp.y + static_cast<int>(90.5 * vp.h / H);
+        for (int ox = vp.x; ox < vp.x + vp.w; ++ox) {
+            const uint8_t* p = sample_out(outMid, ox, oy);
+            if (p[2] > 180 && p[1] > 140 && p[0] < 100) {
+                sumX += ox;
+                sumW += 1.0;
+            }
+        }
+        CHECK(sumW > 10.0 && std::fabs((sumX / sumW) - centroids[2]) < 2.0);
+
+        std::vector<uint8_t> modalA = panPrev;
+        std::vector<uint8_t> modalB = panPrev;
+        draw_rect(modalB, 80, 80, 16, 16, 240, 240, 240);
+        CHECK(presenter.render_offscreen_bgra8(modalA.data(), W, H, ychjl::CrtMode::Off, outA, nullptr, false, nullptr, 1.0f, &panMeta0));
+        CHECK(presenter.render_offscreen_bgra8(modalB.data(), W, H, ychjl::CrtMode::Off, outEnd, nullptr, false, nullptr, 1.0f, &panMeta1));
+        CHECK(presenter.render_offscreen_bgra8(modalA.data(), W, H, ychjl::CrtMode::Off, outA, nullptr, false, nullptr, 1.0f, &panMeta0));
+        CHECK(presenter.render_offscreen_bgra8(modalB.data(), W, H, ychjl::CrtMode::Off, outMid, nullptr, false, nullptr, 0.5f, &panMeta1));
+        CHECK(outMid == outEnd);
+    }
+
+    // 2d. 4x HD backdrop occlusion preservation under sub-frame interpolation (0 Swiss-cheese holes)
+    auto pic = std::make_shared<ychjl::HdPictureData>();
+    pic->cacheKey = 0x7B001ULL;
+    pic->width1x = 32;
+    pic->height1x = 32;
+    pic->width4x = 128;
+    pic->height4x = 128;
+    pic->refRgba1x.resize(32u * 32u * 4u);
+    pic->rgba4x.resize(128u * 128u * 4u);
+    for (int i = 0; i < 32 * 32; ++i) {
+        pic->refRgba1x[i * 4 + 0] = 40;
+        pic->refRgba1x[i * 4 + 1] = 160;
+        pic->refRgba1x[i * 4 + 2] = 90;
+        pic->refRgba1x[i * 4 + 3] = 255;
+    }
+    for (int y = 0; y < 128; ++y) {
+        for (int x = 0; x < 128; ++x) {
+            const bool hi = (((x / 2) + (y / 2)) & 1) != 0;
+            const size_t o = (static_cast<size_t>(y) * 128u + static_cast<size_t>(x)) * 4u;
+            pic->rgba4x[o + 0] = hi ? 20 : 120;
+            pic->rgba4x[o + 1] = hi ? 230 : 110;
+            pic->rgba4x[o + 2] = hi ? 60 : 190;
+            pic->rgba4x[o + 3] = 255;
+        }
+    }
+    ychjl::HdQuadDraw bdQuad0{};
+    bdQuad0.pic = pic;
+    bdQuad0.dstX = 160;
+    bdQuad0.dstY = 140;
+    bdQuad0.exactOnly = true;
+    bdQuad0.isBackdrop = true;
+    ychjl::HdQuadDraw bdQuad1 = bdQuad0;
+    bdQuad1.dstX = 156;
+    std::vector<ychjl::HdQuadDraw> quads0 = {bdQuad0}, quads1 = {bdQuad1};
+
+    std::vector<uint8_t> hdPrev, hdCurr;
+    fill_textured_world_bgra(hdPrev, 0);
+    draw_rect(hdPrev, 160, 140, 32, 32, 40, 160, 90);
+    draw_rect(hdPrev, 184, 140, 8, 32, 240, 30, 30);
+    fill_textured_world_bgra(hdCurr, 4);
+    draw_rect(hdCurr, 156, 140, 32, 32, 40, 160, 90);
+    draw_rect(hdCurr, 184, 140, 8, 32, 240, 30, 30);
+    CHECK(presenter.render_offscreen_bgra8(hdPrev.data(), W, H, ychjl::CrtMode::Off, outA, nullptr, false, &quads0, 1.0f, &panMeta0));
+    CHECK(presenter.render_offscreen_bgra8(hdCurr.data(), W, H, ychjl::CrtMode::Off, outMid, nullptr, false, &quads1, 0.5f, &panMeta1));
+    int flatHoles = 0;
+    for (int ly = 144; ly < 168; ly += 4) {
+        for (int lx = 162; lx < 178; lx += 4) {
+            const uint8_t* p = sample_logical(outMid, lx, ly); // BGRA: [2]=R, [1]=G, [0]=B
+            if (std::abs(int(p[2]) - 40) < 6 && std::abs(int(p[1]) - 160) < 6 && std::abs(int(p[0]) - 90) < 6) {
+                ++flatHoles;
+            }
+        }
+    }
+    CHECK(flatHoles == 0);
+    const uint8_t* occPx = sample_logical(outMid, 188, 156);
+    CHECK(occPx[2] > 210 && occPx[1] < 60 && occPx[0] < 60);
+
+    // 2e. Uniform full-screen fade (0.85x) blends smoothly at alpha=0.5
+    {
+        std::vector<uint8_t> fadeA = panPrev;
+        std::vector<uint8_t> fadeB = panPrev;
+        for (size_t i = 0; i < fadeB.size(); i += 4u) {
+            fadeB[i + 0u] = static_cast<uint8_t>(fadeB[i + 0u] * 85u / 100u);
+            fadeB[i + 1u] = static_cast<uint8_t>(fadeB[i + 1u] * 85u / 100u);
+            fadeB[i + 2u] = static_cast<uint8_t>(fadeB[i + 2u] * 85u / 100u);
+        }
+        ychjl::FrameMotionMeta fMeta{0, 0, true, false, false};
+        CHECK(presenter.render_offscreen_bgra8(fadeA.data(), W, H, ychjl::CrtMode::Off, outA, nullptr, false, nullptr, 1.0f, &fMeta));
+        CHECK(presenter.render_offscreen_bgra8(fadeB.data(), W, H, ychjl::CrtMode::Off, outEnd, nullptr, false, nullptr, 1.0f, &fMeta));
+        CHECK(presenter.render_offscreen_bgra8(fadeA.data(), W, H, ychjl::CrtMode::Off, outA, nullptr, false, nullptr, 1.0f, &fMeta));
+        CHECK(presenter.render_offscreen_bgra8(fadeB.data(), W, H, ychjl::CrtMode::Off, outMid, nullptr, false, nullptr, 0.5f, &fMeta));
+        const uint8_t* pA = sample_logical(outA, 246, 90);
+        const uint8_t* pM = sample_logical(outMid, 246, 90);
+        const uint8_t* pB = sample_logical(outEnd, 246, 90);
+        const int expMidR = (int(pA[2]) + int(pB[2])) / 2;
+        CHECK(std::abs(int(pM[2]) - expMidR) <= 8);
+    }
+
+    // 2f. UI pop-in, camera jump > 64px, scene cut > 0.14, and F8 motion_interp=false snaps
+    std::vector<uint8_t> uiPop = panCurr;
+    draw_rect(uiPop, 120, 120, 64, 32, 250, 250, 250);
+    ychjl::FrameMotionMeta uiMeta{4, 0, true, true, false};
+    CHECK(presenter.render_offscreen_bgra8(uiPop.data(), W, H, ychjl::CrtMode::Off, outMid, nullptr, false, nullptr, 0.5f, &uiMeta));
+    const uint8_t* uiSnap = sample_logical(outMid, 150, 136);
+    CHECK(uiSnap[2] > 240 && uiSnap[1] > 240 && uiSnap[0] > 240);
+
+    std::vector<uint8_t> camWarp;
+    fill_textured_world_bgra(camWarp, 0);
+    draw_rect(camWarp, 80, 180, 16, 16, 255, 60, 220);
+    ychjl::FrameMotionMeta warpMeta{88, 0, true, false, false};
+    CHECK(presenter.render_offscreen_bgra8(camWarp.data(), W, H, ychjl::CrtMode::Off, outMid, nullptr, false, nullptr, 0.5f, &warpMeta));
+    const uint8_t* warpPx = sample_logical(outMid, 88, 188);
+    CHECK(warpPx[2] > 235 && warpPx[0] > 200 && warpPx[1] < 80);
+
+    std::vector<uint8_t> sceneCut(static_cast<size_t>(W) * H * 4u, 255u);
+    for (int i = 0; i < W * H; ++i) {
+        sceneCut[i * 4 + 0] = 60;
+        sceneCut[i * 4 + 1] = 220;
+        sceneCut[i * 4 + 2] = 245;
+    }
+    CHECK(ychjl::compute_coarse_luma_diff(camWarp.data(), sceneCut.data(), W, H) > 0.14f);
+    CHECK(presenter.render_offscreen_bgra8(sceneCut.data(), W, H, ychjl::CrtMode::Off, outMid, nullptr, false, nullptr, 0.5f, &warpMeta));
+    const uint8_t* cutPx = sample_logical(outMid, 320, 240);
+    CHECK(cutPx[2] > 230 && cutPx[1] > 205 && cutPx[0] < 80);
+
+    presenter.set_motion_interp(false);
+    CHECK(!presenter.motion_interp());
+    CHECK(presenter.render_offscreen_bgra8(panPrev.data(), W, H, ychjl::CrtMode::Off, outMid, nullptr, false, nullptr, 0.5f, &panMeta0));
+    const uint8_t* offPx = sample_logical(outMid, 10, 10);
+    CHECK(offPx[2] < 90 && offPx[0] > 35);
+    presenter.shutdown();
+    std::printf("[PASS] test_phase7_motion_interp_and_camera_compensation\n");
+}
+
+void test_phase8_overlay_menu_borderless_and_crt_tuning() {
+    // 1. Config parse + CLI + save_runtime_config_ini round-trip
+    {
+        const ychjl::RuntimeConfig defCfg{};
+        CHECK(!defCfg.borderlessWindow && defCfg.borderlessFitMonitor);
+        CHECK(defCfg.crtSharpness == 3.0f && defCfg.crtCurvature == 0.00f && defCfg.crtBrightness == 1.00f);
+        CHECK(defCfg.qaOpenMenu == 0);
+
+        const auto legacyFs = ychjl::parse_config_text("[display]\nfullscreen=1\n");
+        CHECK(legacyFs.fullscreen && legacyFs.borderlessWindow);
+        const auto explicitNoBorderless = ychjl::parse_config_text("[display]\nborderless_window=0\nfullscreen=1\n");
+        CHECK(!explicitNoBorderless.borderlessWindow && !explicitNoBorderless.fullscreen);
+
+        const auto boolStringsCfg = ychjl::parse_config_text(
+            "[display]\nvsync=false\n[l10n]\nvwf=off\nwidescreen=no\nfmv_subtitles=false\nhd_2d=off\n");
+        CHECK(!boolStringsCfg.vsync && !boolStringsCfg.vwf && !boolStringsCfg.widescreen &&
+              !boolStringsCfg.fmvSubtitles && !boolStringsCfg.hd2d);
+
+        const auto customCfg = ychjl::parse_config_text(
+            "[display]\nwindow_width=2560\nwindow_height=1440\nfullscreen=0\n"
+            "borderless_window=1\nborderless_fit=window\nvsync=0\ntarget_present_hz=144\n"
+            "motion_interp=0\n[crt]\ncrt_mode=lottes_aperture\nscanline_strength=0.60\n"
+            "mask_strength=0.40\nbloom_strength=0.18\ncrt_sharpness=4.25\n"
+            "crt_curvature=0.05\ncrt_brightness=1.20\n[l10n]\nlanguage=zh\nvwf=0\nwidescreen=0\nfmv_subtitles=0\nhd_2d=0\n");
+        CHECK(customCfg.windowWidth == 2560 && customCfg.windowHeight == 1440);
+        CHECK(customCfg.borderlessWindow && customCfg.fullscreen && !customCfg.borderlessFitMonitor);
+        CHECK(!customCfg.vsync && customCfg.targetPresentHz == 144 && !customCfg.motionInterp);
+        CHECK(customCfg.crtMode == ychjl::CrtMode::LottesAperture);
+        CHECK(customCfg.crtSharpness > 4.24f && customCfg.crtSharpness < 4.26f);
+        CHECK(customCfg.crtCurvature > 0.049f && customCfg.crtCurvature < 0.051f);
+        CHECK(customCfg.crtBrightness > 1.19f && customCfg.crtBrightness < 1.21f);
+        CHECK(customCfg.language == "zh" && !customCfg.vwf && !customCfg.widescreen &&
+              !customCfg.fmvSubtitles && !customCfg.hd2d);
+
+        const std::filesystem::path tmpIni = std::filesystem::temp_directory_path() / L"ychjl_phase8_cfg_roundtrip.ini";
+        std::error_code ec;
+        std::filesystem::remove(tmpIni, ec);
+
+        ychjl::RuntimeConfig headlessCfg = customCfg;
+        headlessCfg.headless = true;
+        CHECK(!ychjl::save_runtime_config_ini(tmpIni.wstring(), headlessCfg));
+        CHECK(!std::filesystem::exists(tmpIni));
+
+        ychjl::RuntimeConfig saveCfg = customCfg;
+        saveCfg.headless = false;
+        saveCfg.qaDumpDir = "C:\\should_not_persist";
+        saveCfg.qaOpenMenu = 2;
+        CHECK(ychjl::save_runtime_config_ini(tmpIni.wstring(), saveCfg));
+
+        const auto reloaded = ychjl::load_runtime_config(
+            tmpIni.wstring(),
+            L"RPG.exe --borderless=0 --qa-open-menu=2");
+        CHECK(!reloaded.borderlessWindow && !reloaded.fullscreen);
+        CHECK(!reloaded.borderlessFitMonitor);
+        CHECK(reloaded.windowWidth == 2560 && reloaded.windowHeight == 1440 && reloaded.targetPresentHz == 144);
+        CHECK(reloaded.crtMode == ychjl::CrtMode::LottesAperture);
+        CHECK(reloaded.crtSharpness > 4.24f && reloaded.crtCurvature > 0.049f && reloaded.crtBrightness > 1.19f);
+        CHECK(!reloaded.headless && reloaded.qaDumpDir.empty() && reloaded.qaOpenMenu == 2);
+        std::filesystem::remove(tmpIni, ec);
+    }
+
+    // 2. Borderless window rect math (Full Monitor vs Window Size vs Framed Windowed)
+    {
+        const RECT mon{0, 0, 2560, 1440};
+        const RECT work{0, 0, 2560, 1400};
+        DWORD style = 0;
+
+        const RECT rFull = ychjl::compute_window_mode_rect(mon, work, true, true, 1280, 720, style);
+        CHECK(style == (WS_POPUP | WS_VISIBLE) && rFull.right == 2560 && rFull.bottom == 1440);
+
+        const RECT rCenter = ychjl::compute_window_mode_rect(mon, work, true, false, 1280, 720, style);
+        CHECK(style == (WS_POPUP | WS_VISIBLE) && rCenter.left == 640 && rCenter.top == 360);
+        CHECK((rCenter.right - rCenter.left) == 1280 && (rCenter.bottom - rCenter.top) == 720);
+
+        const RECT rFramed = ychjl::compute_window_mode_rect(mon, work, false, true, 1280, 720, style);
+        CHECK(style == (WS_OVERLAPPEDWINDOW | WS_VISIBLE) &&
+              (rFramed.right - rFramed.left) > 1280 && (rFramed.bottom - rFramed.top) > 720);
+    }
+
+    // 3. OverlayMenu state machine (tabs, toggles, keyboard & slider drag, Reset CRT Defaults, Esc/[X])
+    {
+        ychjl::RuntimeConfig cfg{};
+        ychjl::OverlayMenu menu;
+        menu.sync_from_config(cfg);
+        menu.set_viewport_size(1920, 1080);
+
+        ychjl::OverlayChangeFlags ch{};
+        CHECK(!menu.is_open());
+        CHECK(!menu.on_key_down(VK_DOWN, false, ch));
+
+        menu.set_open(true, 0);
+        CHECK(menu.is_open() && menu.active_tab() == 0 && menu.ensure_rendered(1920, 1080));
+        CHECK(menu.on_key_down(VK_RETURN, false, ch) && ch.windowLayoutChanged && menu.settings().borderlessWindow);
+
+        CHECK(menu.on_key_down(VK_TAB, false, ch) && menu.active_tab() == 1);
+        CHECK(menu.ensure_rendered(1920, 1080));
+
+        const RECT curvTrack = menu.slider_track_rect(5);
+        const int midY = (curvTrack.top + curvTrack.bottom) / 2;
+        CHECK(menu.on_mouse_down(curvTrack.left + 2, midY, false, ch));
+        CHECK(menu.on_mouse_move(curvTrack.right - 1, midY, ch) && ch.crtChanged && menu.settings().crtCurvature > 0.07f);
+        CHECK(menu.on_mouse_up(curvTrack.right - 1, midY));
+
+        const RECT resetRow = menu.row_rect(7);
+        CHECK(menu.on_mouse_down((resetRow.left + resetRow.right) / 2, (resetRow.top + resetRow.bottom) / 2, false, ch));
+        CHECK(ch.crtChanged && menu.settings().crtCurvature == 0.00f &&
+              menu.settings().crtSharpness == 3.0f && menu.settings().crtBrightness == 1.00f);
+
+        const RECT closeBtn = menu.close_button_rect();
+        CHECK(menu.on_mouse_down((closeBtn.left + closeBtn.right) / 2, (closeBtn.top + closeBtn.bottom) / 2, false, ch));
+        CHECK(!menu.is_open());
+    }
+
+    // 4. D3D11Presenter offscreen CRT sharpness/curvature/brightness + OverlayMenu BGRA8 warm-gold (R > B) check
+    {
+        ychjl::RuntimeConfig cfg{};
+        cfg.windowWidth = 1920;
+        cfg.windowHeight = 1080;
+        cfg.crtMode = ychjl::CrtMode::Lottes;
+        cfg.headless = true;
+
+        ychjl::D3D11Presenter presenter;
+        CHECK(presenter.init_offscreen(1920, 1080, cfg));
+
+        constexpr int kW = 856, kH = 480;
+        std::vector<uint8_t> src(static_cast<size_t>(kW) * kH * 4u);
+        for (int y = 0; y < kH; ++y) {
+            for (int x = 0; x < kW; ++x) {
+                const size_t off = (static_cast<size_t>(y) * kW + static_cast<size_t>(x)) * 4u;
+                src[off + 0u] = static_cast<uint8_t>(90 + (x % 60));
+                src[off + 1u] = static_cast<uint8_t>(110 + (y % 60));
+                src[off + 2u] = static_cast<uint8_t>(130 + ((x + y) % 50));
+                src[off + 3u] = 255u;
+            }
+        }
+
+        std::vector<uint8_t> outDefault, outSharpLo, outSharpHi, outCurved, outDim, outBright, outMenu, outAfterReinit;
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, ychjl::CrtMode::Lottes, outDefault));
+
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 1.0f, 0.00f, 1.00f);
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, ychjl::CrtMode::Lottes, outSharpLo));
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 5.0f, 0.00f, 1.00f);
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, ychjl::CrtMode::Lottes, outSharpHi));
+        CHECK(outSharpLo != outSharpHi);
+
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 3.0f, 0.08f, 1.00f);
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, ychjl::CrtMode::Lottes, outCurved));
+        CHECK(outCurved[0] == 0u && outCurved[1] == 0u && outCurved[2] == 0u);
+        const size_t centerOff = (540u * 1920u + 960u) * 4u;
+        CHECK(outCurved[centerOff + 1u] > 40u);
+
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 3.0f, 0.00f, 0.80f);
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, ychjl::CrtMode::Lottes, outDim));
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 3.0f, 0.00f, 1.35f);
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, ychjl::CrtMode::Lottes, outBright));
+        auto avg_luma_center = [](const std::vector<uint8_t>& buf) -> double {
+            double s = 0.0;
+            for (int y = 520; y < 560; ++y) {
+                for (int x = 940; x < 980; ++x) {
+                    const size_t o = (static_cast<size_t>(y) * 1920u + static_cast<size_t>(x)) * 4u;
+                    s += 0.114 * buf[o] + 0.587 * buf[o + 1] + 0.299 * buf[o + 2];
+                }
+            }
+            return s / (40.0 * 40.0);
+        };
+        CHECK(avg_luma_center(outDim) < avg_luma_center(outDefault));
+        CHECK(avg_luma_center(outDefault) < avg_luma_center(outBright));
+
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 3.0f, 0.00f, 1.00f);
+        ychjl::OverlayMenu menu;
+        menu.sync_from_config(cfg);
+        menu.set_open(true, 1);
+        presenter.update_overlay_menu(menu, 1920, 1080);
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, ychjl::CrtMode::Lottes, outMenu));
+        CHECK(outMenu != outDefault && outMenu[centerOff + 1u] != outDefault[centerOff + 1u]);
+
+        // Verify warm-gold outer border pixel in BGRA8 (R=ch[2], B=ch[0]): R > B
+        const int goldX = menu.dst_x() + menu.tex_width() / 2;
+        const int goldY = menu.dst_y();
+        const size_t goldOff = (static_cast<size_t>(goldY) * 1920u + static_cast<size_t>(goldX)) * 4u;
+        CHECK(outMenu[goldOff + 2u] > 150u && outMenu[goldOff + 2u] > outMenu[goldOff + 0u] + 60u);
+
+        // Re-initializing presenter clears stale overlay menu snapshot
+        CHECK(presenter.init_offscreen(1920, 1080, cfg));
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, ychjl::CrtMode::Lottes, outAfterReinit));
+        CHECK(outAfterReinit[centerOff + 1u] == outDefault[centerOff + 1u]);
+        presenter.shutdown();
+    }
+    std::printf("[PASS] test_phase8_overlay_menu_borderless_and_crt_tuning\n");
+}
+
+void test_phase9_blit_guards_spacing_and_start_borderless() {
+    // 1. Signed bounds-checked 1bpp blitter regression tests (eliminates RPG.exe+0x04E9CE ECX=0 wraparound crash)
+    {
+        constexpr int W = 16, H = 8;
+        std::vector<uint16_t> dst(static_cast<size_t>(W) * H, 0x1111u);
+        // 8x2 glyph: row 0 = 1010_0001 (0xA1), row 1 = 0100_0010 (0x42)
+        const uint8_t bits[2] = {0xA1u, 0x42u};
+        uint16_t srcPx[16];
+        for (int i = 0; i < 16; ++i) srcPx[i] = static_cast<uint16_t>(0x2000u + i);
+
+        // Exact crash condition from RPG.exe.23612.dmp: dstX == bufW (984 == 984)
+        ychjl::safe_blit_1bpp_color(8, 2, bits, W, H, dst.data(), W, 0, 0xABCDu);
+        ychjl::safe_blit_1bpp_color(8, 2, bits, W, H, dst.data(), W + 1, 0, 0xABCDu);
+        ychjl::safe_blit_1bpp_color(8, 2, bits, W, H, dst.data(), -8, 0, 0xABCDu);
+        ychjl::safe_blit_1bpp_color(8, 2, bits, W, H, dst.data(), INT32_MIN, 0, 0xABCDu);
+        ychjl::safe_blit_1bpp_color(8, 2, bits, W, H, dst.data(), 0, INT32_MIN, 0xABCDu);
+        ychjl::safe_blit_1bpp_color(8, 2, bits, W, H, dst.data(), 0, H, 0xABCDu);
+        ychjl::safe_blit_1bpp_color(8, 2, bits, W, H, dst.data(), 0, -2, 0xABCDu);
+        ychjl::safe_blit_1bpp_color(0, 2, bits, W, H, dst.data(), 0, 0, 0xABCDu);
+        ychjl::safe_blit_1bpp_color(8, 0, bits, W, H, dst.data(), 0, 0, 0xABCDu);
+        ychjl::safe_blit_1bpp_color(8, 2, nullptr, W, H, dst.data(), 0, 0, 0xABCDu);
+        ychjl::safe_blit_1bpp_color(8, 2, bits, W, H, nullptr, 0, 0, 0xABCDu);
+        ychjl::safe_blit_1bpp_pixels(8, 2, bits, W, H, dst.data(), W, 0, srcPx);
+        ychjl::safe_blit_1bpp_pixels(8, 2, bits, W, H, dst.data(), -8, 0, srcPx);
+        ychjl::safe_blit_1bpp_pixels(8, 2, bits, W, H, dst.data(), INT32_MIN, INT32_MIN, srcPx);
+        ychjl::safe_blit_1bpp_pixels(8, 2, bits, W, H, dst.data(), 0, H, nullptr);
+        for (uint16_t px : dst) CHECK(px == 0x1111u);
+
+        // Partial right-edge clip at dstX = W - 2: only glyph cols 0..1 fit (row0: bit7=1, bit6=0; row1: bit7=0, bit6=1)
+        ychjl::safe_blit_1bpp_color(8, 2, bits, W, H, dst.data(), W - 2, 0, 0xABCDu);
+        CHECK(dst[W - 2] == 0xABCDu && dst[W - 1] == 0x1111u);
+        CHECK(dst[W + W - 2] == 0x1111u && dst[W + W - 1] == 0xABCDu);
+
+        // Partial left/top clip at dstX = -7, dstY = -1: only glyph col 7, row 1 (0x42 bit0 = 0; row0 clipped)
+        const uint8_t bits2[2] = {0xFFu, 0x81u};
+        ychjl::safe_blit_1bpp_pixels(8, 2, bits2, W, H, dst.data(), -7, -1, srcPx);
+        CHECK(dst[0] == static_cast<uint16_t>(0x2000u + 15));
+        CHECK(dst[1] == 0x1111u);
+
+        // Normal full blit MSB-first color check
+        ychjl::safe_blit_1bpp_color(8, 2, bits, W, H, dst.data(), 2, 4, 0xF800u);
+        CHECK(dst[4 * W + 2] == 0xF800u && dst[4 * W + 3] == 0x1111u && dst[4 * W + 4] == 0xF800u && dst[4 * W + 9] == 0xF800u);
+        CHECK(dst[5 * W + 3] == 0xF800u && dst[5 * W + 8] == 0xF800u);
+    }
+
+    // 2. Real RPG.exe DrawMsg spacing push bytes (0x0020CB / 0x0048B0 / 0x0049CE) & blitter prologues
+    {
+        std::string reason;
+        CHECK(!ychjl::set_ychjl_char_spacing_enabled(nullptr, true, &reason));
+        CHECK(!ychjl::install_safe_blit_hooks(nullptr, &reason));
+        const std::filesystem::path exePath = L"work\\ychjl\\game\\exe\\RPG.exe";
+        if (std::filesystem::exists(exePath)) {
+            std::ifstream ifs(exePath, std::ios::binary);
+            std::vector<uint8_t> disk((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            CHECK(disk.size() > 0x050000u);
+            CHECK(disk[0x0020CBu] == 0x6Au && disk[0x0020CCu] == 0x05u);
+            CHECK(disk[0x0048B0u] == 0x6Au && disk[0x0048B1u] == 0x05u);
+            CHECK(disk[0x0049CEu] == 0x6Au && disk[0x0049CFu] == 0x05u);
+            const uint8_t sigColor[9] = {0x55u, 0x8Bu, 0xECu, 0x83u, 0xECu, 0x10u, 0x53u, 0x56u, 0x57u};
+            const uint8_t sigPix[9] = {0x55u, 0x8Bu, 0xECu, 0x83u, 0xECu, 0x14u, 0x53u, 0x56u, 0x57u};
+            CHECK(std::memcmp(disk.data() + 0x04E93Du, sigColor, 9) == 0);
+            CHECK(std::memcmp(disk.data() + 0x04E9F7u, sigPix, 9) == 0);
+        }
+    }
+
+    // 3. start_borderless INI/CLI precedence + OverlayMenu Row 1 ("Start in Borderless") + 640x400 Row 11 fit
+    {
+        const ychjl::RuntimeConfig defCfg{};
+        CHECK(!defCfg.startBorderless && !defCfg.borderlessWindow);
+
+        const auto sbIni = ychjl::parse_config_text("[display]\nborderless_window=0\nstart_borderless=1\n");
+        CHECK(sbIni.startBorderless && sbIni.borderlessWindow && sbIni.fullscreen);
+
+        const std::filesystem::path tmpIni = std::filesystem::temp_directory_path() / L"ychjl_phase9_sb.ini";
+        std::error_code ec;
+        std::filesystem::remove(tmpIni, ec);
+        CHECK(ychjl::save_runtime_config_ini(tmpIni.wstring(), sbIni));
+        const auto singleRunOverride = ychjl::load_runtime_config(tmpIni.wstring(), L"RPG.exe --borderless=0");
+        CHECK(singleRunOverride.startBorderless && !singleRunOverride.borderlessWindow && !singleRunOverride.fullscreen);
+        const auto cliStartOn = ychjl::load_runtime_config(tmpIni.wstring(), L"RPG.exe --start-borderless=1");
+        CHECK(cliStartOn.startBorderless && cliStartOn.borderlessWindow && cliStartOn.fullscreen);
+        const auto cliStartOff = ychjl::load_runtime_config(tmpIni.wstring(), L"RPG.exe --start-borderless=0");
+        CHECK(!cliStartOff.startBorderless && !cliStartOff.borderlessWindow && !cliStartOff.fullscreen);
+        const auto cliStartOffWinOn = ychjl::load_runtime_config(tmpIni.wstring(), L"RPG.exe --start-borderless=0 --borderless=1");
+        CHECK(!cliStartOffWinOn.startBorderless && cliStartOffWinOn.borderlessWindow && cliStartOffWinOn.fullscreen);
+        const auto cliOrderStartWins = ychjl::load_runtime_config(tmpIni.wstring(), L"RPG.exe --borderless=0 --start-borderless=1");
+        CHECK(cliOrderStartWins.startBorderless && cliOrderStartWins.borderlessWindow && cliOrderStartWins.fullscreen);
+        std::filesystem::remove(tmpIni, ec);
+
+        ychjl::OverlayMenu menu;
+        menu.sync_from_config(defCfg);
+        menu.set_viewport_size(1920, 1080);
+        menu.set_open(true, 0);
+        ychjl::OverlayChangeFlags ch{};
+        CHECK(menu.on_key_down(VK_DOWN, false, ch) && menu.selected_row() == 1);
+        CHECK(menu.on_key_down(VK_RETURN, false, ch) && ch.windowLayoutChanged);
+        CHECK(menu.settings().startBorderless && menu.settings().borderlessWindow && menu.settings().fullscreen);
+        CHECK(menu.on_key_down(VK_RETURN, false, ch));
+        CHECK(!menu.settings().startBorderless && menu.settings().borderlessWindow);
+
+        menu.set_viewport_size(640, 400);
+        CHECK(menu.ensure_rendered(640, 400));
+        const RECT row11 = menu.row_rect(11);
+        CHECK(row11.bottom > row11.top && row11.bottom <= 400 - 16 - 30);
+    }
+
+    // 4. Crash logger registration & record writer verification
+    ychjl::RuntimeLogger::instance().install_crash_logger();
+    {
+        const std::filesystem::path tmpCrash = std::filesystem::temp_directory_path() / L"ychjl_phase9_crash.log";
+        std::error_code ec;
+        std::filesystem::remove(tmpCrash, ec);
+        EXCEPTION_RECORD er{};
+        er.ExceptionCode = EXCEPTION_ACCESS_VIOLATION;
+        er.ExceptionAddress = reinterpret_cast<void*>(&test_phase9_blit_guards_spacing_and_start_borderless);
+        CONTEXT ctx{};
+        EXCEPTION_POINTERS ep{&er, &ctx};
+        ychjl::RuntimeLogger::write_crash_record(tmpCrash.wstring().c_str(), &ep);
+        std::ifstream ifs(tmpCrash, std::ios::binary);
+        const std::string body((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        CHECK(body.find("[ychjl] UNHANDLED EXCEPTION code=0xC0000005") != std::string::npos);
+        std::filesystem::remove(tmpCrash, ec);
+    }
+
+    // 5. CFileLocator::Resolve (0x00441BF0) long-path guard tests (prevents 160B stack smash on Music000.mp3)
+    {
+        const std::string deepRoot = "C:\\Users\\Test\\" + std::string(140, 'd') + "\\MultiMedia";
+        std::string out;
+        CHECK(ychjl::format_safe_file_locator_path("Fight/Audio/MP3/Music000.mp3", deepRoot, true, "", out, 159u));
+        CHECK(out == "..\\MultiMedia\\Fight\\Audio\\MP3\\Music000.mp3");
+        CHECK(out.size() < 159u);
+
+        CHECK(ychjl::format_safe_file_locator_path("\\Fight/Audio/WAV0000.WAV", deepRoot, true, "", out, 159u));
+        CHECK(out == "..\\MultiMedia\\Fight\\Audio\\WAV0000.WAV");
+
+        // When CWD != exeDir and no short fallback fits, fail closed instead of overflowing caller's 160B stack buffer.
+        CHECK(!ychjl::format_safe_file_locator_path("Fight\\Audio\\MP3\\Music000.mp3", deepRoot, false, "", out, 159u));
+        CHECK(out.empty());
+        CHECK(ychjl::format_safe_file_locator_path("Fight\\Audio\\MP3\\Music000.mp3", deepRoot, false, "C:\\PROGRA~1\\G\\M\\Music000.mp3", out, 159u));
+        CHECK(out == "C:\\PROGRA~1\\G\\M\\Music000.mp3");
+        CHECK(!ychjl::format_safe_file_locator_path("", deepRoot, true, "", out, 159u));
+        CHECK(!ychjl::format_safe_file_locator_path(nullptr, deepRoot, true, "", out, 159u));
+
+        std::string locReason;
+        CHECK(!ychjl::install_file_locator_hook(nullptr, &locReason));
+        const std::filesystem::path exePath = L"work\\ychjl\\game\\exe\\RPG.exe";
+        if (std::filesystem::exists(exePath)) {
+            std::ifstream ifs(exePath, std::ios::binary);
+            std::vector<uint8_t> disk((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            const uint8_t sigLoc[6] = {0x51u, 0x8Bu, 0x54u, 0x24u, 0x08u, 0x53u};
+            CHECK(disk.size() > 0x041BF6u);
+            CHECK(std::memcmp(disk.data() + 0x041BF0u, sigLoc, 6) == 0);
+        }
+    }
+    std::printf("[PASS] test_phase9_blit_guards_spacing_and_start_borderless\n");
+}
+
+struct MockYchjlPad {
+    bool connected[4]{};
+    ychjl::XInputStateData state[4]{};
+    int callCount[4]{};
+} g_mockYchjlPad;
+
+DWORD WINAPI mock_ychjl_xinput_state(DWORD userIdx, ychjl::XInputStateData* outState) {
+    if (userIdx >= 4) return ERROR_DEVICE_NOT_CONNECTED;
+    ++g_mockYchjlPad.callCount[userIdx];
+    if (!g_mockYchjlPad.connected[userIdx]) return ERROR_DEVICE_NOT_CONNECTED;
+    if (outState) *outState = g_mockYchjlPad.state[userIdx];
+    return ERROR_SUCCESS;
+}
+
+void test_phase9c_controls_xinput_and_tab3() {
+    size_t n = 0;
+    const auto* defs = ychjl::get_action_defs(n);
+    CHECK(n == 13u);
+    CHECK(defs[6].origVk == VK_CONTROL && defs[11].origVk == VK_LBUTTON && defs[12].origVk == VK_RBUTTON);
+
+    auto b = ychjl::make_default_input_bindings();
+    CHECK(!ychjl::set_action_key_slot(b, 4, 0, VK_F1));
+    CHECK(ychjl::set_action_key_slot(b, 4, 0, 'Z'));
+    const auto rOld = ychjl::resolve_wndproc_targets(b, VK_RETURN);
+    CHECK(!rOld.forwardOriginal && rOld.extraCount == 0u);
+    const auto rNew = ychjl::resolve_wndproc_targets(b, 'Z');
+    CHECK(rNew.extraCount == 1u && rNew.extraTargets[0] == VK_RETURN);
+
+    g_mockYchjlPad = MockYchjlPad{};
+    ychjl::XInputGamepad pad;
+    pad.set_get_state_fn_for_tests(&mock_ychjl_xinput_state);
+    pad.poll(100, 0.016f, false);
+    pad.poll(1000, 0.016f, false);
+    CHECK(g_mockYchjlPad.callCount[0] == 1);
+    g_mockYchjlPad.connected[0] = true;
+    g_mockYchjlPad.state[0].gamepad.bRightTrigger = 140;
+    g_mockYchjlPad.state[0].gamepad.sThumbRX = 25000;
+    const auto po = pad.poll(2500, 0.050f, false);
+    CHECK(po.connected && po.down[static_cast<size_t>(ychjl::PadButton::RT)] && po.cursorDx > 0.0f);
+
+    const std::filesystem::path tmpIni = std::filesystem::temp_directory_path() / L"ychjl_phase9c_controls.ini";
+    std::error_code ec;
+    std::filesystem::remove(tmpIni, ec);
+    ychjl::RuntimeConfig cfg{};
+    ychjl::set_action_key_slot(cfg.controls, 6, 1, 'K');
+    ychjl::set_action_key_slot(cfg.controls, 7, 0, VK_OEM_COMMA);
+    ychjl::set_action_key_slot(cfg.controls, 7, 1, VK_MENU);
+    CHECK(ychjl::save_runtime_config_ini(tmpIni.wstring(), cfg));
+    const auto rel = ychjl::load_runtime_config(tmpIni.wstring(), L"RPG.exe --qa-open-menu=3");
+    CHECK(rel.qaOpenMenu == 3 && rel.controls.slots[6].keys[0] == VK_CONTROL && rel.controls.slots[6].keys[1] == 'K' &&
+          rel.controls.slots[7].keys[0] == VK_OEM_COMMA && rel.controls.slots[7].keys[1] == VK_MENU);
+    std::filesystem::remove(tmpIni, ec);
+
+    CHECK(ychjl::is_reserved_system_key(VK_HOME) && !ychjl::set_action_key_slot(cfg.controls, 0, 1, VK_HOME));
+    CHECK(ychjl::parse_key_token(";") == VK_OEM_1 && ychjl::parse_key_token("Semicolon") == VK_OEM_1);
+    CHECK(ychjl::set_action_key_slot(cfg.controls, 0, 1, VK_OEM_1));
+    {
+        std::ostringstream oss;
+        ychjl::write_controls_ini_section(oss, cfg.controls);
+        CHECK(ychjl::parse_config_text(oss.str()).controls.slots[0].keys[1] == VK_OEM_1);
+    }
+    ychjl::reset_input_bindings_to_defaults(cfg.controls);
+
+    ychjl::OverlayMenu menu;
+    menu.sync_from_config(cfg);
+    menu.set_open(true, 2);
+    CHECK(menu.set_gamepad_status(true, 0) && !menu.set_gamepad_status(true, 0));
+    ychjl::OverlayChangeFlags ch{};
+    CHECK(menu.ensure_rendered(1920, 1080) && menu.max_scroll_offset() > 0);
+    CHECK(menu.ensure_rendered(640, 400) && menu.visible_control_rows() >= 4);
+    menu.ensure_rendered(1920, 1080);
+    const RECT pill = menu.control_pill_rect(0, 0);
+    CHECK(menu.on_mouse_down((pill.left + pill.right) / 2, (pill.top + pill.bottom) / 2, false, ch) && menu.is_capturing_key());
+    CHECK(menu.on_mouse_button_bind(VK_MBUTTON, pill.left, pill.top, ch) && ch.controlsChanged &&
+          menu.settings().controls.slots[0].keys[0] == VK_MBUTTON);
+    const RECT rst = menu.reset_controls_button_rect();
+    CHECK(menu.on_mouse_down((rst.left + rst.right) / 2, (rst.top + rst.bottom) / 2, false, ch) &&
+          menu.settings().controls.slots[0].keys[0] == VK_UP);
+    std::printf("[PASS] test_phase9c_controls_xinput_and_tab3\n");
+}
+
 } // namespace
 
 int main() {
@@ -1118,6 +1938,10 @@ int main() {
     test_widescreen_patch_and_geometry();
     test_fmv_subtitles_and_overlay();
     test_hd2d_compositor_occlusion_and_tiling();
+    test_phase7_motion_interp_and_camera_compensation();
+    test_phase8_overlay_menu_borderless_and_crt_tuning();
+    test_phase9_blit_guards_spacing_and_start_borderless();
+    test_phase9c_controls_xinput_and_tab3();
 
     if (g_failed != 0) {
         std::fprintf(stderr, "ychjl_runtime_tests: %d assertion(s) FAILED\n", g_failed);

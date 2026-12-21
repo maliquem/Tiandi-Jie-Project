@@ -94,7 +94,8 @@ bool verify_smzz_win2_exe_string_sites(
 bool apply_smzz_win2_vwf_patches(
     HMODULE mainExe,
     bool enableVwf,
-    std::string* outReason = nullptr);
+    std::string* outReason = nullptr,
+    bool patchChaTurDecimal = true);
 
 // Parses smzz_exe_strings.json produced by `tools/smzz/cli.py repack`.
 bool parse_exe_strings_json(
@@ -114,6 +115,12 @@ bool apply_smzz_win2_exe_strings_from_file(
     HMODULE mainExe,
     const std::string& jsonPath,
     std::string* outReason = nullptr);
+
+// Switches previously applied RAM .EXE string pointers between localized EN and original ZH.
+bool set_smzz_win2_exe_strings_enabled(bool enableEn);
+
+// Toggles CChaTur::DrawTurnNumber Sites 4..5 between base-10 EN decimal digits and original ZH '十' formatting.
+bool set_smzz_chatur_decimal_enabled(HMODULE mainExe, bool enableEn);
 
 // Returns the localized UTF-16 window title loaded from exe_win_title (empty if not overridden).
 const std::wstring& localized_window_title_utf16();

@@ -100,6 +100,38 @@ class AuditTrilogyL10nTests(unittest.TestCase):
             self.assertEqual(len(info["party_cjk_slots"]), 1)
             self.assertEqual(info["party_cjk_slots"][0]["name"], "夏侯儀")
 
+    def test_phase6_style_violations_scanner(self) -> None:
+        self.assertEqual(
+            audit.find_phase6_style_violations("Qianyang, wait! Master Mu said the elders are ready."),
+            [],
+        )
+        calque_hits = audit.find_phase6_style_violations("Second Senior\nBrother, wait for Junior Sister!")
+        self.assertEqual([k for k, _ in calque_hits], ["calque", "calque"])
+        wooden_hits = audit.find_phase6_style_violations("This lowly one says: Please guide me well.")
+        self.assertEqual([k for k, _ in wooden_hits], ["wooden", "wooden"])
+        archaic_hits = audit.find_phase6_style_violations("Thou knowest not whither o'er the sea.")
+        self.assertEqual([k for k, _ in archaic_hits], ["archaic", "archaic", "archaic"])
+
+    def test_fmv_json_validation_catches_phase6_violations(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "subs.json"
+            p.write_text(
+                json.dumps({
+                    "movies": {
+                        "6.dat": [
+                            {"start_frame": 10, "end_frame": 50, "en": "Here they come, Junior Sister!"},
+                            {"start_frame": 60, "end_frame": 100, "en": "Please guide me well, thou fool."},
+                        ]
+                    }
+                }),
+                encoding="utf-8",
+            )
+            res = audit._check_fmv_json(p, ["6.dat"], expected_cues=2, expected_sub_movies=1)
+            self.assertEqual(res["phase6_violations"], 3)
+            self.assertTrue(any("Phase 6 calque" in e for e in res["errors"]))
+            self.assertTrue(any("Phase 6 wooden" in e for e in res["errors"]))
+            self.assertTrue(any("Phase 6 archaic" in e for e in res["errors"]))
+
 
 if __name__ == "__main__":
     unittest.main()

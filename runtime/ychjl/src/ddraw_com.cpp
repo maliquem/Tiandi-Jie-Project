@@ -372,7 +372,8 @@ struct SurfaceState {
         if (backBuffer) {
             std::lock_guard<std::mutex> blk(backBuffer->mutex);
             if (pixels.size() == backBuffer->pixels.size()) {
-                pixels.swap(backBuffer->pixels);
+                // Keep heap pointers invariant across flips in case RPG.exe caches lpSurface.
+                std::swap_ranges(pixels.begin(), pixels.end(), backBuffer->pixels.begin());
             } else {
                 const size_t n = std::min(pixels.size(), backBuffer->pixels.size());
                 std::memcpy(pixels.data(), backBuffer->pixels.data(), n);

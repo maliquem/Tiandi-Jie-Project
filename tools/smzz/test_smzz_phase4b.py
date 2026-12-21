@@ -9,6 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
+from tools.audit_trilogy_l10n import find_phase6_style_violations
+
 from tools.smzz.fmv_subtitles import (
     FMV_SUBTITLES_CATALOG,
     export_fmv_subtitles_json,
@@ -107,6 +109,21 @@ class TestPhase4BUnit(unittest.TestCase):
         # Verify Movie_09 uses bottom-bar masking while Movie_00 does not
         self.assertTrue(all(c["mask_bottom_bar"] for c in FMV_SUBTITLES_CATALOG["Movie_09.mov"]))
         self.assertTrue(all(not c["mask_bottom_bar"] for c in FMV_SUBTITLES_CATALOG["Movie_00.mov"]))
+
+        # Phase 6.2A regression guard: single source of truth via audit_trilogy_l10n
+        sources = [("catalog", FMV_SUBTITLES_CATALOG)]
+        runtime_json = GAME_DIR / "en" / "smzz_fmv_subtitles.json"
+        if runtime_json.is_file():
+            sources.append(("runtime_json", json.loads(runtime_json.read_text(encoding="utf-8"))["movies"]))
+        for label, movies in sources:
+            for mov, cues in movies.items():
+                for idx, cue in enumerate(cues):
+                    hits = find_phase6_style_violations(cue["en"])
+                    self.assertEqual(
+                        hits,
+                        [],
+                        f"Banned Phase 6.2A phrasing {hits!r} in {label} {mov}[{idx}]: {cue['en']!r}",
+                    )
 
         with tempfile.TemporaryDirectory() as tmp:
             out_json = Path(tmp) / "smzz_fmv_subtitles.json"

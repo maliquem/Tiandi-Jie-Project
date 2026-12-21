@@ -30,6 +30,9 @@ struct TitleFrameOutput {
     const std::string* subtitleUtf8 = nullptr;
     bool maskSubtitleBar = false;
     const std::vector<HdQuadDraw>* hdQuads = nullptr;
+    float subPixelOffsetX = 0.0f;
+    float subPixelOffsetY = 0.0f;
+    const uint8_t* fgBgra8 = nullptr;
 };
 
 struct SaveSlotPreview {
@@ -47,12 +50,18 @@ public:
     void shutdown();
 
     void step_tick_25hz();
-    void render(TitleFrameOutput& out);
+    void render(TitleFrameOutput& out, float alpha = 1.0f);
 
     // Input handlers in logical 640x480 space
     void on_mouse_move(int engX, int engY);
     void on_mouse_click(int engX, int engY, bool rightClick);
     void on_key_down(int vKey);
+
+    void set_widescreen(bool enabled) { m_cfg.widescreen = enabled; }
+    void set_hd2d(bool enabled) { m_cfg.hd2d = enabled; }
+    void set_vwf(bool enabled) { m_cfg.vwf = enabled; }
+    void set_fmv_subtitles(bool enabled) { m_cfg.fmvSubtitles = enabled; }
+    void set_language(const std::string& lang);
 
     TitleScreenMode mode() const { return m_mode; }
     int title_frame() const { return m_titleFrame; }
@@ -63,11 +72,13 @@ public:
     void clear_transition_requests() { m_newGameStarted = false; m_selectedSaveRelPath.clear(); }
     const std::string& last_error() const { return m_lastError; }
 
+    bool has_cursor_sprite() const { return m_cursorSprite.frame_count() > 0u; }
     const Vfs& vfs() const { return m_vfs; }
     const VwfFont& font20() const { return m_font20; }
     const BucketBManifest& hd_manifest() const { return m_hdManifest; }
 
 private:
+    bool load_menu_sprites();
     void enter_title(int startFrame);
     void enter_load_menu();
     void scan_save_slots();
@@ -94,6 +105,10 @@ private:
     Sf2Sprite m_men9303;
     Sf2Sprite m_men9304;
     Sf2Sprite m_men9305;
+    Sf2Sprite m_cursorSprite;
+    int m_mouseX = 320;
+    int m_mouseY = 240;
+    bool m_showCursor = false;
 
     TitleScreenMode m_mode = TitleScreenMode::IntroFmv1;
     int m_titleFrame = 0;
@@ -105,6 +120,7 @@ private:
     std::string m_selectedSaveRelPath;
     bool m_qaMovieSeekApplied = false;
     bool m_binkAdvancedThisFrame = false;
+    uint32_t m_decodedBinkFrame = 0;
 
     std::vector<SaveSlotPreview> m_saveSlots;
 

@@ -40,6 +40,11 @@ bool TitleScene::init(const RuntimeConfig& cfg, const std::string& gameRootDir, 
     m_selectedSaveRelPath.clear();
     m_selectedSaveSlot = 0;
     m_qaMovieSeekApplied = false;
+    m_binkAdvancedThisFrame = false;
+    m_decodedBinkFrame = 0;
+    m_mouseX = kOriginalWidth / 2;
+    m_mouseY = kOriginalHeight / 2;
+    m_showCursor = !m_cfg.headless;
 
     if (!m_vfs.mount(m_gameRoot, m_cfg.language)) {
         m_lastError = "Failed to mount VFS at " + m_gameRoot;
@@ -49,16 +54,16 @@ bool TitleScene::init(const RuntimeConfig& cfg, const std::string& gameRootDir, 
     // Load font20.fnt + font_widths.json (optional widths fallback computed from ink_x)
     m_font20.load_from_vfs(m_vfs, HsjFontKind::Font20);
 
-    // Load Bucket-B 4x HD manifest when hd_2d=1
+    // Load Bucket-B 4x HD manifest unconditionally when present on disk (per-frame emission gated by m_cfg.hd2d).
     m_hdReady = false;
-    if (m_cfg.hd2d) {
+    {
         std::string hdReason;
         const std::string manPath = m_gameRoot + "\\hd\\bucket_b_manifest.json";
         m_hdReady = load_bucket_b_manifest_file(manPath, m_hdManifest, &hdReason);
     }
 
-    // Load English FMV subtitles (125 cues across 9/12 movies)
-    if (lower_ascii(m_cfg.language) == "en" && m_cfg.fmvSubtitles) {
+    // Load English FMV subtitles unconditionally when present on disk (per-frame emission gated by m_cfg.fmvSubtitles + language).
+    {
         std::vector<uint8_t> subBytes;
         if (m_vfs.read_root_file("en/hsj_fmv_subtitles.json", subBytes) ||
             m_vfs.read_root_file("en/Multimedia/Mov/hsj_fmv_subtitles.json", subBytes)) {
@@ -67,15 +72,7 @@ bool TitleScene::init(const RuntimeConfig& cfg, const std::string& gameRootDir, 
         }
     }
 
-    // Load Title & Load screen SF2 assets (1x RGB555 + optional Bucket-B 4x HD for MEN_9300 & MEN_9304)
-    const BucketBManifest* hdPtr = m_hdReady ? &m_hdManifest : nullptr;
-    constexpr SurfacePixelFormat kNativeFmt = SurfacePixelFormat::Rgb555;
-    if (!m_men9300.load_from_vfs(m_vfs, "menus/men_9300.SF2", "menusdir.DAT", kNativeFmt, hdPtr) ||
-        !m_men9301.load_from_vfs(m_vfs, "menus/men_9301.SF2", "menusdir.DAT", kNativeFmt, hdPtr) ||
-        !m_men9302.load_from_vfs(m_vfs, "menus/men_9302.SF2", "menusdir.DAT", kNativeFmt, hdPtr) ||
-        !m_men9303.load_from_vfs(m_vfs, "menus/men_9303.SF2", "menusdir.DAT", kNativeFmt, hdPtr) ||
-        !m_men9304.load_from_vfs(m_vfs, "menus/men_9304.SF2", "menusdir.DAT", kNativeFmt, hdPtr) ||
-        !m_men9305.load_from_vfs(m_vfs, "menus/men_9305.SF2", "menusdir.DAT", kNativeFmt, hdPtr)) {
+    if (!load_menu_sprites()) {
         m_lastError = "Failed to load MEN_9300..9305.SF2 from VFS";
         return false;
     }
@@ -118,9 +115,40 @@ bool TitleScene::init(const RuntimeConfig& cfg, const std::string& gameRootDir, 
 void TitleScene::shutdown() {
     m_bink.shutdown();
     m_audio.shutdown();
+    m_decodedBinkFrame = 0;
+    m_binkAdvancedThisFrame = false;
     m_fb555.clear();
     m_outBgra8.clear();
     m_hdQuads.clear();
+}
+
+bool TitleScene::load_menu_sprites() {
+    const BucketBManifest* hdPtr = m_hdReady ? &m_hdManifest : nullptr;
+    constexpr SurfacePixelFormat kNativeFmt = SurfacePixelFormat::Rgb555;
+    if (!m_men9300.load_from_vfs(m_vfs, "menus/men_9300.SF2", "menusdir.DAT", kNativeFmt, hdPtr) ||
+        !m_men9301.load_from_vfs(m_vfs, "menus/men_9301.SF2", "menusdir.DAT", kNativeFmt, hdPtr) ||
+        !m_men9302.load_from_vfs(m_vfs, "menus/men_9302.SF2", "menusdir.DAT", kNativeFmt, hdPtr) ||
+        !m_men9303.load_from_vfs(m_vfs, "menus/men_9303.SF2", "menusdir.DAT", kNativeFmt, hdPtr) ||
+        !m_men9304.load_from_vfs(m_vfs, "menus/men_9304.SF2", "menusdir.DAT", kNativeFmt, hdPtr) ||
+        !m_men9305.load_from_vfs(m_vfs, "menus/men_9305.SF2", "menusdir.DAT", kNativeFmt, hdPtr)) {
+        return false;
+    }
+    if (!m_cursorSprite.load_from_vfs(m_vfs, "Fight/mouse/mousedefault.sf2", "", kNativeFmt, nullptr)) {
+        m_cursorSprite.load_from_vfs(m_vfs, "Sys.DAT::CURSOR.SF2", "Sys/Sys.DAT", kNativeFmt, nullptr);
+    }
+    return true;
+}
+
+void TitleScene::set_language(const std::string& lang) {
+    const std::string norm = (lower_ascii(lang) == "zh") ? "zh" : "en";
+    if (norm == lower_ascii(m_cfg.language)) return;
+    m_cfg.language = norm;
+    if (!m_vfs.mount(m_gameRoot, m_cfg.language)) return;
+    m_font20.load_from_vfs(m_vfs, HsjFontKind::Font20);
+    load_menu_sprites();
+    if (m_mode == TitleScreenMode::LoadMenu) {
+        scan_save_slots();
+    }
 }
 
 bool TitleScene::open_fmv_movie(const std::string& movName, int seekFrame) {
@@ -129,6 +157,8 @@ bool TitleScene::open_fmv_movie(const std::string& movName, int seekFrame) {
     if (movPath.empty()) return false;
     if (!m_bink.open(movPath, movName)) return false;
     m_qaMovieSeekApplied = false;
+    m_decodedBinkFrame = 0;
+    m_binkAdvancedThisFrame = false;
     if (seekFrame > 1) {
         m_bink.seek_to_frame(seekFrame);
         m_qaMovieSeekApplied = true;
@@ -138,6 +168,7 @@ bool TitleScene::open_fmv_movie(const std::string& movName, int seekFrame) {
 
 void TitleScene::enter_title(int startFrame) {
     m_bink.close();
+    m_decodedBinkFrame = 0;
     m_mode = TitleScreenMode::Title;
     const int maxF = std::max(0, static_cast<int>(m_men9300.frame_count()) - 1);
     m_titleFrame = std::clamp(startFrame, 0, maxF);
@@ -149,6 +180,7 @@ void TitleScene::enter_title(int startFrame) {
 
 void TitleScene::enter_load_menu() {
     m_bink.close();
+    m_decodedBinkFrame = 0;
     m_mode = TitleScreenMode::LoadMenu;
     m_loadBackHover = false;
     m_selectedSaveSlot = 0;
@@ -260,7 +292,7 @@ void TitleScene::draw_rect_border_555(int x, int y, int w, int h, uint16_t col55
     }
 }
 
-void TitleScene::render(TitleFrameOutput& out) {
+void TitleScene::render(TitleFrameOutput& out, float /*alpha*/) {
     m_binkAdvancedThisFrame = false;
     m_hdQuads.clear();
     m_activeSubText.clear();
@@ -269,7 +301,10 @@ void TitleScene::render(TitleFrameOutput& out) {
     if (m_mode == TitleScreenMode::IntroFmv1 ||
         m_mode == TitleScreenMode::IntroFmv2 ||
         m_mode == TitleScreenMode::QaMovie) {
-        if (m_bink.decode_current_frame(m_outBgra8)) {
+        const uint32_t curBinkFrame = m_bink.current_frame();
+        const bool needDecode = (curBinkFrame == 0u || curBinkFrame != m_decodedBinkFrame || m_outBgra8.empty());
+        if (!needDecode || m_bink.decode_current_frame(m_outBgra8)) {
+            m_decodedBinkFrame = m_bink.current_frame();
             if (m_cfg.fmvSubtitles && lower_ascii(m_cfg.language) == "en") {
                 m_bink.active_subtitle(&m_subCatalog, m_activeSubText, m_activeSubMask);
             }
@@ -339,6 +374,16 @@ void TitleScene::render(TitleFrameOutput& out) {
         }
     }
 
+    if (m_showCursor && m_cursorSprite.frame_count() > 0u) {
+        if (!m_cursorSprite.blit_anim(
+                0u, m_mouseX - 320, m_mouseY - 260, m_fb555.data(), kOriginalWidth, kOriginalHeight,
+                SurfacePixelFormat::Rgb555, 32, false, nullptr)) {
+            m_cursorSprite.blit_to_fb(
+                0u, m_mouseX, m_mouseY, m_fb555.data(), kOriginalWidth, kOriginalHeight,
+                SurfacePixelFormat::Rgb555, 32, false, nullptr);
+        }
+    }
+
     m_outBgra8.resize(static_cast<size_t>(kOriginalWidth) * static_cast<size_t>(kOriginalHeight) * 4u);
     rgb555_to_bgra8(
         reinterpret_cast<const uint8_t*>(m_fb555.data()),
@@ -373,6 +418,9 @@ void TitleScene::render(TitleFrameOutput& out) {
 }
 
 void TitleScene::on_mouse_move(int engX, int engY) {
+    m_mouseX = std::clamp(engX, 0, kOriginalWidth - 1);
+    m_mouseY = std::clamp(engY, 0, kOriginalHeight - 1);
+    m_showCursor = true;
     if (m_mode == TitleScreenMode::Title) {
         for (int i = 0; i < 3; ++i) {
             if (hit_rect(engX, engY, kBtnPosX[i], kBtnPosY[i], kBtnW, kBtnH)) {

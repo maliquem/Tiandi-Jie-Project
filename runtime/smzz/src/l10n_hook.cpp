@@ -20,7 +20,16 @@ alignas(16) uint8_t g_activeVwfWidths[256] = {};
 bool g_vwfTableInitialized = false;
 
 // Immortal heap allocations so redirected string pointers remain valid for process lifetime without atexit races.
+struct ExePtrToggleSlot {
+    uint8_t* addr;
+    uint32_t origVal;
+    uint32_t enVal;
+    bool isCode;
+};
 std::vector<std::unique_ptr<std::string>>* g_immortalExeStrings = nullptr;
+std::vector<ExePtrToggleSlot>* g_exePtrSlots = nullptr;
+bool g_chaTurSitesStateKnown = false;
+bool g_chaTurSitesEnabled = false;
 std::wstring g_localizedWindowTitleW;
 uintptr_t g_cfontDrawTextAddr = 0u;
 
@@ -376,11 +385,12 @@ bool verify_smzz_win2_exe_string_sites(
     return true;
 }
 
-bool apply_smzz_win2_vwf_patches(HMODULE mainExe, bool enableVwf, std::string* outReason) {
+bool apply_smzz_win2_vwf_patches(
+    HMODULE mainExe,
+    bool enableVwf,
+    std::string* outReason,
+    bool patchChaTurDecimal) {
     set_active_vwf_enabled(enableVwf);
-    if (!enableVwf) {
-        return true;
-    }
     if (!mainExe) {
         if (outReason) *outReason = "Null HMODULE";
         return false;
@@ -460,8 +470,9 @@ bool apply_smzz_win2_vwf_patches(HMODULE mainExe, bool enableVwf, std::string* o
     const uint8_t* payloads[6] = {patch0, patch1, patch2, patch3, patch4, patch5};
 
     // Transactional Phase 2: patch with rollback on failure.
+    const size_t patchCount = patchChaTurDecimal ? std::size(kSmzzWin2VwfSites) : 4u;
     size_t applied = 0;
-    for (size_t i = 0; i < std::size(kSmzzWin2VwfSites); ++i) {
+    for (size_t i = 0; i < patchCount; ++i) {
         uint8_t* target = base + kSmzzWin2VwfSites[i].rva;
         DWORD oldProt = 0;
         if (!VirtualProtect(target, kSmzzWin2VwfSites[i].size, PAGE_EXECUTE_READWRITE, &oldProt)) {
@@ -485,6 +496,55 @@ bool apply_smzz_win2_vwf_patches(HMODULE mainExe, bool enableVwf, std::string* o
         ++applied;
     }
 
+    return true;
+}
+
+bool set_smzz_chatur_decimal_enabled(HMODULE mainExe, bool enableEn) {
+    if (!mainExe) return false;
+    auto* base = reinterpret_cast<uint8_t*>(mainExe);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.SizeOfImage <= kSmzzWin2VwfSites[5].rva + kSmzzWin2VwfSites[5].size) {
+        return false;
+    }
+
+    const uintptr_t site4Addr = reinterpret_cast<uintptr_t>(base + kSmzzWin2VwfSites[4].rva);
+    const int32_t relChaTurCall = static_cast<int32_t>(
+        reinterpret_cast<uintptr_t>(&format_cha_tur_decimal_digits) - (site4Addr + 4u + 5u));
+    uint8_t patch4[16] = {
+        0x8Du, 0x54u, 0x24u, 0x10u,
+        0xE8u, 0, 0, 0, 0,
+        0xEBu, 0x4Du,
+        0x90u, 0x90u, 0x90u, 0x90u, 0x90u,
+    };
+    std::memcpy(patch4 + 5, &relChaTurCall, 4u);
+    uint8_t patch5[3] = {0x83u, 0xC6u, 0x0Eu};
+
+    if (!g_chaTurSitesStateKnown) {
+        const bool isOrig4 = std::memcmp(base + kSmzzWin2VwfSites[4].rva, kSmzzWin2VwfSites[4].original, 16u) == 0;
+        const bool isEn4 = std::memcmp(base + kSmzzWin2VwfSites[4].rva, patch4, 16u) == 0;
+        const bool isOrig5 = std::memcmp(base + kSmzzWin2VwfSites[5].rva, kSmzzWin2VwfSites[5].original, 3u) == 0;
+        const bool isEn5 = std::memcmp(base + kSmzzWin2VwfSites[5].rva, patch5, 3u) == 0;
+        if (!((isOrig4 || isEn4) && (isOrig5 || isEn5))) return false;
+        g_chaTurSitesStateKnown = true;
+        g_chaTurSitesEnabled = isEn4 && isEn5;
+    }
+    if (g_chaTurSitesEnabled == enableEn) return true;
+
+    const uint8_t* pay4 = enableEn ? patch4 : kSmzzWin2VwfSites[4].original;
+    const uint8_t* pay5 = enableEn ? patch5 : kSmzzWin2VwfSites[5].original;
+    for (int idx = 0; idx < 2; ++idx) {
+        const auto& site = kSmzzWin2VwfSites[4 + idx];
+        uint8_t* target = base + site.rva;
+        DWORD oldProt = 0;
+        if (!VirtualProtect(target, site.size, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
+        std::memcpy(target, (idx == 0) ? pay4 : pay5, site.size);
+        DWORD dummy = 0;
+        VirtualProtect(target, site.size, oldProt, &dummy);
+        FlushInstructionCache(GetCurrentProcess(), target, site.size);
+    }
+    g_chaTurSitesEnabled = enableEn;
     return true;
 }
 
@@ -740,6 +800,29 @@ bool apply_smzz_win2_exe_strings(
 
     if (!pendingTitleW.empty()) {
         g_localizedWindowTitleW = std::move(pendingTitleW);
+    }
+    if (!g_exePtrSlots) {
+        g_exePtrSlots = new std::vector<ExePtrToggleSlot>();
+    }
+    for (const auto& w : writes) {
+        g_exePtrSlots->push_back({w.addr, w.expectedOld, newPtrs[w.overrideIdx], w.isCode});
+    }
+    return true;
+}
+
+bool set_smzz_win2_exe_strings_enabled(bool enableEn) {
+    if (!g_exePtrSlots || g_exePtrSlots->empty()) return false;
+    for (const auto& s : *g_exePtrSlots) {
+        DWORD oldProt = 0;
+        const DWORD newProt = s.isCode ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
+        if (!VirtualProtect(s.addr, 4u, newProt, &oldProt)) return false;
+        const uint32_t val = enableEn ? s.enVal : s.origVal;
+        std::memcpy(s.addr, &val, 4u);
+        DWORD dummy = 0;
+        VirtualProtect(s.addr, 4u, oldProt, &dummy);
+        if (s.isCode) {
+            FlushInstructionCache(GetCurrentProcess(), s.addr, 4u);
+        }
     }
     return true;
 }

@@ -56,7 +56,7 @@ def _populate_mock_work(work_root: Path) -> None:
     _write_text(smzz / "hd" / "bucket_b_manifest.json", "{}")
     _write_text(
         smzz / "smzz_runtime.ini",
-        "; header\n[video]\nwindow_width=1280\nwindow_height=720\nfullscreen=1\nwidescreen=0\nhd_2d=0\n[l10n]\nlang=zh\n[qa]\nqa_dump_dir=C:\\tmp\\old\n",
+        "; header\n[video]\nwindow_width=1280\nwindow_height=720\nfullscreen=1\nwidescreen=0\nhd_2d=0\n[l10n]\nlang=zh\n[qa]\nqa_dump_dir=C:\\tmp\\old\n[controls]\nact_confirm_keys=Enter,None\nact_confirm_pads=A,None\n",
     )
 
     # --- ychjl ---
@@ -72,7 +72,7 @@ def _populate_mock_work(work_root: Path) -> None:
     _write_text(ychjl / "hd" / "bucket_b_manifest.json", "{}")
     _write_text(
         ychjl / "exe" / "ychjl_runtime.ini",
-        "[display]\nwindow_width=800\nwindow_height=600\nfullscreen=1\n[l10n]\nlanguage=zh\nvwf=0\nwidescreen=0\nfmv_subtitles=0\nhd_2d=0\n[qa]\nheadless=1\nqa_dump_dir=x\nqa_exit_after_dumps=5\n",
+        "[display]\nwindow_width=800\nwindow_height=600\nfullscreen=1\n[l10n]\nlanguage=zh\nvwf=0\nwidescreen=0\nfmv_subtitles=0\nhd_2d=0\n[qa]\nheadless=1\nqa_dump_dir=x\nqa_exit_after_dumps=5\n[controls]\nact_confirm_keys=Enter,None\nact_confirm_pads=A,None\n",
     )
 
     # --- hsj ---
@@ -99,7 +99,7 @@ def _populate_mock_work(work_root: Path) -> None:
     _write_text(hsj / "hd" / "bucket_b_manifest.json", "{}")
     _write_text(
         hsj / "Exe" / "hsj_runtime.ini",
-        "[display]\nwindow_width=1280\nwindow_height=720\nfullscreen=1\n[l10n]\nlanguage=zh\nvwf=0\nwidescreen=0\nfmv_subtitles=0\nhd_2d=0\n[qa]\nheadless=1\nqa_dump_dir=foo\nqa_exit_after_dumps=1\n",
+        "[display]\nwindow_width=1280\nwindow_height=720\nfullscreen=1\n[l10n]\nlanguage=zh\nvwf=0\nwidescreen=0\nfmv_subtitles=0\nhd_2d=0\n[qa]\nheadless=1\nqa_dump_dir=foo\nqa_exit_after_dumps=1\n[controls]\nact_confirm_keys=Enter,Space\nact_confirm_pads=A,None\n",
     )
 
 
@@ -167,13 +167,33 @@ class BuildReleaseTests(unittest.TestCase):
             parsed = json.loads(manifest_file.read_text(encoding="utf-8"))
             self.assertEqual(set(parsed["games"].keys()), {"smzz", "ychjl", "hsj"})
 
-            # Verify no doubled CR (\r\r\n) in generated launchers and READMEs
+            # Verify no doubled CR (\r\r\n) in generated launchers and READMEs, plus CRT-Lottes default
             for slug, spec in br.GAME_SPECS.items():
                 gdir = release_root / spec.folder_name
                 for gen_name in (spec.launcher_name, "README.txt"):
                     raw_gen = (gdir / gen_name).read_bytes()
                     self.assertNotIn(b"\r\r\n", raw_gen, f"Doubled CRLF in {slug}/{gen_name}")
                     self.assertIn(b"\r\n", raw_gen)
+                readme_text = (gdir / "README.txt").read_text(encoding="utf-8")
+                ini_text = (gdir / spec.ini_rel).read_text(encoding="utf-8")
+                self.assertIn("Lottes Shadow Mask", readme_text)
+                self.assertIn("60 Hz motion & animation interpolation (F8 live toggle)", readme_text)
+                self.assertIn("F1 / Home = In-Game Settings, CRT & Controls Menu (Tab 3: Gamepad & Remapping)", readme_text)
+                self.assertIn("Start+Back = Pad Menu", readme_text)
+                self.assertIn("F11 = Borderless Window", readme_text)
+                self.assertIn("F8  : Toggle 60 Hz motion & animation interpolation", readme_text)
+                self.assertIn("[controls]", ini_text)
+                self.assertIn("act_confirm_pads=A,None", ini_text)
+                self.assertIn("crt_mode=lottes", ini_text)
+                self.assertIn("motion_interp=1", ini_text)
+                self.assertIn("borderless_window=0", ini_text)
+                self.assertIn("start_borderless=0", ini_text)
+                self.assertIn("borderless_fit=monitor", ini_text)
+                self.assertIn("crt_sharpness=3.00", ini_text)
+                self.assertIn("crt_curvature=0.000", ini_text)
+                self.assertIn("crt_brightness=1.00", ini_text)
+                self.assertIn("vwf=1", ini_text)
+                self.assertIn("fmv_subtitles=1", ini_text)
 
             # Check physical copy independence on .ini and NewGame.TSF vs hardlink on >=256KB archives
             hsj_dir = release_root / br.GAME_SPECS["hsj"].folder_name

@@ -29,6 +29,10 @@ add_library(hsj_core STATIC
     src/fmv_subtitles.cpp
     src/hd_texture_pack.h
     src/hd_texture_pack.cpp
+    src/input_mapper.h
+    src/input_mapper.cpp
+    src/overlay_menu.h
+    src/overlay_menu.cpp
     src/ddraw_com.h
     src/ddraw_com.cpp
     src/hooks.h

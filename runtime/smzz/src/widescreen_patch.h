@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pixel_math.h"
+
 #include <windows.h>
 
 #include <cstddef>
@@ -90,6 +92,10 @@ int compute_minimap_x(int visW);
 // under SEH protection to determine whether the active frame is a 16:9 map scene or a fixed 4:3 scene.
 ActiveSceneMode detect_active_scene_mode(HMODULE mainExe, int* outActiveMapPixelW = nullptr);
 
+// Inspects Sm_win2.exe's ProcTable + per-frame UI draw hook flags under SEH to extract
+// live camera scroll coordinates, modal UI overlay state, and active Bink FMV state.
+FrameMotionMeta query_active_motion_meta(HMODULE mainExe);
+
 // Clamps a specific layer (when drawTask != nullptr, using drawTask->layerIdx at +0x04)
 // or the active primary visible non-wrapping CMap layer (when drawTask == nullptr),
 // checking both hidden (+0x44) and conditional flag (+0x1C) visibility against mainExe.
@@ -102,11 +108,16 @@ void clamp_layer_manager_camera(
 // Defensive fallback: locates CLayerManager in ProcTable and calls clamp_layer_manager_camera.
 void clamp_active_narrow_map_camera(HMODULE mainExe, int visW);
 
+// Dynamic toggle synced with OverlayMenu / config (keeps active 428-capable hooks & switches cleanly between 428 and centered 320 crop).
+void set_widescreen_enabled(bool enabled);
+bool is_widescreen_enabled();
+
 // Dynamic pre-draw layout sync so dialogs, right portraits, level-up boxes, briefings, and minimaps
-// never clip at x >= 320 when rendered over Fixed43_320 scenes (e.g. CFightTheater or Map06-1.MPL).
-void sync_message_box_layout(void* msgBox, int visW);
-void sync_levelup_box_layout(void* mlevPro, int visW);
-void sync_mission_briefing_layout(void* misBri, int visW);
-void sync_map_view_layout(void* mapView, int visW);
+// never clip at x >= 320 when rendered over Fixed43_320 scenes (e.g. CFightTheater or Map06-1.MPL)
+// or when centered inside the 320x200 crop slice (cropX=54) while runtime widescreen is toggled OFF.
+void sync_message_box_layout(void* msgBox, int visW, int cropX = 0);
+void sync_levelup_box_layout(void* mlevPro, int visW, int cropX = 0);
+void sync_mission_briefing_layout(void* misBri, int visW, int cropX = 0);
+void sync_map_view_layout(void* mapView, int visW, int cropX = 0);
 
 } // namespace smzz

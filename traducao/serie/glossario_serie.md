@@ -69,7 +69,7 @@
 | 崑崙 | Kunlun | Kunlun | location | série | sim | Mythic Kunlun Mountains / sect. |
 | 嵩山 | Mount Song | Monte Song | location | série | sim | Songshan (22 occurrences). |
 | 嵩陽門 | Songyang | Songyang | faction | série | sim | Songyang Sect; plate 'Songyang Man'. |
-| 常逸風 | Chang Yifeng | Chang Yifeng | character | série | sim | Tianyao Sect senior brother; Namelist n075. |
+| 常逸風 | Chang Yifeng | Chang Yifeng | character | série | sim | Senior Tianyao Sect disciple; Namelist n075. |
 | 幻幽谷 | Phantom Vale | Vale Fantasma | location | série | sim | Huanyou Valley (幻幽谷, 8 occurrences). |
 | 幽垠 | Nether Void | Vazio Sombrio | location | série | sim | The void/boundless dark around the Nether Realm. |
 | 幽城 | Ghostly Underworld Castle | Castelo Fantasma do Submundo | location | série | sim | Rahu's castle floating in the void (title 幽城幻劍錄). |

@@ -5,6 +5,7 @@
 #include "fmv_subtitles.h"
 #include "hd_texture_pack.h"
 #include "hooks.h"
+#include "overlay_menu.h"
 #include "native/bass_audio.h"
 #include "native/battle_scene.h"
 #include "native/bink_player.h"
@@ -28,6 +29,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <sstream>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -276,12 +278,21 @@ void test_nocd_registry_and_real_en_overlay() {
     CHECK(hsj::resolve_hsj_registry_value("Version", "C:\\hsj_game", "C:\\hsj_game\\Exe") == "1060");
     CHECK(hsj::resolve_hsj_registry_value("SetupDirectory", "C:\\hsj_game\\", "C:\\hsj_game\\Exe") == "C:\\hsj_game");
 
-    // 4. Config parser
+    // 4. Config parser (CRT-Lottes default + legacy aliases)
     const auto cfg = hsj::parse_config_text(
         "[display]\nwindow_width=1920\nwindow_height=1080\ncrt_mode=slot_mask\n"
         "[nocd]\nvirtual_cd_drive=H\n[l10n]\nlanguage=en\nfmv_subtitles=1\nhd_2d=1\n");
     CHECK(cfg.windowWidth == 1920 && cfg.windowHeight == 1080);
-    CHECK(cfg.crtMode == hsj::CrtMode::SlotMask);
+    CHECK(cfg.crtMode == hsj::CrtMode::LottesAperture);
+    CHECK(hsj::parse_config_text("[display]\ncrt_mode=lottes\n").crtMode == hsj::CrtMode::Lottes);
+    CHECK(hsj::parse_config_text("[display]\ncrt_mode=lottes_shadow\n").crtMode == hsj::CrtMode::Lottes);
+    CHECK(hsj::parse_config_text("[display]\ncrt_mode=aperture_grille\n").crtMode == hsj::CrtMode::Lottes);
+    CHECK(hsj::parse_config_text("[display]\ncrt_mode=lottes_aperture\n").crtMode == hsj::CrtMode::LottesAperture);
+    CHECK(hsj::parse_config_text("[display]\ncrt_mode=none\n").crtMode == hsj::CrtMode::Off);
+    CHECK(std::string(hsj::crt_mode_name(hsj::CrtMode::Lottes)) == "lottes");
+    CHECK(std::string(hsj::crt_mode_name(hsj::CrtMode::LottesAperture)) == "lottes_aperture");
+    CHECK(std::string(hsj::crt_mode_name(hsj::CrtMode::Off)) == "off");
+    CHECK(hsj::RuntimeConfig{}.crtMode == hsj::CrtMode::Lottes);
     CHECK(cfg.virtualCdDrive == 'H' && cfg.language == "en" && cfg.fmvSubtitles && cfg.hd2d);
 
     // 5. Real en/ overlay resolution against work/hsj/game/en/
@@ -622,12 +633,35 @@ void test_ddraw_com_and_d3d11_e2e_qa_dump() {
     const size_t occOff = (709u * 1920u + 577u) * 4u;
     CHECK(out1080[occOff + 2] > 230u && out1080[occOff + 1] > 160u && out1080[occOff + 0] < 50u);
 
-    // Also render ApertureGrille CRT mode to confirm CRT shader compiles & runs cleanly
-    std::vector<uint8_t> outCrt;
+    // Render CRT-Lottes Shadow Mask (mode 1) and Aperture Grille (mode 2) on 4x HD composite
+    std::vector<uint8_t> outLottes, outAperture;
     CHECK(presenter.render_offscreen_bgra8(
-        fbBgra.data(), kFbW, kFbH, hsj::CrtMode::ApertureGrille, outCrt, &subText, subMask, &quads));
-    CHECK(outCrt.size() == 1920u * 1080u * 4u);
+        fbBgra.data(), kFbW, kFbH, hsj::CrtMode::Lottes, outLottes, &subText, subMask, &quads));
+    CHECK(outLottes.size() == 1920u * 1080u * 4u);
+    CHECK(presenter.render_offscreen_bgra8(
+        fbBgra.data(), kFbW, kFbH, hsj::CrtMode::LottesAperture, outAperture, &subText, subMask, &quads));
+    CHECK(outAperture.size() == 1920u * 1080u * 4u);
+    CHECK(outLottes != outAperture);
+    CHECK(outLottes != out1080);
     presenter.shutdown();
+
+    // Verify 0.05f low scanlineStrength has zero overshoot >1.0x vs Off on uniform grey 1x frame
+    {
+        hsj::RuntimeConfig lowCfg = cfg;
+        lowCfg.scanlineStrength = 0.05f;
+        lowCfg.maskStrength = 0.0f;
+        lowCfg.bloomStrength = 0.0f;
+        hsj::D3D11Presenter lowPres;
+        CHECK(lowPres.init_offscreen(1920, 1080, lowCfg));
+        std::vector<uint8_t> greySrc(static_cast<size_t>(kFbW) * kFbH * 4u, 128u);
+        for (size_t i = 3u; i < greySrc.size(); i += 4u) greySrc[i] = 255u;
+        std::vector<uint8_t> greyOff, greyLow;
+        CHECK(lowPres.render_offscreen_bgra8(greySrc.data(), kFbW, kFbH, hsj::CrtMode::Off, greyOff));
+        CHECK(lowPres.render_offscreen_bgra8(greySrc.data(), kFbW, kFbH, hsj::CrtMode::Lottes, greyLow));
+        const size_t centerOff = (540u * 1920u + 960u) * 4u;
+        CHECK(greyLow[centerOff] <= greyOff[centerOff] + 1u);
+        lowPres.shutdown();
+    }
 
     // Emit QA dump (PNG + final 1440x1080 RQABUF01 + native_1x 640x480 RQABUF01 + manifest.json with project_id="hsj")
     wchar_t envDir[MAX_PATH * 2] = {};
@@ -1844,6 +1878,976 @@ void test_forensic_audit_progression_portals_opcodes_and_saves() {
     std::printf("  [OK] Forensic audit: 0x3A caller continuation, kind==4 portal+hysteresis, 0xA4 '>', EN save labels verified\n");
 }
 
+void test_session3_walkmesh_occlusion_animations_and_cursor() {
+    const std::filesystem::path gameRoot = find_hsj_game_root();
+    if (gameRoot.empty()) {
+        std::printf("  [SKIP] session3 test (work/hsj/game not found)\n");
+        return;
+    }
+    const std::string rootA = gameRoot.string();
+    const std::string exeDirA = (gameRoot / L"Exe").string();
+    hsj::Vfs vfsEn;
+    CHECK(vfsEn.mount(rootA, "en"));
+
+    // 1. MB0309.SF2 real walkmesh: walls blocked across the map, void below MB (y >= 557) blocked,
+    //    no tunneling through thin 2px walls on 6px or 14px steps, and MK0309.SF2 (dx=4, dy=81) occlusion active.
+    hsj::FieldMap m309;
+    CHECK(m309.load_map(vfsEn, "mp0309", hsj::SurfacePixelFormat::Rgb565, nullptr, 0));
+    CHECK(m309.has_walk_mask());
+    CHECK(m309.has_fg_mask());
+    CHECK(m309.is_walkable(448, 448));   // courtyard center
+    CHECK(!m309.is_walkable(215, 448));  // left courtyard MB0309 wall
+    CHECK(!m309.is_walkable(711, 448));  // right courtyard MB0309 wall
+    CHECK(!m309.is_walkable(448, 560));  // below MB0309 (858x557) on 896x672 JPG -> blocked!
+    CHECK(!m309.is_walkable(870, 300));  // right of MB0309 (858x557) -> blocked!
+    CHECK(m309.is_fg_occluded(132, 129)); // MK0309 (dx=4, dy=81) + opaque pixel at (128,48)
+
+    // Anti-tunneling: sweep across left wall at y=448 (wall near x=213..218) with big 14px steps.
+    m309.set_player_position(230, 448, 6);
+    CHECK(m309.player().x == 230 && m309.player().y == 448);
+    for (int i = 0; i < 6; ++i) {
+        m309.move_player_delta(-14, 0);
+    }
+    CHECK(m309.player().x > 218); // MUST stop cleanly before the wall, never tunnel to x < 213!
+
+    // Diagonal wall-slide: at y=448 the MB0309 lower-left wall slopes down-right; (-6, -6) slides cleanly up-left.
+    const int slideStartY = m309.player().y;
+    const int slideStartX = m309.player().x;
+    m309.move_player_delta(-6, -6);
+    CHECK(m309.is_walkable(m309.player().x, m309.player().y));
+    CHECK(m309.player().y < slideStartY);
+    CHECK(m309.player().x <= slideStartX);
+
+    // 2. Large map >2048px: mp0101 MB0101.SF2 / MK0101.SF2 (3840x2160) MUST load & block walls!
+    hsj::FieldMap m101;
+    CHECK(m101.load_map(vfsEn, "mp0101", hsj::SurfacePixelFormat::Rgb565, nullptr, 0));
+    CHECK(m101.map_width() == 3840 && m101.map_height() == 2160);
+    CHECK(m101.has_walk_mask() && m101.has_fg_mask());
+    int blockedCount101 = 0, freeCount101 = 0, fgCount101 = 0;
+    for (int y = 80; y < 2100; y += 16) {
+        for (int x = 80; x < 3760; x += 16) {
+            if (m101.is_walkable(x, y)) ++freeCount101;
+            else ++blockedCount101;
+            if (m101.is_fg_occluded(x, y)) ++fgCount101;
+        }
+    }
+    CHECK(blockedCount101 > 500 && freeCount101 > 1000 && fgCount101 > 1000);
+    CHECK(!m101.is_walkable(1534, 92)); // verified real MB0101 wall pixel (0x001F)
+
+    // 3. Player s1.SF2 animation: 8-dir walk cycle advances through distinct 1x bitmaps (not frozen/stacked).
+    m309.set_player_position(448, 400, 2);
+    CHECK(m309.player().walkLen == 4u && m309.player().animDirSlots == 8u);
+    CHECK(m309.resolve_actor_anim_index(m309.player()) == 1u + 2u); // idle dir 2
+    std::vector<std::vector<uint16_t>> walkFrames;
+    std::vector<uint32_t> animIndices;
+    for (int step = 0; step < 16; ++step) {
+        m309.move_player_delta(2, 0);
+        m309.step_actors_25hz();
+        const uint32_t ai = m309.resolve_actor_anim_index(m309.player());
+        if (animIndices.empty() || animIndices.back() != ai) {
+            animIndices.push_back(ai);
+            std::vector<uint16_t> fb(856u * 480u, 0u);
+            m309.update_camera(856, 480);
+            m309.render(fb.data(), 856, 480, hsj::SurfacePixelFormat::Rgb565, 32, false, nullptr);
+            walkFrames.push_back(std::move(fb));
+        }
+    }
+    CHECK(animIndices.size() >= 3u);
+    for (uint32_t ai : animIndices) {
+        CHECK(ai >= 9u + 2u * 4u && ai <= 9u + 2u * 4u + 3u);
+    }
+    CHECK(walkFrames.size() >= 2u && walkFrames[0] != walkFrames[1]);
+    // Verify Sprite anim[9] durationTicks parsed from SF2\x05 (+0x22 == 4 for S1.SF2).
+    const auto* s1 = m309.player().sprite.get();
+    CHECK(s1 != nullptr && s1->get_anim(9u) != nullptr && s1->get_anim(9u)->durationTicks == 4u);
+
+    // 4. FieldScene unified 25Hz input (no double-step on on_key_down + WM_KEYUP stop) + custom cursor.
+    hsj::RuntimeConfig cfg{};
+    cfg.headless = true;
+    cfg.language = "en";
+    cfg.widescreen = true;
+    cfg.hd2d = false;
+    cfg.qaScene = "field";
+    cfg.qaMap = "mp0309";
+    hsj::FieldScene fs;
+    CHECK(fs.init(cfg, rootA, exeDirA, nullptr));
+    CHECK(fs.has_cursor_sprite());
+    fs.map().set_player_position(448, 400, 2);
+    fs.on_key_down(VK_RIGHT);
+    CHECK(fs.map().player().x == 448); // on_key_down alone must NOT step immediately!
+    fs.step_tick_25hz();
+    CHECK(fs.map().player().x == 454); // single 6px tick at 25Hz
+    fs.step_tick_25hz();
+    CHECK(fs.map().player().x == 460); // continues while held
+    fs.on_key_up(VK_RIGHT);
+    fs.step_tick_25hz();
+    CHECK(fs.map().player().x == 460); // stops cleanly on release
+
+    // Regression: keyboard movement must cancel active click-to-move (no double-step / pull-back).
+    fs.map().set_player_position(448, 400, 2);
+    fs.map().set_player_click_target(448 - fs.map().cam_x() - 100, 400 - fs.map().cam_y());
+    CHECK(fs.map().player().moving);
+    fs.on_key_down(VK_RIGHT);
+    fs.step_tick_25hz();
+    CHECK(fs.map().player().x == 454);
+    CHECK(!fs.map().player().moving);
+    fs.on_key_up(VK_RIGHT);
+    fs.shutdown();
+
+    // Regression: custom cursor anim[0] hotspot (320,260 pivot) aligns tip at (mx, my), not 36px below.
+    hsj::Sf2Sprite cursorSp;
+    CHECK(cursorSp.load_from_vfs(vfsEn, "Fight/mouse/mousedefault.sf2", "", hsj::SurfacePixelFormat::Rgb565, nullptr));
+    std::vector<uint16_t> curFb(640u * 480u, 0u);
+    CHECK(cursorSp.blit_anim(0u, 300 - 320, 200 - 260, curFb.data(), 640, 480, hsj::SurfacePixelFormat::Rgb565, 32, false, nullptr));
+    bool hasTipPixel = false;
+    for (int dy = -2; dy <= 1 && !hasTipPixel; ++dy) {
+        for (int dx = -2; dx <= 2; ++dx) {
+            if (curFb[static_cast<size_t>(200 + dy) * 640u + static_cast<size_t>(300 + dx)] != 0u) {
+                hasTipPixel = true;
+                break;
+            }
+        }
+    }
+    CHECK(hasTipPixel);
+    CHECK(curFb[235u * 640u + 300u] == 0u);
+
+    // Regression: non-MSVC memory validation safely rejects null / unmapped pointers.
+    CHECK(!hsj::is_readable_memory_range(nullptr, 16u));
+    CHECK(!hsj::is_readable_memory_range(reinterpret_cast<const void*>(0x10u), 16u));
+
+    std::printf("  [OK] Session3: MB0309/MB0101(>2048px) walkmesh, anti-tunnel, MK occlusion, S1.SF2 8-dir walk, cursor & 25Hz input verified\n");
+}
+
+void test_phase7_motion_interp_and_temporal_smoothing() {
+    // 1. Config & CLI parsing for motion_interp, --no-motion-interp, --qa-interp-alpha
+    CHECK(hsj::RuntimeConfig{}.motionInterp == true);
+    CHECK(hsj::RuntimeConfig{}.qaInterpAlpha < 0.0f);
+    CHECK(hsj::parse_config_text("[display]\nmotion_interp=0\n").motionInterp == false);
+    CHECK(hsj::parse_config_text("[display]\nmotion_interp=false\n").motionInterp == false);
+    CHECK(hsj::parse_config_text("[display]\nmotion_interp=1\n").motionInterp == true);
+    CHECK(hsj::parse_config_text("[display]\nmotion_interp=true\n").motionInterp == true);
+
+    const std::filesystem::path tmpIni = std::filesystem::temp_directory_path() / L"hsj_phase7_cfg_test.ini";
+    {
+        std::ofstream ofs(tmpIni, std::ios::binary);
+        ofs << "[display]\nmotion_interp=1\n";
+    }
+    const auto cliOff = hsj::load_runtime_config(tmpIni.wstring(), L"HsjNative.exe --motion-interp=0 --qa-interp-alpha=0.5");
+    CHECK(cliOff.motionInterp == false);
+    CHECK(cliOff.qaInterpAlpha > 0.49f && cliOff.qaInterpAlpha < 0.51f);
+    const auto cliNoFlag = hsj::load_runtime_config(tmpIni.wstring(), L"HsjNative.exe --no-motion-interp");
+    CHECK(cliNoFlag.motionInterp == false);
+    const auto cliOn = hsj::load_runtime_config(tmpIni.wstring(), L"HsjNative.exe --no-motion-interp --motion-interp=1");
+    CHECK(cliOn.motionInterp == true);
+    const auto cliLastWinsOff = hsj::load_runtime_config(tmpIni.wstring(), L"HsjNative.exe --motion-interp=1 --no-motion-interp");
+    CHECK(cliLastWinsOff.motionInterp == false);
+    std::error_code ec;
+    std::filesystem::remove(tmpIni, ec);
+
+    // 2. Phase 9B: zero per-pixel ghosting, uniform fade, 1080p sub-pixel offset & 4x HD occlusion
+    {
+        hsj::RuntimeConfig cfg{};
+        cfg.windowWidth = 1920;
+        cfg.windowHeight = 1080;
+        cfg.crtMode = hsj::CrtMode::Off;
+        cfg.motionInterp = true;
+        cfg.headless = true;
+
+        hsj::D3D11Presenter presenter;
+        CHECK(presenter.init_offscreen(1920, 1080, cfg));
+        CHECK(presenter.motion_interp() == true);
+
+        constexpr int W = 856, H = 480;
+        auto make_textured_world = [](int camX) {
+            std::vector<uint8_t> buf(static_cast<size_t>(W) * H * 4u);
+            for (int y = 0; y < H; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    const int wx = x + camX;
+                    const int cell = ((wx / 24) * 13 + (y / 24) * 7) & 3;
+                    uint8_t r = static_cast<uint8_t>(26 + cell * 14);
+                    uint8_t g = static_cast<uint8_t>(38 + cell * 16);
+                    uint8_t b = static_cast<uint8_t>(58 + cell * 14);
+                    if (wx >= 300 && wx < 312 && y >= 40 && y < 140) {
+                        r = 235; g = 195; b = 45;
+                    }
+                    const size_t off = (static_cast<size_t>(y) * W + static_cast<size_t>(x)) * 4u;
+                    buf[off + 0u] = b;
+                    buf[off + 1u] = g;
+                    buf[off + 2u] = r;
+                    buf[off + 3u] = 255u;
+                }
+            }
+            return buf;
+        };
+        auto draw_rect = [](std::vector<uint8_t>& buf, int rx, int ry, int rw, int rh, uint8_t r, uint8_t g, uint8_t b) {
+            for (int y = ry; y < ry + rh; ++y) {
+                if (y < 0 || y >= H) continue;
+                for (int x = rx; x < rx + rw; ++x) {
+                    if (x < 0 || x >= W) continue;
+                    const size_t off = (static_cast<size_t>(y) * W + static_cast<size_t>(x)) * 4u;
+                    buf[off + 0u] = b;
+                    buf[off + 1u] = g;
+                    buf[off + 2u] = r;
+                    buf[off + 3u] = 255u;
+                }
+            }
+        };
+
+        // 2a. Zero temporal ghosting on local sprite pose / typewriter text change (Off & Lottes)
+        const auto poseA = make_textured_world(0);
+        auto poseB = poseA;
+        draw_rect(poseB, 200, 180, 100, 100, 140, 140, 140);
+        draw_rect(poseB, 100, 380, 80, 24, 250, 250, 250);
+        std::vector<uint8_t> outA, outEnd, outMid;
+        for (hsj::CrtMode m : {hsj::CrtMode::Off, hsj::CrtMode::Lottes}) {
+            CHECK(presenter.render_offscreen_bgra8(poseA.data(), W, H, m, outA, nullptr, false, nullptr, 1.0f));
+            CHECK(presenter.render_offscreen_bgra8(poseB.data(), W, H, m, outEnd, nullptr, false, nullptr, 1.0f));
+            for (float a : {0.25f, 0.50f, 0.75f}) {
+                CHECK(presenter.render_offscreen_bgra8(poseA.data(), W, H, m, outA, nullptr, false, nullptr, 1.0f));
+                CHECK(presenter.render_offscreen_bgra8(poseB.data(), W, H, m, outMid, nullptr, false, nullptr, a));
+                CHECK(outMid == outEnd);
+            }
+        }
+
+        // 2b. Uniform full-screen fade (0.85x) blends smoothly at alpha=0.5
+        auto fadeB = poseA;
+        for (size_t i = 0; i < fadeB.size(); i += 4u) {
+            fadeB[i + 0u] = static_cast<uint8_t>(fadeB[i + 0u] * 85u / 100u);
+            fadeB[i + 1u] = static_cast<uint8_t>(fadeB[i + 1u] * 85u / 100u);
+            fadeB[i + 2u] = static_cast<uint8_t>(fadeB[i + 2u] * 85u / 100u);
+        }
+        CHECK(presenter.render_offscreen_bgra8(poseA.data(), W, H, hsj::CrtMode::Off, outA, nullptr, false, nullptr, 1.0f));
+        CHECK(presenter.render_offscreen_bgra8(fadeB.data(), W, H, hsj::CrtMode::Off, outEnd, nullptr, false, nullptr, 1.0f));
+        CHECK(presenter.render_offscreen_bgra8(poseA.data(), W, H, hsj::CrtMode::Off, outA, nullptr, false, nullptr, 1.0f));
+        CHECK(presenter.render_offscreen_bgra8(fadeB.data(), W, H, hsj::CrtMode::Off, outMid, nullptr, false, nullptr, 0.5f));
+        const hsj::ViewportRect vp = hsj::compute_viewport(W, H, 1920, 1080, 1.0f);
+        const int lx = vp.x + static_cast<int>(306.5 * vp.w / W);
+        const int ly = vp.y + static_cast<int>(90.5 * vp.h / H);
+        const size_t lOff = (static_cast<size_t>(ly) * 1920u + static_cast<size_t>(lx)) * 4u;
+        const int expMidR = (int(outA[lOff + 2u]) + int(outEnd[lOff + 2u])) / 2;
+        CHECK(std::abs(int(outMid[lOff + 2u]) - expMidR) <= 8);
+
+        // 2c. Sub-pixel camera offset monotonicity across 1080p pixels (alpha=0.0..1.0 over 4px pan)
+        double centroids[5] = {};
+        for (int i = 0; i < 5; ++i) {
+            const float camXf = static_cast<float>(i);
+            const int camXi = static_cast<int>(std::lround(camXf));
+            const float subX = camXf - static_cast<float>(camXi);
+            const auto fr = make_textured_world(camXi);
+            CHECK(presenter.render_offscreen_bgra8(fr.data(), W, H, hsj::CrtMode::Off, outMid, nullptr, false, nullptr, 1.0f, subX, 0.0f));
+            double sumX = 0.0, sumW = 0.0;
+            for (int ox = vp.x; ox < vp.x + vp.w; ++ox) {
+                const uint8_t* p = outMid.data() + (static_cast<size_t>(ly) * 1920u + static_cast<size_t>(ox)) * 4u;
+                if (p[2] > 180 && p[1] > 140 && p[0] < 100) {
+                    sumX += static_cast<double>(ox);
+                    sumW += 1.0;
+                }
+            }
+            CHECK(sumW > 10.0);
+            centroids[i] = sumX / sumW;
+        }
+        // Also verify fractional sub-pixel .5-crossing (camXf = 0.0, 0.25, 0.50, 0.75, 1.0)
+        // shifts backdrop smoothly while unshifted fgBgra8 locked player stays at exact X (0 sawtooth!)
+        std::vector<uint8_t> lockedFg(static_cast<size_t>(W) * H * 4u, 0u);
+        for (int y = 220; y < 260; ++y) {
+            for (int x = 420; x < 436; ++x) {
+                const size_t o = (static_cast<size_t>(y) * W + static_cast<size_t>(x)) * 4u;
+                lockedFg[o + 0u] = 25u;
+                lockedFg[o + 1u] = 25u;
+                lockedFg[o + 2u] = 235u;
+                lockedFg[o + 3u] = 255u;
+            }
+        }
+        const int py = vp.y + static_cast<int>(240.5 * vp.h / H);
+        double subCentroids[5] = {};
+        double playerCentroids[5] = {};
+        for (int i = 0; i < 5; ++i) {
+            const float camXf = 0.25f * static_cast<float>(i);
+            const int camXi = static_cast<int>(std::lround(camXf));
+            const float subX = camXf - static_cast<float>(camXi);
+            const auto fr = make_textured_world(camXi);
+            CHECK(presenter.render_offscreen_bgra8(
+                fr.data(), W, H, hsj::CrtMode::Off, outMid, nullptr, false, nullptr, 1.0f, subX, 0.0f, lockedFg.data()));
+            double sumX = 0.0, sumW = 0.0, pSumX = 0.0, pSumW = 0.0;
+            for (int ox = vp.x; ox < vp.x + vp.w; ++ox) {
+                const uint8_t* p = outMid.data() + (static_cast<size_t>(ly) * 1920u + static_cast<size_t>(ox)) * 4u;
+                if (p[2] > 180 && p[1] > 140 && p[0] < 100) {
+                    sumX += static_cast<double>(ox);
+                    sumW += 1.0;
+                }
+                const uint8_t* pp = outMid.data() + (static_cast<size_t>(py) * 1920u + static_cast<size_t>(ox)) * 4u;
+                if (pp[2] > 200 && pp[1] < 80 && pp[0] < 80) {
+                    pSumX += static_cast<double>(ox);
+                    pSumW += 1.0;
+                }
+            }
+            CHECK(sumW > 10.0 && pSumW > 10.0);
+            subCentroids[i] = sumX / sumW;
+            playerCentroids[i] = pSumX / pSumW;
+        }
+        CHECK(subCentroids[0] > subCentroids[2] && subCentroids[2] > subCentroids[4]);
+        CHECK((subCentroids[0] - subCentroids[4]) >= 1.5 && (subCentroids[0] - subCentroids[4]) <= 3.0);
+        for (int i = 0; i < 4; ++i) {
+            CHECK(centroids[i] > centroids[i + 1]);
+            CHECK(std::fabs(playerCentroids[i] - playerCentroids[0]) < 0.01); // 0.0 px sawtooth across .5 crossing!
+        }
+        // Verify CRT-Lottes also preserves locked foreground sprite cleanly during sub-pixel shift
+        CHECK(presenter.render_offscreen_bgra8(
+            make_textured_world(0).data(), W, H, hsj::CrtMode::Lottes, outMid, nullptr, false, nullptr, 1.0f, 0.45f, 0.0f, lockedFg.data()));
+        int lottesRedRuns = 0;
+        bool inRedL = false;
+        for (int ox = vp.x; ox < vp.x + vp.w; ++ox) {
+            const uint8_t* pp = outMid.data() + (static_cast<size_t>(py) * 1920u + static_cast<size_t>(ox)) * 4u;
+            const bool isR = (pp[2] > 140 && pp[1] < 80 && pp[0] < 80);
+            if (isR && !inRedL) ++lottesRedRuns;
+            inRedL = isR;
+        }
+        CHECK(lottesRedRuns == 1);
+
+        // 2d. 4x HD occlusion preservation under sub-pixel shift (0 Swiss-cheese holes)
+        auto pic = std::make_shared<hsj::HdPictureData>();
+        pic->cacheKey = 0x9B002ULL;
+        pic->width1x = 32;
+        pic->height1x = 32;
+        pic->width4x = 128;
+        pic->height4x = 128;
+        pic->refRgba1x.resize(32u * 32u * 4u);
+        pic->rgba4x.resize(128u * 128u * 4u);
+        for (int i = 0; i < 32 * 32; ++i) {
+            pic->refRgba1x[i * 4 + 0] = 40;
+            pic->refRgba1x[i * 4 + 1] = 160;
+            pic->refRgba1x[i * 4 + 2] = 90;
+            pic->refRgba1x[i * 4 + 3] = 255;
+        }
+        for (int y = 0; y < 128; ++y) {
+            for (int x = 0; x < 128; ++x) {
+                const bool hi = (((x / 2) + (y / 2)) & 1) != 0;
+                const size_t o = (static_cast<size_t>(y) * 128u + static_cast<size_t>(x)) * 4u;
+                pic->rgba4x[o + 0] = hi ? 20 : 120;
+                pic->rgba4x[o + 1] = hi ? 230 : 110;
+                pic->rgba4x[o + 2] = hi ? 60 : 190;
+                pic->rgba4x[o + 3] = 255;
+            }
+        }
+        auto hdFrame = make_textured_world(0);
+        draw_rect(hdFrame, 160, 140, 32, 32, 40, 160, 90);
+        draw_rect(hdFrame, 184, 140, 8, 32, 240, 30, 30);
+        hsj::HdQuadDraw q{};
+        q.pic = pic;
+        q.dstX = 160;
+        q.dstY = 140;
+        q.exactOnly = true;
+        std::vector<hsj::HdQuadDraw> qs = {q};
+        CHECK(presenter.render_offscreen_bgra8(hdFrame.data(), W, H, hsj::CrtMode::Off, outMid, nullptr, false, &qs, 1.0f, 0.5f, 0.0f));
+        int flatHoles = 0;
+        for (int y = 144; y < 168; y += 4) {
+            for (int x = 164; x < 180; x += 4) {
+                const int ox = vp.x + static_cast<int>((x + 0.5) * vp.w / W);
+                const int oy = vp.y + static_cast<int>((y + 0.5) * vp.h / H);
+                const uint8_t* p = outMid.data() + (static_cast<size_t>(oy) * 1920u + static_cast<size_t>(ox)) * 4u;
+                if (std::abs(int(p[2]) - 40) < 6 && std::abs(int(p[1]) - 160) < 6 && std::abs(int(p[0]) - 90) < 6) {
+                    ++flatHoles;
+                }
+            }
+        }
+        CHECK(flatHoles == 0);
+        const int occX = vp.x + static_cast<int>((188.0 + 0.5) * vp.w / W);
+        const int occY = vp.y + static_cast<int>((156.0 + 0.5) * vp.h / H);
+        const uint8_t* occP = outMid.data() + (static_cast<size_t>(occY) * 1920u + static_cast<size_t>(occX)) * 4u;
+        CHECK(occP[2] > 210 && occP[1] < 60 && occP[0] < 60);
+
+        // 2e. Full-frame scene cut (meanDiff > 0.14) snaps immediately
+        std::vector<uint8_t> cutBright(static_cast<size_t>(W) * H * 4u, 220u);
+        for (size_t i = 0; i < cutBright.size(); i += 4u) cutBright[i + 3u] = 255u;
+        CHECK(hsj::compute_coarse_luma_diff(hdFrame.data(), cutBright.data(), W, H) > 0.14f);
+        CHECK(presenter.render_offscreen_bgra8(cutBright.data(), W, H, hsj::CrtMode::Off, outMid, nullptr, false, nullptr, 0.5f));
+        CHECK(outMid[lOff] >= 216u);
+        presenter.shutdown();
+    }
+
+    const auto root = find_hsj_game_root();
+    if (root.empty()) {
+        std::printf("  [OK] Phase 7 (config + D3D11 offscreen temporal/scene-cut) verified (game root skipped)\n");
+        return;
+    }
+    const std::string rootA = hsj::wide_to_utf8(root.wstring());
+    const std::string exeDirA = rootA + "\\Exe";
+    hsj::Vfs vfsEn;
+    CHECK(vfsEn.mount(rootA, "en"));
+    hsj::BucketBManifest man;
+    CHECK(hsj::load_bucket_b_manifest_file(rootA + "\\hd\\bucket_b_manifest.json", man));
+
+    // 3. FieldMap alpha=0.0/0.5/1.0 interpolation + 4x HD occlusion parity + >64px teleport snap
+    {
+        hsj::FieldMap map;
+        CHECK(map.load_map(vfsEn, "mp0101", hsj::SurfacePixelFormat::Rgb565, &man, 0));
+        map.set_player_position(1200, 1200, 2);
+        map.update_camera(hsj::kWidescreenWidth, hsj::kWidescreenHeight);
+        map.snap_interpolation();
+
+        const int startPlayerX = map.player().x;
+        const int startCamX = map.cam_x();
+        map.begin_tick_25hz();
+        map.move_player_delta(6, 0);
+        map.step_actors_25hz();
+        map.update_camera(hsj::kWidescreenWidth, hsj::kWidescreenHeight);
+        CHECK(map.player().x == startPlayerX + 6);
+        CHECK(map.player().prevX == startPlayerX);
+        CHECK(map.cam_x() == startCamX || map.cam_x() > startCamX);
+
+        std::vector<uint16_t> fb0(hsj::kWidescreenWidth * hsj::kWidescreenHeight, 0u);
+        std::vector<uint16_t> fbMid(hsj::kWidescreenWidth * hsj::kWidescreenHeight, 0u);
+        std::vector<uint16_t> fb1(hsj::kWidescreenWidth * hsj::kWidescreenHeight, 0u);
+        std::vector<hsj::HdQuadDraw> quadsMid;
+        map.render(fb0.data(), hsj::kWidescreenWidth, hsj::kWidescreenHeight, hsj::SurfacePixelFormat::Rgb565, 32, true, nullptr, 0.0f);
+        map.render(fbMid.data(), hsj::kWidescreenWidth, hsj::kWidescreenHeight, hsj::SurfacePixelFormat::Rgb565, 32, true, &quadsMid, 0.5f);
+        const float subXMid = map.sub_pixel_cam_x();
+        CHECK(subXMid >= -0.5f && subXMid <= 0.5f);
+        // Verify odd-pixel pan produces nonzero fractional sub-pixel remainder at alpha=0.25 and 0.75
+        const int baseCam = map.cam_x();
+        map.snap_interpolation();
+        map.begin_tick_25hz();
+        map.set_camera_pos(baseCam + 1, map.cam_y(), hsj::kWidescreenWidth, hsj::kWidescreenHeight);
+        std::vector<uint16_t> fbTmp(hsj::kWidescreenWidth * hsj::kWidescreenHeight, 0u);
+        std::vector<uint8_t> fgTmp(hsj::kWidescreenWidth * hsj::kWidescreenHeight * 4u, 0u);
+        map.render(fbTmp.data(), hsj::kWidescreenWidth, hsj::kWidescreenHeight, hsj::SurfacePixelFormat::Rgb565, 32, false, nullptr, 0.25f, fgTmp.data());
+        CHECK(std::fabs(map.sub_pixel_cam_x() - 0.25f) < 0.02f);
+        map.render(fbTmp.data(), hsj::kWidescreenWidth, hsj::kWidescreenHeight, hsj::SurfacePixelFormat::Rgb565, 32, false, nullptr, 0.75f, fgTmp.data());
+        CHECK(std::fabs(map.sub_pixel_cam_x() + 0.25f) < 0.02f);
+        map.render(fbMid.data(), hsj::kWidescreenWidth, hsj::kWidescreenHeight, hsj::SurfacePixelFormat::Rgb565, 32, true, &quadsMid, 0.5f);
+        map.render(fb1.data(), hsj::kWidescreenWidth, hsj::kWidescreenHeight, hsj::SurfacePixelFormat::Rgb565, 32, true, nullptr, 1.0f);
+        CHECK(fb0 != fbMid);
+        CHECK(fbMid != fb1);
+        CHECK(!quadsMid.empty());
+        // 1x occlusion against 4x Bucket-B backdrop must remain pixel-exact at mid-tick alpha=0.5f
+        bool anyExactQuad = false;
+        for (auto q : quadsMid) {
+            if (hsj::evaluate_quad_visibility_and_fade(
+                    q, reinterpret_cast<const uint8_t*>(fbMid.data()),
+                    hsj::kWidescreenWidth * 2, hsj::kWidescreenWidth, hsj::kWidescreenHeight,
+                    hsj::SurfacePixelFormat::Rgb565, true)) {
+                anyExactQuad = true;
+                break;
+            }
+        }
+        CHECK(anyExactQuad);
+
+        // Teleport / warp (> 64 px jump) MUST snap prev == curr with zero cross-map slide
+        map.set_player_position(2200, 1200, 2);
+        map.update_camera(hsj::kWidescreenWidth, hsj::kWidescreenHeight);
+        CHECK(map.player().prevX == map.player().x);
+        map.render(fb0.data(), hsj::kWidescreenWidth, hsj::kWidescreenHeight, hsj::SurfacePixelFormat::Rgb565, 32, false, nullptr, 0.0f);
+        map.render(fb1.data(), hsj::kWidescreenWidth, hsj::kWidescreenHeight, hsj::SurfacePixelFormat::Rgb565, 32, false, nullptr, 1.0f);
+        CHECK(fb0 == fb1);
+
+        // FieldScene 1.0x 25 Hz movement invariant
+        hsj::RuntimeConfig fcfg{};
+        fcfg.headless = true;
+        fcfg.language = "en";
+        fcfg.widescreen = true;
+        fcfg.hd2d = false;
+        fcfg.qaScene = "field";
+        fcfg.qaMap = "mp0309";
+        hsj::FieldScene fs;
+        CHECK(fs.init(fcfg, rootA, exeDirA, nullptr));
+        fs.map().set_player_position(448, 400, 2);
+        fs.on_key_down(VK_RIGHT);
+        fs.step_tick_25hz();
+        CHECK(fs.map().player().x == 454);
+        CHECK(fs.map().player().prevX == 448);
+        fs.on_key_up(VK_RIGHT);
+        fs.shutdown();
+    }
+
+    // 4. BattleScene ATB gauge & floating number alpha=0.5f interpolation + 1.0x 25 Hz progression
+    {
+        hsj::CampaignState camp;
+        CHECK(camp.load_from_vfs(vfsEn, "Save/NewGame.TSF"));
+        hsj::GameTables tables;
+        CHECK(tables.load_from_vfs(vfsEn));
+        hsj::VwfFont font20;
+        CHECK(font20.load_from_vfs(vfsEn, hsj::HsjFontKind::Font20));
+        hsj::BassAudio dummyAudio;
+
+        hsj::BattleScene battle;
+        CHECK(battle.init(vfsEn, &man, hsj::SurfacePixelFormat::Rgb555, true));
+        CHECK(battle.start_encounter(10u, vfsEn, camp, tables, dummyAudio, true));
+
+        // Step 1 tick in ActiveTick and verify prevAtbGauge < atbGauge (exact 1.0x SPD gain)
+        const int atbBefore = battle.allies()[0].atbGauge;
+        battle.step_tick_25hz(camp, tables, dummyAudio, vfsEn);
+        CHECK(battle.allies()[0].prevAtbGauge == atbBefore);
+        CHECK(battle.allies()[0].atbGauge > atbBefore);
+
+        std::vector<uint16_t> bfb0(640u * 480u, 0u);
+        std::vector<uint16_t> bfbMid(640u * 480u, 0u);
+        std::vector<uint16_t> bfb1(640u * 480u, 0u);
+        battle.render(bfb0.data(), 640, 480, hsj::SurfacePixelFormat::Rgb555, font20, camp, tables, true, false, nullptr, 0.0f);
+        battle.render(bfbMid.data(), 640, 480, hsj::SurfacePixelFormat::Rgb555, font20, camp, tables, true, false, nullptr, 0.5f);
+        battle.render(bfb1.data(), 640, 480, hsj::SurfacePixelFormat::Rgb555, font20, camp, tables, true, false, nullptr, 1.0f);
+        CHECK(bfb0 != bfb1);
+
+        // Advance to CommandMenu, trigger Attack -> floating number + lunge offset interpolation
+        battle.advance_until_command_menu(camp, tables, dummyAudio, vfsEn);
+        battle.on_key_down(VK_RETURN, camp, tables, dummyAudio, vfsEn);
+        battle.on_key_down(VK_RETURN, camp, tables, dummyAudio, vfsEn);
+        CHECK(!battle.floating_numbers().empty());
+        const int fnY0 = battle.floating_numbers()[0].y;
+        battle.step_tick_25hz(camp, tables, dummyAudio, vfsEn);
+        battle.step_tick_25hz(camp, tables, dummyAudio, vfsEn);
+        CHECK(!battle.floating_numbers().empty());
+        CHECK(battle.floating_numbers()[0].y == fnY0 - 2);
+        CHECK(battle.floating_numbers()[0].prevY == fnY0 - 1);
+
+        battle.render(bfb0.data(), 640, 480, hsj::SurfacePixelFormat::Rgb555, font20, camp, tables, true, false, nullptr, 0.0f);
+        battle.render(bfb1.data(), 640, 480, hsj::SurfacePixelFormat::Rgb555, font20, camp, tables, true, false, nullptr, 1.0f);
+        CHECK(bfb0 != bfb1);
+        battle.shutdown();
+    }
+
+    std::printf("  [OK] Phase 7: config/CLI, D3D11 temporal+scene-cut, FieldMap 60Hz lerp/snap, BattleScene ATB/float interp verified\n");
+}
+
+void test_phase8_overlay_menu_borderless_and_crt_tuning() {
+    // 1. Config parse + CLI + save_runtime_config_ini round-trip
+    {
+        const hsj::RuntimeConfig defCfg{};
+        CHECK(!defCfg.borderlessWindow);
+        CHECK(defCfg.borderlessFitMonitor);
+        CHECK(defCfg.crtSharpness == 3.0f);
+        CHECK(defCfg.crtCurvature == 0.00f);
+        CHECK(defCfg.crtBrightness == 1.00f);
+        CHECK(defCfg.qaOpenMenu == 0);
+
+        const auto legacyFs = hsj::parse_config_text("[display]\nfullscreen=1\n");
+        CHECK(legacyFs.fullscreen && legacyFs.borderlessWindow);
+        const auto explicitNoBorderless = hsj::parse_config_text("[display]\nborderless_window=0\nfullscreen=1\n");
+        CHECK(!explicitNoBorderless.borderlessWindow && !explicitNoBorderless.fullscreen);
+
+        const auto customCfg = hsj::parse_config_text(
+            "[display]\nwindow_width=2560\nwindow_height=1440\nfullscreen=0\n"
+            "borderless_window=1\nborderless_fit=window\nvsync=0\ntarget_present_hz=144\n"
+            "motion_interp=0\n[crt]\ncrt_mode=lottes_aperture\nscanline_strength=0.60\n"
+            "mask_strength=0.40\nbloom_strength=0.18\ncrt_sharpness=4.25\n"
+            "crt_curvature=0.05\ncrt_brightness=1.20\n[l10n]\nlanguage=zh\nvwf=0\nwidescreen=0\nfmv_subtitles=0\nhd_2d=0\n");
+        CHECK(customCfg.windowWidth == 2560 && customCfg.windowHeight == 1440);
+        CHECK(customCfg.borderlessWindow && customCfg.fullscreen);
+        CHECK(!customCfg.borderlessFitMonitor);
+        CHECK(!customCfg.vsync && customCfg.targetPresentHz == 144 && !customCfg.motionInterp);
+        CHECK(customCfg.crtMode == hsj::CrtMode::LottesAperture);
+        CHECK(customCfg.scanlineStrength > 0.59f && customCfg.scanlineStrength < 0.61f);
+        CHECK(customCfg.maskStrength > 0.39f && customCfg.maskStrength < 0.41f);
+        CHECK(customCfg.bloomStrength > 0.17f && customCfg.bloomStrength < 0.19f);
+        CHECK(customCfg.crtSharpness > 4.24f && customCfg.crtSharpness < 4.26f);
+        CHECK(customCfg.crtCurvature > 0.049f && customCfg.crtCurvature < 0.051f);
+        CHECK(customCfg.crtBrightness > 1.19f && customCfg.crtBrightness < 1.21f);
+        CHECK(customCfg.language == "zh" && !customCfg.vwf && !customCfg.widescreen && !customCfg.fmvSubtitles && !customCfg.hd2d);
+
+        // Save round-trip (must refuse when headless == true; must write clean non-QA ini when headless == false)
+        const std::filesystem::path tmpIni = std::filesystem::temp_directory_path() / L"hsj_phase8_cfg_roundtrip.ini";
+        std::error_code ec;
+        std::filesystem::remove(tmpIni, ec);
+
+        hsj::RuntimeConfig headlessCfg = customCfg;
+        headlessCfg.headless = true;
+        CHECK(!hsj::save_runtime_config_ini(tmpIni.wstring(), headlessCfg));
+        CHECK(!std::filesystem::exists(tmpIni));
+
+        hsj::RuntimeConfig saveCfg = customCfg;
+        saveCfg.headless = false;
+        saveCfg.qaDumpDir = "C:\\should_not_persist";
+        saveCfg.qaOpenMenu = 2;
+        CHECK(hsj::save_runtime_config_ini(tmpIni.wstring(), saveCfg));
+
+        const auto reloaded = hsj::load_runtime_config(
+            tmpIni.wstring(),
+            L"HsjNative.exe --borderless=0 --qa-open-menu=2");
+        CHECK(!reloaded.borderlessWindow && !reloaded.fullscreen);
+        CHECK(!reloaded.borderlessFitMonitor);
+        CHECK(reloaded.windowWidth == 2560 && reloaded.windowHeight == 1440);
+        CHECK(reloaded.targetPresentHz == 144);
+        CHECK(reloaded.crtMode == hsj::CrtMode::LottesAperture);
+        CHECK(reloaded.crtSharpness > 4.24f && reloaded.crtSharpness < 4.26f);
+        CHECK(reloaded.crtCurvature > 0.049f && reloaded.crtCurvature < 0.051f);
+        CHECK(reloaded.crtBrightness > 1.19f && reloaded.crtBrightness < 1.21f);
+        CHECK(!reloaded.headless && reloaded.qaDumpDir.empty());
+        CHECK(reloaded.qaOpenMenu == 2);
+        std::filesystem::remove(tmpIni, ec);
+    }
+
+    // 2. F11 borderless window rect math (Full Monitor vs Window Size vs Framed Windowed)
+    {
+        const RECT mon{0, 0, 2560, 1440};
+        const RECT work{0, 0, 2560, 1400};
+        DWORD style = 0;
+
+        const RECT rFull = hsj::compute_window_mode_rect(mon, work, true, true, 1280, 720, style);
+        CHECK(style == (WS_POPUP | WS_VISIBLE));
+        CHECK(rFull.left == 0 && rFull.top == 0 && rFull.right == 2560 && rFull.bottom == 1440);
+
+        const RECT rCenter = hsj::compute_window_mode_rect(mon, work, true, false, 1280, 720, style);
+        CHECK(style == (WS_POPUP | WS_VISIBLE));
+        CHECK(rCenter.right - rCenter.left == 1280 && rCenter.bottom - rCenter.top == 720);
+        CHECK(rCenter.left == 640 && rCenter.top == 360);
+
+        const RECT rFramed = hsj::compute_window_mode_rect(mon, work, false, true, 1280, 720, style);
+        CHECK(style == (WS_OVERLAPPEDWINDOW | WS_VISIBLE));
+        CHECK(rFramed.right - rFramed.left > 1280 && rFramed.bottom - rFramed.top > 720);
+    }
+
+    // 3. OverlayMenu state machine (F1/Home/Esc/[X], Tab switching, keyboard & mouse slider drag, Reset Defaults)
+    {
+        hsj::RuntimeConfig cfg{};
+        hsj::OverlayMenu menu;
+        menu.sync_from_config(cfg);
+        menu.set_viewport_size(1920, 1080);
+
+        hsj::OverlayChangeFlags ch{};
+        CHECK(!menu.is_open());
+        CHECK(!menu.on_key_down(VK_DOWN, false, ch)); // closed menu must not consume game keys
+
+        menu.set_open(true, 0);
+        CHECK(menu.is_open() && menu.active_tab() == 0);
+        CHECK(menu.ensure_rendered(1920, 1080));
+        CHECK(menu.tex_width() > 600 && menu.tex_height() > 500);
+        CHECK(menu.bgra8().size() == static_cast<size_t>(menu.tex_width()) * static_cast<size_t>(menu.tex_height()) * 4u);
+
+        // Toggle row 0 (Borderless Window) with Enter
+        CHECK(menu.on_key_down(VK_RETURN, false, ch));
+        CHECK(ch.anyChanged && ch.windowLayoutChanged && menu.settings().borderlessWindow);
+
+        // Step down to row 3 (Window Size 1920x1080 -> 2560x1440) after Start in Borderless + Borderless Fit
+        CHECK(menu.on_key_down(VK_DOWN, false, ch));
+        CHECK(menu.on_key_down(VK_DOWN, false, ch));
+        CHECK(menu.on_key_down(VK_DOWN, false, ch));
+        CHECK(menu.selected_row() == 3);
+        CHECK(menu.on_key_down(VK_RIGHT, false, ch));
+        CHECK(ch.windowSizeChanged && menu.settings().windowWidth == 2560 && menu.settings().windowHeight == 1440);
+
+        // Switch to Tab 2 (CRT Shader) via Tab key
+        CHECK(menu.on_key_down(VK_TAB, false, ch));
+        CHECK(menu.active_tab() == 1 && menu.selected_row() == 0);
+
+        // Step Scanline Strength via keyboard (row 1) + Shift fine step; verify slider_track_rect immediately valid without render
+        const RECT immediateTrack = menu.slider_track_rect(5);
+        CHECK(immediateTrack.right > immediateTrack.left && immediateTrack.bottom > immediateTrack.top);
+        CHECK(menu.on_key_down(VK_DOWN, false, ch));
+        const float scan0 = menu.settings().scanlineStrength;
+        CHECK(menu.on_key_down(VK_RIGHT, false, ch));
+        CHECK(menu.settings().scanlineStrength > scan0 + 0.04f);
+        CHECK(menu.on_key_down(VK_LEFT, true, ch));
+        CHECK(menu.settings().scanlineStrength < scan0 + 0.045f);
+
+        // Continuous mouse drag on Screen Curvature slider (row 5)
+        CHECK(menu.ensure_rendered(1920, 1080));
+        const RECT curvTrack = menu.slider_track_rect(5);
+        const int dragMidY = (curvTrack.top + curvTrack.bottom) / 2;
+        CHECK(menu.on_mouse_down(curvTrack.left + 2, dragMidY, false, ch));
+        CHECK(menu.on_mouse_move(curvTrack.right - 1, dragMidY, ch));
+        CHECK(ch.crtChanged && menu.settings().crtCurvature > 0.07f);
+        CHECK(menu.on_mouse_up(curvTrack.right - 1, dragMidY));
+
+        // Click Reset CRT Defaults (row 7)
+        const RECT resetRow = menu.row_rect(7);
+        CHECK(menu.on_mouse_down((resetRow.left + resetRow.right) / 2, (resetRow.top + resetRow.bottom) / 2, false, ch));
+        CHECK(ch.crtChanged);
+        CHECK(menu.settings().crtMode == hsj::CrtMode::Lottes);
+        CHECK(menu.settings().crtCurvature == 0.00f);
+        CHECK(menu.settings().crtSharpness == 3.0f);
+        CHECK(menu.settings().crtBrightness == 1.00f);
+
+        // Click Tab 1 header then click [X] close button
+        const RECT tab0Rect = menu.tab_rect(0);
+        CHECK(menu.on_mouse_down((tab0Rect.left + tab0Rect.right) / 2, (tab0Rect.top + tab0Rect.bottom) / 2, false, ch));
+        CHECK(menu.active_tab() == 0);
+        const RECT closeRect = menu.close_button_rect();
+        CHECK(menu.on_mouse_down((closeRect.left + closeRect.right) / 2, (closeRect.top + closeRect.bottom) / 2, false, ch));
+        CHECK(!menu.is_open());
+
+        // Reopen with Home and close with Esc
+        menu.set_open(true, 1);
+        CHECK(menu.is_open());
+        CHECK(menu.on_key_down(VK_ESCAPE, false, ch));
+        CHECK(!menu.is_open());
+
+        // Minimum supported 640x400 layout must not overflow footer on Tab 1 (12 rows, index 0..11)
+        menu.set_viewport_size(640, 400);
+        menu.set_open(true, 0);
+        CHECK(menu.ensure_rendered(640, 400));
+        const RECT lastRowMin = menu.row_rect(11);
+        CHECK(lastRowMin.bottom > lastRowMin.top);
+        CHECK(lastRowMin.bottom <= 400 - 16 - 30);
+    }
+
+    // 4. D3D11Presenter offscreen CRT sharpness/curvature/brightness + OverlayMenu rendering at 1920x1080
+    {
+        hsj::RuntimeConfig cfg{};
+        cfg.windowWidth = 1920;
+        cfg.windowHeight = 1080;
+        cfg.crtMode = hsj::CrtMode::Lottes;
+        cfg.headless = true;
+
+        hsj::D3D11Presenter presenter;
+        CHECK(presenter.init_offscreen(1920, 1080, cfg));
+
+        constexpr int kW = 856, kH = 480;
+        std::vector<uint8_t> src(static_cast<size_t>(kW) * kH * 4u);
+        for (int y = 0; y < kH; ++y) {
+            for (int x = 0; x < kW; ++x) {
+                const size_t off = (static_cast<size_t>(y) * kW + static_cast<size_t>(x)) * 4u;
+                src[off + 0u] = static_cast<uint8_t>(90 + (x % 60));
+                src[off + 1u] = static_cast<uint8_t>(110 + (y % 60));
+                src[off + 2u] = static_cast<uint8_t>(130 + ((x + y) % 50));
+                src[off + 3u] = 255u;
+            }
+        }
+
+        std::vector<uint8_t> outDefault, outBright, outDim, outCurved, outMenu, outSharpLo, outSharpHi, outAfterReinit;
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, hsj::CrtMode::Lottes, outDefault));
+
+        // Beam Sharpness (1.0 vs 5.0) produces distinct horizontal filter output
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 1.0f, 0.00f, 1.00f);
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, hsj::CrtMode::Lottes, outSharpLo));
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 5.0f, 0.00f, 1.00f);
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, hsj::CrtMode::Lottes, outSharpHi));
+        CHECK(outSharpLo != outSharpHi);
+
+        // Curvature > 0 warps corners to pure black while keeping center lit
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 3.0f, 0.08f, 1.00f);
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, hsj::CrtMode::Lottes, outCurved));
+        CHECK(outCurved[0] == 0u && outCurved[1] == 0u && outCurved[2] == 0u);
+        const size_t centerOff = (540u * 1920u + 960u) * 4u;
+        CHECK(outCurved[centerOff + 1u] > 40u);
+
+        // Brightness scales center luminance monotonically (dim < default < bright)
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 3.0f, 0.00f, 0.80f);
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, hsj::CrtMode::Lottes, outDim));
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 3.0f, 0.00f, 1.35f);
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, hsj::CrtMode::Lottes, outBright));
+        auto avg_luma_center = [](const std::vector<uint8_t>& buf) -> double {
+            double s = 0.0;
+            for (int y = 520; y < 560; ++y) {
+                for (int x = 940; x < 980; ++x) {
+                    const size_t o = (static_cast<size_t>(y) * 1920u + static_cast<size_t>(x)) * 4u;
+                    s += 0.114 * buf[o] + 0.587 * buf[o + 1] + 0.299 * buf[o + 2];
+                }
+            }
+            return s / (40.0 * 40.0);
+        };
+        CHECK(avg_luma_center(outDim) < avg_luma_center(outDefault));
+        CHECK(avg_luma_center(outDefault) < avg_luma_center(outBright));
+
+        // Open OverlayMenu renders crisp dark-glass UI pixels over 1920x1080 target
+        presenter.set_crt_params(0.35f, 0.25f, 0.08f, 3.0f, 0.00f, 1.00f);
+        hsj::OverlayMenu menu;
+        menu.sync_from_config(cfg);
+        menu.set_open(true, 1);
+        presenter.update_overlay_menu(menu, 1920, 1080);
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, hsj::CrtMode::Lottes, outMenu));
+        CHECK(outMenu != outDefault);
+        // Outside card corner (10, 10) matches game backdrop; inside card header border (gold) differs
+        CHECK(outMenu[(10u * 1920u + 10u) * 4u + 1u] == outDefault[(10u * 1920u + 10u) * 4u + 1u]);
+        CHECK(outMenu[centerOff + 1u] != outDefault[centerOff + 1u]);
+
+        // Re-initializing presenter clears stale overlay menu snapshot
+        CHECK(presenter.init_offscreen(1920, 1080, cfg));
+        CHECK(presenter.render_offscreen_bgra8(src.data(), kW, kH, hsj::CrtMode::Lottes, outAfterReinit));
+        CHECK(outAfterReinit[centerOff + 1u] == outDefault[centerOff + 1u]);
+        presenter.shutdown();
+    }
+
+    // 5. Live FieldScene & TitleScene feature toggles (hd2d starting OFF -> ON, widescreen, vwf, fmv_subtitles, EN <-> ZH)
+    const auto root = find_hsj_game_root();
+    if (!root.empty()) {
+        const std::string rootA = hsj::wide_to_utf8(root.wstring());
+        const std::string exeDirA = rootA + "\\Exe";
+        hsj::RuntimeConfig cfg{};
+        cfg.headless = true;
+        cfg.language = "en";
+        cfg.hd2d = false;
+        cfg.widescreen = true;
+        cfg.vwf = true;
+        cfg.fmvSubtitles = false;
+        cfg.qaScene = "field";
+        cfg.qaMap = "mp0309";
+
+        hsj::FieldScene fs;
+        CHECK(fs.init(cfg, rootA, exeDirA, nullptr));
+        hsj::TitleFrameOutput fout{};
+        fs.render(fout);
+        CHECK(fout.width == 856 && fout.hdQuads == nullptr);
+
+        fs.set_hd2d(true);
+        fs.set_vwf(false);
+        fs.set_vwf(true);
+        fs.set_fmv_subtitles(true);
+        fs.render(fout);
+        CHECK(fout.hdQuads != nullptr && !fout.hdQuads->empty());
+
+        fs.set_widescreen(false);
+        CHECK(fs.active_view_width() == 640);
+        fs.render(fout);
+        CHECK(fout.width == 640);
+
+        fs.set_widescreen(true);
+        CHECK(fs.active_view_width() == 856);
+
+        fs.set_language("zh");
+        CHECK(fs.language() == "zh");
+        fs.render(fout);
+        CHECK(fout.bgra8 != nullptr);
+        fs.shutdown();
+
+        // TitleScene live toggles + unconditional HD/subtitle loading
+        hsj::RuntimeConfig tcfg = cfg;
+        tcfg.qaScene = "title";
+        hsj::TitleScene ts;
+        CHECK(ts.init(tcfg, rootA, exeDirA, nullptr));
+        ts.set_hd2d(true);
+        ts.set_vwf(false);
+        ts.set_fmv_subtitles(true);
+        ts.set_widescreen(false);
+        ts.set_language("zh");
+        ts.render(fout);
+        CHECK(fout.bgra8 != nullptr && fout.width == 640);
+        ts.shutdown();
+    }
+
+    std::printf("  [OK] Phase 8: INI save/load, F11 borderless rect, OverlayMenu interaction, CRT tuning & live toggles verified\n");
+}
+
+void test_phase9_start_borderless_and_crash_logger() {
+    const hsj::RuntimeConfig defCfg{};
+    CHECK(!defCfg.startBorderless && !defCfg.borderlessWindow);
+
+    const auto sbIni = hsj::parse_config_text("[display]\nborderless_window=0\nstart_borderless=1\n");
+    CHECK(sbIni.startBorderless && sbIni.borderlessWindow && sbIni.fullscreen);
+
+    const std::filesystem::path tmpIni = std::filesystem::temp_directory_path() / L"hsj_phase9_sb.ini";
+    std::error_code ec;
+    std::filesystem::remove(tmpIni, ec);
+    CHECK(hsj::save_runtime_config_ini(tmpIni.wstring(), sbIni));
+    const auto singleRun = hsj::load_runtime_config(tmpIni.wstring(), L"HsjNative.exe --borderless=0");
+    CHECK(singleRun.startBorderless && !singleRun.borderlessWindow && !singleRun.fullscreen);
+    const auto cliOn = hsj::load_runtime_config(tmpIni.wstring(), L"HsjNative.exe --start-borderless=1");
+    CHECK(cliOn.startBorderless && cliOn.borderlessWindow && cliOn.fullscreen);
+    const auto cliOff = hsj::load_runtime_config(tmpIni.wstring(), L"HsjNative.exe --start-borderless=0");
+    CHECK(!cliOff.startBorderless);
+    const auto cliOrderStartWins = hsj::load_runtime_config(tmpIni.wstring(), L"HsjNative.exe --borderless=0 --start-borderless=1");
+    CHECK(cliOrderStartWins.startBorderless && cliOrderStartWins.borderlessWindow && cliOrderStartWins.fullscreen);
+    std::filesystem::remove(tmpIni, ec);
+
+    hsj::OverlayMenu menu;
+    menu.sync_from_config(defCfg);
+    menu.set_viewport_size(1920, 1080);
+    menu.set_open(true, 0);
+    hsj::OverlayChangeFlags ch{};
+    CHECK(menu.on_key_down(VK_DOWN, false, ch) && menu.selected_row() == 1);
+    CHECK(menu.on_key_down(VK_RETURN, false, ch) && ch.windowLayoutChanged);
+    CHECK(menu.settings().startBorderless && menu.settings().borderlessWindow && menu.settings().fullscreen);
+    CHECK(menu.on_key_down(VK_RETURN, false, ch));
+    CHECK(!menu.settings().startBorderless && menu.settings().borderlessWindow);
+
+    hsj::RuntimeLogger::instance().install_crash_logger();
+    {
+        const std::filesystem::path tmpCrash = std::filesystem::temp_directory_path() / L"hsj_phase9_crash.log";
+        std::filesystem::remove(tmpCrash, ec);
+        EXCEPTION_RECORD er{};
+        er.ExceptionCode = EXCEPTION_ACCESS_VIOLATION;
+        er.ExceptionAddress = reinterpret_cast<void*>(&test_phase9_start_borderless_and_crash_logger);
+        CONTEXT ctx{};
+        EXCEPTION_POINTERS ep{&er, &ctx};
+        hsj::RuntimeLogger::write_crash_record(tmpCrash.wstring().c_str(), &ep);
+        std::ifstream ifs(tmpCrash, std::ios::binary);
+        const std::string body((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        CHECK(body.find("[hsj] UNHANDLED EXCEPTION code=0xC0000005") != std::string::npos);
+        std::filesystem::remove(tmpCrash, ec);
+    }
+    std::printf("  [OK] Phase 9: start_borderless INI/CLI/OverlayMenu & crash logger verified\n");
+}
+
+struct MockHsjPad {
+    bool connected[4]{};
+    hsj::XInputStateData state[4]{};
+    int callCount[4]{};
+} g_mockHsjPad;
+
+DWORD WINAPI mock_hsj_xinput_state(DWORD userIdx, hsj::XInputStateData* outState) {
+    if (userIdx >= 4) return ERROR_DEVICE_NOT_CONNECTED;
+    ++g_mockHsjPad.callCount[userIdx];
+    if (!g_mockHsjPad.connected[userIdx]) return ERROR_DEVICE_NOT_CONNECTED;
+    if (outState) *outState = g_mockHsjPad.state[userIdx];
+    return ERROR_SUCCESS;
+}
+
+void test_phase9c_controls_xinput_and_tab3() {
+    size_t n = 0;
+    const auto* defs = hsj::get_action_defs(n);
+    CHECK(n == 11u);
+    CHECK(defs[6].origVk == 'Q' && defs[7].origVk == 'E' && defs[7].aliasVk == VK_TAB);
+
+    auto b = hsj::make_default_input_bindings();
+    CHECK(!hsj::set_action_key_slot(b, 4, 0, VK_F1));
+    CHECK(hsj::set_action_key_slot(b, 6, 0, 'U'));
+    const auto rOldQ = hsj::resolve_wndproc_targets(b, 'Q');
+    CHECK(!rOldQ.forwardOriginal && rOldQ.extraCount == 0u);
+    const auto rNewU = hsj::resolve_wndproc_targets(b, 'U');
+    CHECK(rNewU.extraCount == 1u && rNewU.extraTargets[0] == 'Q');
+
+    g_mockHsjPad = MockHsjPad{};
+    hsj::XInputGamepad pad;
+    pad.set_get_state_fn_for_tests(&mock_hsj_xinput_state);
+    pad.poll(100, 0.016f, false);
+    pad.poll(1000, 0.016f, false);
+    CHECK(g_mockHsjPad.callCount[0] == 1);
+    g_mockHsjPad.connected[0] = true;
+    g_mockHsjPad.state[0].gamepad.wButtons = 0x0010u | 0x0020u;
+    const auto chord = pad.poll(2500, 0.016f, false);
+    CHECK(chord.toggleMenuChord);
+
+    const std::filesystem::path tmpIni = std::filesystem::temp_directory_path() / L"hsj_phase9c_controls.ini";
+    std::error_code ec;
+    std::filesystem::remove(tmpIni, ec);
+    hsj::RuntimeConfig cfg{};
+    hsj::set_action_pad_slot(cfg.controls, 6, 1, hsj::PadButton::LThumb);
+    hsj::set_action_key_slot(cfg.controls, 5, 0, VK_OEM_COMMA);
+    hsj::set_action_key_slot(cfg.controls, 5, 1, VK_MENU);
+    CHECK(hsj::save_runtime_config_ini(tmpIni.wstring(), cfg));
+    const auto rel = hsj::load_runtime_config(tmpIni.wstring(), L"HsjNative.exe --qa-open-menu=3");
+    CHECK(rel.qaOpenMenu == 3 && rel.controls.slots[6].pads[0] == hsj::PadButton::LB &&
+          rel.controls.slots[6].pads[1] == hsj::PadButton::LThumb &&
+          rel.controls.slots[5].keys[0] == VK_OEM_COMMA && rel.controls.slots[5].keys[1] == VK_MENU);
+    std::filesystem::remove(tmpIni, ec);
+
+    CHECK(hsj::is_reserved_system_key(VK_HOME) && !hsj::set_action_key_slot(cfg.controls, 0, 1, VK_HOME));
+    CHECK(hsj::parse_key_token(";") == VK_OEM_1 && hsj::parse_key_token("Semicolon") == VK_OEM_1);
+    CHECK(hsj::set_action_key_slot(cfg.controls, 0, 1, VK_OEM_1));
+    {
+        std::ostringstream oss;
+        hsj::write_controls_ini_section(oss, cfg.controls);
+        CHECK(hsj::parse_config_text(oss.str()).controls.slots[0].keys[1] == VK_OEM_1);
+    }
+    hsj::reset_input_bindings_to_defaults(cfg.controls);
+
+    hsj::OverlayMenu menu;
+    menu.sync_from_config(cfg);
+    menu.set_open(true, 0);
+    CHECK(menu.set_gamepad_status(true, 0) && !menu.set_gamepad_status(true, 0));
+    hsj::OverlayChangeFlags ch{};
+    CHECK(menu.on_key_down(VK_TAB, false, ch) && menu.active_tab() == 1);
+    CHECK(menu.on_key_down(VK_TAB, false, ch) && menu.active_tab() == 2);
+    CHECK(menu.ensure_rendered(1920, 1080) && menu.max_scroll_offset() > 0);
+    CHECK(menu.ensure_rendered(3840, 2160) && menu.ensure_rendered(640, 400));
+    menu.ensure_rendered(1920, 1080);
+    CHECK(menu.on_key_down(VK_RETURN, false, ch) && menu.is_capturing_key());
+    CHECK(menu.on_key_down(VK_ESCAPE, false, ch) && ch.controlsChanged &&
+          menu.settings().controls.slots[0].keys[0] == VK_ESCAPE);
+    const RECT rst = menu.reset_controls_button_rect();
+    CHECK(menu.on_mouse_down((rst.left + rst.right) / 2, (rst.top + rst.bottom) / 2, false, ch) &&
+          menu.settings().controls.slots[0].keys[0] == VK_UP);
+    std::printf("  [OK] Phase 9C: InputMapper, XInputGamepad, [controls] INI & Tab 3 verified\n");
+}
+
 } // namespace
 
 int main() {
@@ -1859,6 +2863,11 @@ int main() {
     test_fase_n3_tables_tsf_camp_menu_and_hooks();
     test_fase_n4_combat_tables_atb_eve_and_vision();
     test_forensic_audit_progression_portals_opcodes_and_saves();
+    test_session3_walkmesh_occlusion_animations_and_cursor();
+    test_phase7_motion_interp_and_temporal_smoothing();
+    test_phase8_overlay_menu_borderless_and_crt_tuning();
+    test_phase9_start_borderless_and_crash_logger();
+    test_phase9c_controls_xinput_and_tab3();
 
     if (g_failed == 0) {
         std::printf("ALL hsj_runtime_tests PASSED (0 failures).\n");

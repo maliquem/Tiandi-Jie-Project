@@ -117,7 +117,8 @@ void consume_active_hd_quads(
     int fbW,
     int fbH,
     bool topDown,
-    std::vector<HdQuadDraw>& outQuads);
+    std::vector<HdQuadDraw>& outQuads,
+    int cropX = 0);
 
 // Clears any cached/pending HD quad queue (e.g. when entering Bink FMV playback).
 void clear_active_hd_quads();

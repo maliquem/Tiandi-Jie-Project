@@ -4,6 +4,8 @@
 
 #include <windows.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 
@@ -28,6 +30,12 @@ struct Point2i {
     int x = 0;
     int y = 0;
 };
+
+inline int32_t lerp_i32(int32_t a, int32_t b, float t) {
+    const double clamped = std::clamp(static_cast<double>(t), 0.0, 1.0);
+    return static_cast<int32_t>(std::lround(
+        static_cast<double>(a) + (static_cast<double>(b) - static_cast<double>(a)) * clamped));
+}
 
 // Converts 16-bit RGB555 (0RRRRRGGGGGBBBBB) to RGB565 (RRRRRGGGGGGBBBBB).
 inline uint16_t rgb555_to_rgb565(uint16_t px555) {
@@ -154,6 +162,24 @@ bool resolve_hsj_overlay_path(
     bool isWriteOperation,
     std::string& outResolvedPath,
     bool (*fileExistsFn)(const char*) = nullptr);
+
+// Computes outer Win32 window rectangle & style for Windowed vs Borderless (Full Monitor or Window Size).
+RECT compute_window_mode_rect(
+    const RECT& rcMonitor,
+    const RECT& rcWork,
+    bool borderless,
+    bool borderlessFitMonitor,
+    int clientW,
+    int clientH,
+    DWORD& outStyle);
+
+// Applies Windowed / Borderless Window mode live on a Win32 window (no-op when headless).
+void apply_window_mode(
+    HWND hwnd,
+    const RuntimeConfig& cfg,
+    WINDOWPLACEMENT& savedPlacement,
+    bool& wasBorderless,
+    bool forceResizeWindowed = false);
 
 // Toggles borderless monitor-filling fullscreen on a Win32 window (no-op when headless).
 void toggle_borderless_fullscreen(

@@ -126,6 +126,7 @@ struct HdQuadDraw {
     float fadeScale = 1.0f;
     bool exactOnly = true;
     bool flipX = false;
+    bool isBackdrop = false;
 };
 
 // One visible tile slice of a large painted map backdrop (guarantees every uploaded texture <= 4096 px << 16384 px).
@@ -249,7 +250,8 @@ void consume_active_hd_quads(
     int fbW,
     int fbH,
     SurfacePixelFormat fmt,
-    std::vector<HdQuadDraw>& outQuads);
+    std::vector<HdQuadDraw>& outQuads,
+    int cropX = 0);
 
 // Resolves a CMapBg JPG load against manifest candidates (disambiguates colliding basename+dimensions via
 // container stem / active Map .DAT / 4x4 decoded RGB signature).

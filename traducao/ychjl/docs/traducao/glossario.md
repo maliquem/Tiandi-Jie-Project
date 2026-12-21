@@ -129,7 +129,7 @@
 | 嵩陽門門人 | Songyang Man | Homem Songyang | role | jogo | - | Plate n061. |
 | 巨淵塔 | Abyssal Tower | Torre Abissal | location | jogo | sim | Tower rising over the void chasm in Ghostly Underworld Castle. |
 | 希維亞 | Sylvia | Sylvia | character | jogo | sim | Namelist n039. |
-| 常逸風 | Chang Yifeng | Chang Yifeng | character | série | sim | Tianyao Sect senior brother; Namelist n075. |
+| 常逸風 | Chang Yifeng | Chang Yifeng | character | série | sim | Senior Tianyao Sect disciple; Namelist n075. |
 | 幻劍 | Phantom Sword | Espada Fantasma | lore | jogo | - | Title leitmotif (幽城幻劍錄). |
 | 幻劍煌熇 | Phantom Sword Blaze | Chama da Espada Fantasma | relic | jogo | sim | Bing Li's ultimate phantom sword (matches W1 Ail2.ENC r036/r038). |
 | 幻幽谷 | Phantom Vale | Vale Fantasma | location | série | sim | Huanyou Valley (幻幽谷, 8 occurrences). |
@@ -318,7 +318,7 @@
 | 鐵匠尚英 | Blacksmith Shang Ying | Ferreiro Shang Ying | character | série | sim | Master smith (鐵匠尚英). Man_base.dat 10B slot: 'Shang Ying' (10B). |
 | 鐵衛軍 | Iron Guard | Guarda de Ferro | faction | série | sim | Western Xia elite army. |
 | 鐵衛軍士兵 | Iron Guard | Guarda de Ferro | role | jogo | - | Plate n065. |
-| 開封 | Kaifeng | Kaifeng | location | série | sim | Imperial Capital (開封 / 京城). |
+| 開封 | Kaifeng | Kaifeng | location | série | sim | Imperial Capital (開封); aliases unseal/unsealed/break the seal/free allowed in hsj when 開封 is used as the verb 'unseal the sword' (劍已開封). |
 | 閾迦封界 | Yujia Barrier | Barreira Yujia | magic | jogo | sim | Rahu's supreme defensive ward (matches W1 Firttech/Magiccon r457). |
 | 阿圖茲 | Atuz | Atuz | character | jogo | sim | Namelist n037. |
 | 阿爾泰巴 | Altaiba | Altaiba | character | jogo | sim | Namelist n018. |

@@ -66,51 +66,53 @@ std::array<std::atomic<uint8_t>, 256> g_headlessKeyDown{};
 
 uint32_t read_bink_total_frames_seh(void* hBink) {
     if (!hBink) return 0u;
+    uint32_t result = 0u;
 #if defined(_MSC_VER)
-    __try {
+    run_seh([&]() {
         const auto* raw = static_cast<const uint8_t*>(hBink);
         const uint32_t totalFrames = *reinterpret_cast<const uint32_t*>(raw + 0x08);
         if (totalFrames > 0u && totalFrames <= 1000000u) {
-            return totalFrames;
+            result = totalFrames;
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-    }
+    });
 #else
-    if (is_readable_memory_range(static_cast<const uint8_t*>(hBink) + 0x08, sizeof(uint32_t))) {
-        uint32_t totalFrames = 0;
-        std::memcpy(&totalFrames, static_cast<const uint8_t*>(hBink) + 0x08, sizeof(uint32_t));
+    const auto* raw = static_cast<const uint8_t*>(hBink);
+    if (is_readable_memory_range(raw + 0x08, sizeof(uint32_t))) {
+        uint32_t totalFrames = 0u;
+        std::memcpy(&totalFrames, raw + 0x08, sizeof(uint32_t));
         if (totalFrames > 0u && totalFrames <= 1000000u) {
-            return totalFrames;
+            result = totalFrames;
         }
     }
 #endif
-    return 0u;
+    return result;
 }
 
 int read_bink_frame_num_seh(void* hBink, int fallbackFrame) {
     if (!hBink) return fallbackFrame;
+    int result = fallbackFrame;
 #if defined(_MSC_VER)
-    __try {
+    run_seh([&]() {
         // RAD Bink 1.x struct layout: HBINK+0x08 = Frames, HBINK+0x0C = FrameNum (1-based).
         const auto* raw = static_cast<const uint8_t*>(hBink);
         const uint32_t totalFrames = *reinterpret_cast<const uint32_t*>(raw + 0x08);
         const uint32_t frameNum = *reinterpret_cast<const uint32_t*>(raw + 0x0C);
         if (frameNum > 0u && (totalFrames == 0u || frameNum <= totalFrames + 4u)) {
-            return static_cast<int>(frameNum);
+            result = static_cast<int>(frameNum);
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-    }
+    });
 #else
-    if (is_readable_memory_range(static_cast<const uint8_t*>(hBink) + 0x08, sizeof(uint32_t) * 2u)) {
-        uint32_t totalFrames = 0, frameNum = 0;
-        std::memcpy(&totalFrames, static_cast<const uint8_t*>(hBink) + 0x08, sizeof(uint32_t));
-        std::memcpy(&frameNum, static_cast<const uint8_t*>(hBink) + 0x0C, sizeof(uint32_t));
+    const auto* raw = static_cast<const uint8_t*>(hBink);
+    if (is_readable_memory_range(raw + 0x08, sizeof(uint32_t) * 2u)) {
+        uint32_t totalFrames = 0u, frameNum = 0u;
+        std::memcpy(&totalFrames, raw + 0x08, sizeof(uint32_t));
+        std::memcpy(&frameNum, raw + 0x0C, sizeof(uint32_t));
         if (frameNum > 0u && (totalFrames == 0u || frameNum <= totalFrames + 4u)) {
-            return static_cast<int>(frameNum);
+            result = static_cast<int>(frameNum);
         }
     }
 #endif
-    return fallbackFrame;
+    return result;
 }
 
 LRESULT CALLBACK Hook_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

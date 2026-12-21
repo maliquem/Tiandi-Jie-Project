@@ -212,11 +212,7 @@ std::vector<std::string> CampMenu::wrap_text_vwf(
     return lines;
 }
 
-bool CampMenu::init(const Vfs& vfs, const BucketBManifest* hdManifest, SurfacePixelFormat fmt) {
-    shutdown();
-    m_fmt = fmt;
-    m_gameRoot = vfs.game_root();
-
+bool CampMenu::load_sprites(const Vfs& vfs, const BucketBManifest* hdManifest, SurfacePixelFormat fmt) {
     // Bucket-B 4x HD eligible sprites (pass hdManifest)
     const bool okBg = m_men0001.load_from_vfs(vfs, "menus/men_0001.SF2", "menusdir.DAT", fmt, hdManifest);
     m_men9003.load_from_vfs(vfs, "menus/men_9003.SF2", "menusdir.DAT", fmt, hdManifest);
@@ -235,9 +231,20 @@ bool CampMenu::init(const Vfs& vfs, const BucketBManifest* hdManifest, SurfacePi
     }
     m_men9305.load_from_vfs(vfs, "menus/men_9305.SF2", "menusdir.DAT", fmt, nullptr);
     m_fyesno.load_from_vfs(vfs, "Sys.DAT::F-YESNO.SF2", "Sys/Sys.DAT", fmt, nullptr);
+    return okBg;
+}
 
-    m_initialized = okBg;
+bool CampMenu::init(const Vfs& vfs, const BucketBManifest* hdManifest, SurfacePixelFormat fmt) {
+    shutdown();
+    m_fmt = fmt;
+    m_gameRoot = vfs.game_root();
+    m_initialized = load_sprites(vfs, hdManifest, fmt);
     return m_initialized;
+}
+
+void CampMenu::reload_localized_assets(const Vfs& vfs, const BucketBManifest* hdManifest) {
+    if (!m_initialized) return;
+    load_sprites(vfs, hdManifest, m_fmt);
 }
 
 void CampMenu::shutdown() {

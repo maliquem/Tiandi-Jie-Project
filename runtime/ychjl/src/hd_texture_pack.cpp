@@ -127,7 +127,7 @@ bool safe_compute_pixels_thumb_rgb(
     bool isRgb565,
     uint8_t outRgb[48]) {
     if (!pixels || width <= 0 || height <= 0 || !outRgb) return false;
-    __try {
+    return run_seh([&] {
         int idx = 0;
         for (int gy = 0; gy < 4; ++gy) {
             const int y0 = (gy * height) / 4;
@@ -152,10 +152,7 @@ bool safe_compute_pixels_thumb_rgb(
                 outRgb[idx++] = static_cast<uint8_t>(sumB / cnt);
             }
         }
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
 }
 
 std::string join_windows_path(const std::string& base, const std::string& rel) {
@@ -259,10 +256,11 @@ bool safe_read_ddw_state(void*& outOffscreenBuf, int32_t& outBpp, int32_t& outVi
     outViewW = 640;
     outViewH = 480;
     if (!g_hdMainExe) return false;
-    __try {
+    bool ok = false;
+    const bool noFault = run_seh([&] {
         const auto* base = reinterpret_cast<const uint8_t*>(g_hdMainExe);
         const auto* ddw = *reinterpret_cast<const uint8_t* const*>(base + kRvaDdwProPtr);
-        if (!ddw) return false;
+        if (!ddw) return;
         outOffscreenBuf = *reinterpret_cast<void* const*>(ddw + 0x68u);
         outBpp = *reinterpret_cast<const int32_t*>(ddw + 0x3Cu);
         const auto* mode = *reinterpret_cast<const uint8_t* const*>(ddw + 0x28u);
@@ -270,49 +268,46 @@ bool safe_read_ddw_state(void*& outOffscreenBuf, int32_t& outBpp, int32_t& outVi
             outViewW = *reinterpret_cast<const int32_t*>(mode + 0x04u);
             outViewH = *reinterpret_cast<const int32_t*>(mode + 0x08u);
         }
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+        ok = true;
+    });
+    return noFault && ok;
 }
 
 bool safe_read_cam_pos(int32_t& outCamX, int32_t& outCamY) {
     outCamX = 0;
     outCamY = 0;
     if (!g_hdMainExe) return false;
-    __try {
+    return run_seh([&] {
         const auto* base = reinterpret_cast<const uint8_t*>(g_hdMainExe);
         outCamX = *reinterpret_cast<const int32_t*>(base + kRvaCamX);
         outCamY = *reinterpret_cast<const int32_t*>(base + kRvaCamY);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
 }
 
 bool safe_read_cstr(const char* ptr, std::string& out) {
     out.clear();
     if (!ptr) return false;
-    __try {
+    const bool noFault = run_seh([&] {
         for (size_t i = 0; i < 260u; ++i) {
             const char c = ptr[i];
-            if (c == '\0') return !out.empty();
+            if (c == '\0') break;
             out.push_back(c);
         }
-        return !out.empty();
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    });
+    if (!noFault) {
         out.clear();
         return false;
     }
+    return !out.empty();
 }
 
 bool safe_compute_sf2_fp(const uint8_t* sf2Buf, bool isRgb565Tiles, Sf2Fingerprint& outFp) {
     if (!sf2Buf) return false;
-    __try {
-        return compute_sf2_fingerprint(sf2Buf, 64u * 1024u * 1024u, isRgb565Tiles, outFp);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    bool ok = false;
+    const bool noFault = run_seh([&] {
+        ok = compute_sf2_fingerprint(sf2Buf, 64u * 1024u * 1024u, isRgb565Tiles, outFp);
+    });
+    return noFault && ok;
 }
 
 bool safe_decode_sf2_frame(
@@ -322,14 +317,14 @@ bool safe_decode_sf2_frame(
     bool isRgb565Tiles,
     HdPictureData* outData) {
     if (!sf2Buf || !outData) return false;
-    __try {
-        return decode_sf2_frame_1x(
+    bool ok = false;
+    const bool noFault = run_seh([&] {
+        ok = decode_sf2_frame_1x(
             sf2Buf, sf2Span, frameIdx, isRgb565Tiles,
             outData->width1x, outData->height1x,
             outData->refRgb16, outData->refOpaque, outData->refRgba1x);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
+    return noFault && ok;
 }
 
 bool safe_build_backdrop_tile_ref(
@@ -341,17 +336,17 @@ bool safe_build_backdrop_tile_ref(
     int32_t colorKey,
     HdPictureData* outData) {
     if (!fullPixels || !outData) return false;
-    __try {
+    bool ok = false;
+    const bool noFault = run_seh([&] {
         outData->width1x = sl.tileW1x;
         outData->height1x = sl.tileH1x;
-        return build_backdrop_tile_1x_ref(
+        ok = build_backdrop_tile_1x_ref(
             fullPixels, fullW, fullH,
             sl.tileX1x, sl.tileY1x, sl.tileW1x, sl.tileH1x,
             fmt, colorKey,
             outData->refRgb16, outData->refOpaque, outData->refRgba1x);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
+    return noFault && ok;
 }
 
 bool safe_read_cmapbg_fields(
@@ -365,7 +360,7 @@ bool safe_read_cmapbg_fields(
     int32_t& w,
     int32_t& h) {
     if (!self) return false;
-    __try {
+    return run_seh([&] {
         const auto* raw = static_cast<const uint8_t*>(self);
         offX = *reinterpret_cast<const int32_t*>(raw + 0x00u);
         offY = *reinterpret_cast<const int32_t*>(raw + 0x04u);
@@ -375,72 +370,65 @@ bool safe_read_cmapbg_fields(
         pixels = *reinterpret_cast<const uint16_t* const*>(raw + 0x24u);
         w = *reinterpret_cast<const int32_t*>(raw + 0x28u);
         h = *reinterpret_cast<const int32_t*>(raw + 0x2Cu);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
 }
 
 bool safe_read_csf2_1_load_buf(const void* self, const uint8_t*& outBuf) {
     outBuf = nullptr;
     if (!self) return false;
-    __try {
+    const bool noFault = run_seh([&] {
         outBuf = *reinterpret_cast<const uint8_t* const*>(static_cast<const uint8_t*>(self) + 0x30u);
-        return outBuf != nullptr;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
+    return noFault && outBuf != nullptr;
 }
 
 bool safe_read_csf2_1_draw_state(const void* self, int32_t& dstX, int32_t& dstY, int32_t& frameIdx) {
     if (!self) return false;
-    __try {
+    bool ok = false;
+    const bool noFault = run_seh([&] {
         const auto* raw = static_cast<const uint8_t*>(self);
         const int32_t worldX = *reinterpret_cast<const int32_t*>(raw + 0x00u);
         const int32_t worldY = *reinterpret_cast<const int32_t*>(raw + 0x04u);
         const auto* layerPtr = *reinterpret_cast<const uint8_t* const*>(raw + 0x50u);
         frameIdx = *reinterpret_cast<const int32_t*>(raw + 0x5Cu);
-        if (!layerPtr || frameIdx < 0) return false;
+        if (!layerPtr || frameIdx < 0) return;
         const int16_t offX = *reinterpret_cast<const int16_t*>(layerPtr + 0x02u);
         const int16_t offY = *reinterpret_cast<const int16_t*>(layerPtr + 0x04u);
         int32_t camX = 0, camY = 0;
         safe_read_cam_pos(camX, camY);
         dstX = worldX + static_cast<int32_t>(offX) - camX;
         dstY = worldY + static_cast<int32_t>(offY) - camY;
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+        ok = true;
+    });
+    return noFault && ok;
 }
 
 bool safe_read_csf2_2_init_state(const void* self, const uint8_t*& outBuf, bool& outIsRgb565) {
     outBuf = nullptr;
     outIsRgb565 = true;
     if (!self) return false;
-    __try {
+    bool ok = false;
+    const bool noFault = run_seh([&] {
         const auto* raw = static_cast<const uint8_t*>(self);
         outBuf = *reinterpret_cast<const uint8_t* const*>(raw + 0x1Cu);
-        if (!outBuf) return false;
+        if (!outBuf) return;
         const int32_t bpp = *reinterpret_cast<const int32_t*>(raw + 0x130u);
         const uint32_t marker = *reinterpret_cast<const uint32_t*>(outBuf + 0x427Cu);
         outIsRgb565 = (bpp == 16) || (marker == 0x41u);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+        ok = true;
+    });
+    return noFault && ok;
 }
 
 bool safe_read_csf2_2_draw_state(const void* self, const void* canvas, void*& outCanvasPixels, int32_t& outFrameIdx) {
     outCanvasPixels = nullptr;
     outFrameIdx = -1;
     if (!self || !canvas) return false;
-    __try {
+    const bool noFault = run_seh([&] {
         outCanvasPixels = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(canvas) + 0x10u);
         outFrameIdx = *reinterpret_cast<const int32_t*>(static_cast<const uint8_t*>(self) + 0x48u);
-        return outCanvasPixels != nullptr && outFrameIdx >= 0;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
+    return noFault && outCanvasPixels != nullptr && outFrameIdx >= 0;
 }
 
 size_t estimate_pic_bytes(const HdPictureData& d) {
@@ -1913,7 +1901,8 @@ void consume_active_hd_quads(
     int fbW,
     int fbH,
     SurfacePixelFormat fmt,
-    std::vector<HdQuadDraw>& outQuads) {
+    std::vector<HdQuadDraw>& outQuads,
+    int cropX) {
     outQuads.clear();
     if (!g_hdHooksInstalled.load(std::memory_order_acquire) || !fb16Bytes || fbW <= 0 || fbH <= 0) return;
 
@@ -1922,6 +1911,7 @@ void consume_active_hd_quads(
     fbSum = (fbSum ^ static_cast<uint32_t>(fbW)) * 0x01000193u;
     fbSum = (fbSum ^ static_cast<uint32_t>(fbH)) * 0x01000193u;
     fbSum = (fbSum ^ static_cast<uint32_t>(fmt)) * 0x01000193u;
+    fbSum = (fbSum ^ static_cast<uint32_t>(cropX)) * 0x01000193u;
     const int rowStep = std::max(1, fbH / 24);
     const size_t rowBytes = static_cast<size_t>(fbW) * 2u;
     for (int y = 0; y < fbH; y += rowStep) {
@@ -1933,23 +1923,29 @@ void consume_active_hd_quads(
         }
     }
 
+    auto emitCropped = [&](std::vector<HdQuadDraw>& rawQuads) {
+        outQuads.reserve(rawQuads.size());
+        for (auto& qRaw : rawQuads) {
+            HdQuadDraw q = qRaw;
+            q.dstX -= cropX;
+            if (evaluate_quad_visibility_and_fade(q, fb16Bytes, fbStrideBytes, fbW, fbH, fmt, true)) {
+                qRaw.fadeScale = q.fadeScale;
+                outQuads.push_back(std::move(q));
+            }
+        }
+    };
+
     std::lock_guard<std::mutex> lk(g_hdMutex);
     if (g_pendingDraws.empty()) {
         if (!g_lastCommittedQuads.empty()) {
             if (fbSum == g_lastFbChecksum) {
-                outQuads = g_lastCommittedQuads;
-            } else {
-                // Framebuffer changed without a new Draw (e.g. cursor move, text overlay, or screen fade w/32):
-                // re-evaluate each active quad against the new framebuffer instead of dropping HD back to 1x.
-                std::vector<HdQuadDraw> surviving;
-                surviving.reserve(g_lastCommittedQuads.size());
-                for (HdQuadDraw q : g_lastCommittedQuads) {
-                    if (evaluate_quad_visibility_and_fade(q, fb16Bytes, fbStrideBytes, fbW, fbH, fmt, true)) {
-                        surviving.push_back(std::move(q));
-                    }
+                for (const auto& qRaw : g_lastCommittedQuads) {
+                    HdQuadDraw q = qRaw;
+                    q.dstX -= cropX;
+                    outQuads.push_back(std::move(q));
                 }
-                outQuads = surviving;
-                g_lastCommittedQuads = std::move(surviving);
+            } else {
+                emitCropped(g_lastCommittedQuads);
                 g_lastFbChecksum = fbSum;
             }
         } else {
@@ -1961,6 +1957,8 @@ void consume_active_hd_quads(
     std::vector<PendingDrawItem> pending;
     pending.swap(g_pendingDraws);
 
+    std::vector<HdQuadDraw> rawCommitted;
+    rawCommitted.reserve(pending.size());
     for (const auto& item : pending) {
         HdQuadDraw q{};
         if (item.kind == PendingDrawItem::Kind::Sf2) {
@@ -1982,17 +1980,16 @@ void consume_active_hd_quads(
             q.clipW = item.slice.clipW;
             q.clipH = item.slice.clipH;
             q.flipX = false;
+            q.isBackdrop = true;
         }
-
-        if (evaluate_quad_visibility_and_fade(q, fb16Bytes, fbStrideBytes, fbW, fbH, fmt, true)) {
-            outQuads.push_back(std::move(q));
-        }
+        rawCommitted.push_back(std::move(q));
     }
 
+    emitCropped(rawCommitted);
     if (!outQuads.empty()) {
         g_statQuadsEmitted.fetch_add(static_cast<uint64_t>(outQuads.size()), std::memory_order_relaxed);
     }
-    g_lastCommittedQuads = outQuads;
+    g_lastCommittedQuads = std::move(rawCommitted);
     g_lastFbChecksum = fbSum;
 }
 

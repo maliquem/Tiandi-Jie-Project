@@ -1,6 +1,8 @@
 #include "widescreen_patch.h"
+#include "runtime_util.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
@@ -130,6 +132,10 @@ constexpr uint32_t kVtblCCampProcessor = 0x0045B278u;
 constexpr uint32_t kVtblCFightTheater = 0x0045B2FCu;
 constexpr uint32_t kVtblCGoPro = 0x0045B37Cu;
 constexpr uint32_t kVtblCLayerManager = 0x0045B3CCu;
+constexpr uint32_t kVtblCMapView = 0x0045B45Cu;
+constexpr uint32_t kVtblCMisBri = 0x0045B47Cu;
+constexpr uint32_t kVtblCMlevPro = 0x0045B48Cu;
+constexpr uint32_t kVtblCMessageBox = 0x0045B4ACu;
 constexpr uint32_t kVtblCSfMan = 0x0045B50Cu;
 constexpr uint32_t kVtblCShoPro = 0x0045B51Cu;
 constexpr uint32_t kVtblCStaTit = 0x0045B598u;
@@ -139,6 +145,7 @@ using FnProcDraw = void(__fastcall*)(void* self, void* edxUnused, const void* dr
 
 HMODULE g_hookedMainExe = nullptr;
 bool g_drawHooksInstalled = false;
+std::atomic<bool> g_frameUiDrawSeen{false};
 FnProcDraw g_origCLayerManagerDraw = nullptr;
 FnProcDraw g_origCMessageBoxDraw = nullptr;
 FnProcDraw g_origCMlevProDraw = nullptr;
@@ -306,11 +313,13 @@ uint8_t* find_primary_visible_map_layer_unchecked(
     return fallback;
 }
 
-// Pure SEH helper (zero C++ destructors inside __try) for live memory inspection.
+std::atomic<bool> g_widescreenEnabled{true};
+
+// Pure SEH helper (zero C++ destructors inside protected block) for live memory inspection.
 ActiveSceneMode detect_scene_seh(const uint8_t* base, int* outActiveMapPixelW) {
     int foundMapPixelW = 0;
     ActiveSceneMode result = ActiveSceneMode::Fixed43_320;
-    __try {
+    const bool ok = run_seh([&] {
         const auto* slots = reinterpret_cast<const ProcSlot*>(base + kRvaProcTable);
         bool hasVisibleMap = false;
 
@@ -326,8 +335,9 @@ ActiveSceneMode detect_scene_seh(const uint8_t* base, int* outActiveMapPixelW) {
             if (vtbl == kVtblCBinkPlayer) {
                 const int32_t binkState = *reinterpret_cast<const int32_t*>(proc + 0x10);
                 if (binkState >= 0) {
-                    if (outActiveMapPixelW) *outActiveMapPixelW = 0;
-                    return ActiveSceneMode::Fixed43_320;
+                    foundMapPixelW = 0;
+                    result = ActiveSceneMode::Fixed43_320;
+                    return;
                 }
                 continue;
             }
@@ -337,23 +347,26 @@ ActiveSceneMode detect_scene_seh(const uint8_t* base, int* outActiveMapPixelW) {
                 vtbl == kVtblCGoPro ||
                 vtbl == kVtblCShoPro ||
                 vtbl == kVtblCSfMan) {
-                if (outActiveMapPixelW) *outActiveMapPixelW = 0;
-                return ActiveSceneMode::Fixed43_320;
+                foundMapPixelW = 0;
+                result = ActiveSceneMode::Fixed43_320;
+                return;
             }
 
             if (vtbl == kVtblCStaTit) {
                 const int32_t titleState = *reinterpret_cast<const int32_t*>(proc + 0x0C);
                 if (titleState >= 1 && titleState <= 3) {
-                    if (outActiveMapPixelW) *outActiveMapPixelW = 0;
-                    return ActiveSceneMode::Fixed43_320;
+                    foundMapPixelW = 0;
+                    result = ActiveSceneMode::Fixed43_320;
+                    return;
                 }
             }
 
             if (vtbl == kVtblCFightTheater) {
                 const uint8_t active = *(proc + 0x08);
                 if (active == 1u) {
-                    if (outActiveMapPixelW) *outActiveMapPixelW = 0;
-                    return ActiveSceneMode::Fixed43_320;
+                    foundMapPixelW = 0;
+                    result = ActiveSceneMode::Fixed43_320;
+                    return;
                 }
             }
 
@@ -378,7 +391,8 @@ ActiveSceneMode detect_scene_seh(const uint8_t* base, int* outActiveMapPixelW) {
         if (hasVisibleMap && (foundMapPixelW == 0 || foundMapPixelW > kOriginalWidth)) {
             result = ActiveSceneMode::Widescreen428;
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    });
+    if (!ok) {
         foundMapPixelW = 0;
         result = ActiveSceneMode::Fixed43_320;
     }
@@ -431,7 +445,7 @@ void clamp_layer_manager_camera_seh(
     int visW,
     const void* drawTask,
     const uint8_t* exeBase) {
-    __try {
+    run_seh([&] {
         if (drawTask) {
             const int32_t layerCount = *reinterpret_cast<const int32_t*>(layerMgr + 0x14);
             const uint32_t layersPtr = *reinterpret_cast<const uint32_t*>(layerMgr + 0x18);
@@ -459,13 +473,11 @@ void clamp_layer_manager_camera_seh(
             return;
         }
         clamp_single_map_layer_unchecked(layerMgr, layer, activeLayerIdx, visW);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        // Ignore transient pointer teardown during stage unload.
-    }
+    });
 }
 
 void clamp_map_camera_seh(const uint8_t* base, int visW) {
-    __try {
+    run_seh([&] {
         const auto* slots = reinterpret_cast<const ProcSlot*>(base + kRvaProcTable);
         for (int i = 0; i < kProcTableSlots; ++i) {
             if (slots[i].order == kProcSlotUnused || slots[i].procPtr < 0x00010000u) {
@@ -481,53 +493,68 @@ void clamp_map_camera_seh(const uint8_t* base, int visW) {
             clamp_layer_manager_camera_seh(proc, visW, nullptr, base);
             return;
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        // Ignore transient pointer teardown during stage unload.
-    }
+    });
 }
 
-void sync_message_box_layout_seh(uint8_t* msgBox, int visW) {
-    __try {
+void sync_message_box_layout_seh(uint8_t* msgBox, int visW, int cropX) {
+    run_seh([&] {
         const int32_t boxW = *reinterpret_cast<const int32_t*>(msgBox + 0x2D4);
         if (boxW > 0 && boxW <= kWidescreenWidth) {
-            *reinterpret_cast<int32_t*>(msgBox + 0x304) = compute_centered_panel_x(boxW, visW);
+            *reinterpret_cast<int32_t*>(msgBox + 0x304) = compute_centered_panel_x(boxW, visW) + cropX;
         }
         const int32_t portraitSide = *reinterpret_cast<const int32_t*>(msgBox + 0x324);
         if (portraitSide != 0) {
             const int32_t portraitW = *reinterpret_cast<const int32_t*>(msgBox + 0x30C);
             if (portraitW > 0 && portraitW <= kWidescreenWidth) {
-                *reinterpret_cast<int32_t*>(msgBox + 0x340) = compute_right_portrait_x(portraitW, visW);
+                *reinterpret_cast<int32_t*>(msgBox + 0x340) = compute_right_portrait_x(portraitW, visW) + cropX;
             }
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-    }
+    });
 }
 
-void sync_levelup_box_layout_seh(uint8_t* mlevPro, int visW) {
-    __try {
+void sync_levelup_box_layout_seh(uint8_t* mlevPro, int visW, int cropX) {
+    run_seh([&] {
         const int32_t boxW = *reinterpret_cast<const int32_t*>(mlevPro + 0x9C);
         if (boxW > 0 && boxW <= kWidescreenWidth) {
-            *reinterpret_cast<int32_t*>(mlevPro + 0x8C) = compute_centered_panel_x(boxW, visW);
+            *reinterpret_cast<int32_t*>(mlevPro + 0x8C) = compute_centered_panel_x(boxW, visW) + cropX;
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-    }
+    });
 }
 
-void sync_mission_briefing_layout_seh(uint8_t* misBri, int visW) {
-    __try {
+void sync_mission_briefing_layout_seh(uint8_t* misBri, int visW, int cropX) {
+    run_seh([&] {
         const int32_t boxW = *reinterpret_cast<const int32_t*>(misBri + 0x44);
         if (boxW > 0 && boxW <= kWidescreenWidth) {
-            *reinterpret_cast<int32_t*>(misBri + 0x34) = compute_centered_panel_x(boxW, visW);
+            *reinterpret_cast<int32_t*>(misBri + 0x34) = compute_centered_panel_x(boxW, visW) + cropX;
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-    }
+    });
 }
 
-void sync_map_view_layout_seh(uint8_t* mapView, int visW) {
-    __try {
-        *reinterpret_cast<int32_t*>(mapView + 0x68) = compute_minimap_x(visW);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+void sync_map_view_layout_seh(uint8_t* mapView, int visW, int cropX) {
+    run_seh([&] {
+        *reinterpret_cast<int32_t*>(mapView + 0x68) = compute_minimap_x(visW) + cropX;
+    });
+}
+
+struct ActiveUiLayoutParams {
+    int visW;
+    int cropX;
+};
+
+ActiveUiLayoutParams active_ui_layout_params() {
+    if (!g_hookedMainExe) {
+        return g_widescreenEnabled.load(std::memory_order_acquire)
+                   ? ActiveUiLayoutParams{kWidescreenWidth, 0}
+                   : ActiveUiLayoutParams{kOriginalWidth, (kWidescreenWidth - kOriginalWidth) / 2};
     }
+    const ActiveSceneMode mode = detect_active_scene_mode(g_hookedMainExe, nullptr);
+    if (mode == ActiveSceneMode::Fixed43_320) {
+        return {kOriginalWidth, 0};
+    }
+    if (g_widescreenEnabled.load(std::memory_order_acquire)) {
+        return {kWidescreenWidth, 0};
+    }
+    return {kOriginalWidth, (kWidescreenWidth - kOriginalWidth) / 2};
 }
 
 int active_draw_vis_width() {
@@ -548,8 +575,10 @@ void __fastcall Hook_CLayerManager_Draw(void* self, void* edxUnused, const void*
 }
 
 void __fastcall Hook_CMessageBox_Draw(void* self, void* edxUnused, const void* drawTask) {
+    g_frameUiDrawSeen.store(true, std::memory_order_release);
     if (self) {
-        sync_message_box_layout(self, active_draw_vis_width());
+        const auto p = active_ui_layout_params();
+        sync_message_box_layout(self, p.visW, p.cropX);
     }
     if (g_origCMessageBoxDraw) {
         g_origCMessageBoxDraw(self, edxUnused, drawTask);
@@ -557,8 +586,10 @@ void __fastcall Hook_CMessageBox_Draw(void* self, void* edxUnused, const void* d
 }
 
 void __fastcall Hook_CMlevPro_Draw(void* self, void* edxUnused, const void* drawTask) {
+    g_frameUiDrawSeen.store(true, std::memory_order_release);
     if (self) {
-        sync_levelup_box_layout(self, active_draw_vis_width());
+        const auto p = active_ui_layout_params();
+        sync_levelup_box_layout(self, p.visW, p.cropX);
     }
     if (g_origCMlevProDraw) {
         g_origCMlevProDraw(self, edxUnused, drawTask);
@@ -566,8 +597,10 @@ void __fastcall Hook_CMlevPro_Draw(void* self, void* edxUnused, const void* draw
 }
 
 void __fastcall Hook_CMisBri_Draw(void* self, void* edxUnused, const void* drawTask) {
+    g_frameUiDrawSeen.store(true, std::memory_order_release);
     if (self) {
-        sync_mission_briefing_layout(self, active_draw_vis_width());
+        const auto p = active_ui_layout_params();
+        sync_mission_briefing_layout(self, p.visW, p.cropX);
     }
     if (g_origCMisBriDraw) {
         g_origCMisBriDraw(self, edxUnused, drawTask);
@@ -575,8 +608,10 @@ void __fastcall Hook_CMisBri_Draw(void* self, void* edxUnused, const void* drawT
 }
 
 void __fastcall Hook_CMapView_Draw(void* self, void* edxUnused, const void* drawTask) {
+    g_frameUiDrawSeen.store(true, std::memory_order_release);
     if (self) {
-        sync_map_view_layout(self, active_draw_vis_width());
+        const auto p = active_ui_layout_params();
+        sync_map_view_layout(self, p.visW, p.cropX);
     }
     if (g_origCMapViewDraw) {
         g_origCMapViewDraw(self, edxUnused, drawTask);
@@ -876,6 +911,86 @@ ActiveSceneMode detect_active_scene_mode(HMODULE mainExe, int* outActiveMapPixel
     return detect_scene_seh(reinterpret_cast<const uint8_t*>(mainExe), outActiveMapPixelW);
 }
 
+FrameMotionMeta query_active_motion_meta(HMODULE mainExe) {
+    FrameMotionMeta meta{};
+    const bool uiDrawn = g_frameUiDrawSeen.exchange(false, std::memory_order_acq_rel);
+    if (!mainExe) {
+        meta.uiOverlayActive = uiDrawn;
+        return meta;
+    }
+
+    const auto* base = reinterpret_cast<const uint8_t*>(mainExe);
+    const bool ok = run_seh([&] {
+        const auto* slots = reinterpret_cast<const ProcSlot*>(base + kRvaProcTable);
+        for (int i = 0; i < kProcTableSlots; ++i) {
+            if (slots[i].order == kProcSlotUnused || slots[i].procPtr < 0x00010000u) {
+                continue;
+            }
+            auto* proc = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(slots[i].procPtr));
+            const uint32_t vtbl = *reinterpret_cast<const uint32_t*>(proc);
+
+            if (vtbl == kVtblCBinkPlayer) {
+                const int32_t binkState = *reinterpret_cast<const int32_t*>(proc + 0x10);
+                if (binkState >= 0) {
+                    meta.isFmv = true;
+                }
+                continue;
+            }
+
+            if (vtbl == kVtblCTitleSystem ||
+                vtbl == kVtblCCampProcessor ||
+                vtbl == kVtblCGoPro ||
+                vtbl == kVtblCShoPro ||
+                vtbl == kVtblCSfMan ||
+                vtbl == kVtblCMessageBox ||
+                vtbl == kVtblCMlevPro ||
+                vtbl == kVtblCMisBri ||
+                vtbl == kVtblCMapView) {
+                meta.uiOverlayActive = true;
+                continue;
+            }
+
+            if (vtbl == kVtblCStaTit) {
+                const int32_t titleState = *reinterpret_cast<const int32_t*>(proc + 0x0C);
+                if (titleState >= 1 && titleState <= 3) {
+                    meta.uiOverlayActive = true;
+                }
+                continue;
+            }
+
+            if (vtbl == kVtblCFightTheater) {
+                if (*(proc + 0x08) == 1u) {
+                    meta.uiOverlayActive = true;
+                }
+                continue;
+            }
+
+            if (vtbl == kVtblCLayerManager && *(proc + 0x10) != 0u) {
+                uint8_t* layer = find_primary_visible_map_layer_unchecked(base, proc, nullptr);
+                if (layer) {
+                    meta.camX = *reinterpret_cast<const int32_t*>(layer + 0x0C);
+                    meta.camY = *reinterpret_cast<const int32_t*>(layer + 0x10);
+                    meta.hasCamera = true;
+                }
+            }
+        }
+    });
+
+    if (!ok) {
+        meta = FrameMotionMeta{};
+    }
+    if (uiDrawn) {
+        meta.uiOverlayActive = true;
+    }
+    if (meta.isFmv) {
+        meta.uiOverlayActive = true;
+        meta.hasCamera = false;
+        meta.camX = 0;
+        meta.camY = 0;
+    }
+    return meta;
+}
+
 void clamp_layer_manager_camera(void* layerMgr, int visW, const void* drawTask, HMODULE mainExe) {
     if (!layerMgr || visW <= 0) return;
     clamp_layer_manager_camera_seh(
@@ -890,24 +1005,32 @@ void clamp_active_narrow_map_camera(HMODULE mainExe, int visW) {
     clamp_map_camera_seh(reinterpret_cast<const uint8_t*>(mainExe), visW);
 }
 
-void sync_message_box_layout(void* msgBox, int visW) {
+void set_widescreen_enabled(bool enabled) {
+    g_widescreenEnabled.store(enabled, std::memory_order_release);
+}
+
+bool is_widescreen_enabled() {
+    return g_widescreenEnabled.load(std::memory_order_acquire);
+}
+
+void sync_message_box_layout(void* msgBox, int visW, int cropX) {
     if (!msgBox || visW <= 0) return;
-    sync_message_box_layout_seh(reinterpret_cast<uint8_t*>(msgBox), visW);
+    sync_message_box_layout_seh(reinterpret_cast<uint8_t*>(msgBox), visW, cropX);
 }
 
-void sync_levelup_box_layout(void* mlevPro, int visW) {
+void sync_levelup_box_layout(void* mlevPro, int visW, int cropX) {
     if (!mlevPro || visW <= 0) return;
-    sync_levelup_box_layout_seh(reinterpret_cast<uint8_t*>(mlevPro), visW);
+    sync_levelup_box_layout_seh(reinterpret_cast<uint8_t*>(mlevPro), visW, cropX);
 }
 
-void sync_mission_briefing_layout(void* misBri, int visW) {
+void sync_mission_briefing_layout(void* misBri, int visW, int cropX) {
     if (!misBri || visW <= 0) return;
-    sync_mission_briefing_layout_seh(reinterpret_cast<uint8_t*>(misBri), visW);
+    sync_mission_briefing_layout_seh(reinterpret_cast<uint8_t*>(misBri), visW, cropX);
 }
 
-void sync_map_view_layout(void* mapView, int visW) {
+void sync_map_view_layout(void* mapView, int visW, int cropX) {
     if (!mapView || visW <= 0) return;
-    sync_map_view_layout_seh(reinterpret_cast<uint8_t*>(mapView), visW);
+    sync_map_view_layout_seh(reinterpret_cast<uint8_t*>(mapView), visW, cropX);
 }
 
 } // namespace smzz

@@ -16,11 +16,17 @@ bool FieldScene::init(
     const std::string& tsfRelPath) {
     shutdown();
     m_cfg = cfg;
+    m_hwnd = hwnd;
     m_gameRoot = gameRootDir;
     m_exeDir = exeDir;
     m_returnToTitle = false;
     m_fmvActive = false;
     m_gameOverFmvActive = false;
+    m_heldKeys.fill(false);
+    m_pulseKeys.fill(false);
+    m_mouseX = active_view_width() / 2;
+    m_mouseY = active_view_height() / 2;
+    m_showCursor = !m_cfg.headless;
 
     if (!m_vfs.mount(m_gameRoot, m_cfg.language)) {
         m_lastError = "FieldScene: failed to mount VFS at " + m_gameRoot;
@@ -28,14 +34,17 @@ bool FieldScene::init(
     }
 
     m_font20.load_from_vfs(m_vfs, HsjFontKind::Font20);
+    if (!m_cursorSprite.load_from_vfs(m_vfs, "Fight/mouse/mousedefault.sf2", "", m_cfg.pixelFormat, nullptr)) {
+        m_cursorSprite.load_from_vfs(m_vfs, "Sys.DAT::CURSOR.SF2", "Sys/Sys.DAT", m_cfg.pixelFormat, nullptr);
+    }
 
     m_hdReady = false;
-    if (m_cfg.hd2d) {
+    {
         std::string hdReason;
         m_hdReady = load_bucket_b_manifest_file(m_gameRoot + "\\hd\\bucket_b_manifest.json", m_hdManifest, &hdReason);
     }
 
-    if (lower_ascii(m_cfg.language) == "en" && m_cfg.fmvSubtitles) {
+    {
         std::vector<uint8_t> subBytes;
         if (m_vfs.read_root_file("en/hsj_fmv_subtitles.json", subBytes) ||
             m_vfs.read_root_file("en/Multimedia/Mov/hsj_fmv_subtitles.json", subBytes)) {
@@ -181,9 +190,15 @@ void FieldScene::shutdown() {
     m_outBgra8.clear();
     m_hdQuads.clear();
     m_initialized = false;
+    m_inputPaused = false;
     m_fmvActive = false;
     m_gameOverFmvActive = false;
     m_binkAdvancedThisFrame = false;
+    m_decodedBinkFrame = 0;
+    m_heldKeys.fill(false);
+    m_pulseKeys.fill(false);
+    m_showCursor = false;
+    m_hwnd = nullptr;
 }
 
 bool FieldScene::load_map_and_scripts(
@@ -225,6 +240,7 @@ bool FieldScene::load_map_and_scripts(
         m_map.set_player_position(m_map.map_width() / 2, (m_map.map_height() * 2) / 3, dir);
     }
     m_map.update_camera(active_view_width(), active_view_height());
+    m_map.snap_interpolation();
     // Disarm any portal overlapping spawn until the player leaves its hysteresis radius.
     m_lastTouchedPortalGroup = m_map.find_touch_portal_group(56);
     sync_campaign_location();
@@ -275,6 +291,8 @@ bool FieldScene::open_fmv_movie_id(uint32_t movieId) {
     if (movPath.empty()) return false;
     if (!m_bink.open(movPath, movName)) return false;
     m_fmvActive = true;
+    m_decodedBinkFrame = 0;
+    m_binkAdvancedThisFrame = false;
     return true;
 }
 
@@ -326,6 +344,7 @@ void FieldScene::step_tick_25hz() {
             m_bink.close();
             m_fmvActive = false;
             m_binkAdvancedThisFrame = false;
+            m_decodedBinkFrame = 0;
             if (m_gameOverFmvActive) {
                 m_gameOverFmvActive = false;
                 m_returnToTitle = true;
@@ -366,6 +385,7 @@ void FieldScene::step_tick_25hz() {
 
     const int viewW = active_view_width();
     const int viewH = active_view_height();
+    m_map.begin_tick_25hz();
     const BucketBManifest* hdPtr = m_hdReady ? &m_hdManifest : nullptr;
     for (int mapChain = 0; mapChain < 8; ++mapChain) {
         m_vm.step_tick_25hz(
@@ -422,16 +442,30 @@ void FieldScene::step_tick_25hz() {
         break;
     }
 
-    if (!m_dialogue.is_active() && !m_vm.is_input_locked() && !m_cfg.headless) {
+    if (!m_dialogue.is_active() && !m_vm.is_input_locked() && !m_inputPaused) {
+        const bool pollAsync = !m_externalInputPoll && !m_cfg.headless && m_hwnd != nullptr && (GetForegroundWindow() == m_hwnd);
+        auto is_down = [&](int vk) -> bool {
+            const size_t idx = static_cast<size_t>(vk & 0xFF);
+            if (m_heldKeys[idx] || m_pulseKeys[idx]) return true;
+            return pollAsync && (GetAsyncKeyState(vk) < 0);
+        };
+        const bool goLeft = is_down(VK_LEFT) || is_down('A');
+        const bool goRight = is_down(VK_RIGHT) || is_down('D');
+        const bool goUp = is_down(VK_UP) || is_down('W');
+        const bool goDown = is_down(VK_DOWN) || is_down('S');
+        const bool diag = ((goLeft || goRight) && (goUp || goDown));
+        const int speed = diag ? 4 : 6;
         int dx = 0, dy = 0;
-        if (GetAsyncKeyState(VK_LEFT) < 0 || GetAsyncKeyState('A') < 0) dx -= 6;
-        if (GetAsyncKeyState(VK_RIGHT) < 0 || GetAsyncKeyState('D') < 0) dx += 6;
-        if (GetAsyncKeyState(VK_UP) < 0 || GetAsyncKeyState('W') < 0) dy -= 6;
-        if (GetAsyncKeyState(VK_DOWN) < 0 || GetAsyncKeyState('S') < 0) dy += 6;
+        if (goLeft) dx -= speed;
+        if (goRight) dx += speed;
+        if (goUp) dy -= speed;
+        if (goDown) dy += speed;
         if (dx != 0 || dy != 0) {
+            m_map.cancel_click_move();
             m_map.move_player_delta(dx, dy);
         }
     }
+    m_pulseKeys.fill(false);
 
     m_map.step_actors_25hz();
     m_map.update_camera(viewW, viewH);
@@ -448,14 +482,20 @@ void FieldScene::step_tick_25hz() {
     }
 }
 
-void FieldScene::render(TitleFrameOutput& out) {
+void FieldScene::render(TitleFrameOutput& out, float alpha) {
     m_binkAdvancedThisFrame = false;
     m_hdQuads.clear();
     m_activeSubText.clear();
     m_activeSubMask = false;
+    out.subPixelOffsetX = 0.0f;
+    out.subPixelOffsetY = 0.0f;
+    out.fgBgra8 = nullptr;
 
     if (m_fmvActive) {
-        if (m_bink.decode_current_frame(m_outBgra8)) {
+        const uint32_t curBinkFrame = m_bink.current_frame();
+        const bool needDecode = (curBinkFrame == 0u || curBinkFrame != m_decodedBinkFrame || m_outBgra8.empty());
+        if (!needDecode || m_bink.decode_current_frame(m_outBgra8)) {
+            m_decodedBinkFrame = m_bink.current_frame();
             if (m_cfg.fmvSubtitles && lower_ascii(m_cfg.language) == "en") {
                 m_bink.active_subtitle(&m_subCatalog, m_activeSubText, m_activeSubMask);
             }
@@ -475,21 +515,64 @@ void FieldScene::render(TitleFrameOutput& out) {
     m_outBgra8.resize(static_cast<size_t>(viewW) * static_cast<size_t>(viewH) * 4u);
 
     const bool hd = m_cfg.hd2d && m_hdReady;
+    bool hasFgShift = false;
     if (m_battle.is_active()) {
         m_battle.render(
             m_fb16.data(), viewW, viewH, m_cfg.pixelFormat,
-            m_font20, m_campaign, m_tables, m_cfg.vwf, hd, &m_hdQuads);
+            m_font20, m_campaign, m_tables, m_cfg.vwf, hd, &m_hdQuads, alpha);
     } else if (m_campMenu.is_open()) {
         m_campMenu.render(
             m_fb16.data(), viewW, viewH, m_cfg.pixelFormat,
             m_font20, m_campaign, m_tables, m_cfg.vwf, hd, &m_hdQuads);
     } else {
-        m_map.render(m_fb16.data(), viewW, viewH, m_cfg.pixelFormat, m_vm.fade_32(), hd, &m_hdQuads);
+        uint8_t* fgPtr = nullptr;
+        if (!m_dialogue.is_active()) {
+            m_fgBgra8.resize(static_cast<size_t>(viewW) * static_cast<size_t>(viewH) * 4u);
+            fgPtr = m_fgBgra8.data();
+        }
+        m_map.render(m_fb16.data(), viewW, viewH, m_cfg.pixelFormat, m_vm.fade_32(), hd, &m_hdQuads, alpha, fgPtr);
+        hasFgShift = (fgPtr != nullptr) && (m_map.sub_pixel_cam_x() != 0.0f || m_map.sub_pixel_cam_y() != 0.0f);
 
         if (m_dialogue.is_active()) {
             m_dialogue.render(
                 m_fb16.data(), viewW, viewH, m_cfg.pixelFormat,
                 m_font20, m_cfg.vwf, hd, &m_hdQuads);
+        }
+    }
+
+    if (m_showCursor && m_cursorSprite.frame_count() > 0u) {
+        if (hasFgShift) {
+            const size_t pxCount = static_cast<size_t>(viewW) * static_cast<size_t>(viewH);
+            std::vector<uint16_t> curA(pxCount, 0x0000u), curB(pxCount, 0xFFFFu);
+            if (!m_cursorSprite.blit_anim(0u, m_mouseX - 320, m_mouseY - 260, curA.data(), viewW, viewH, m_cfg.pixelFormat, 32, false, nullptr)) {
+                m_cursorSprite.blit_to_fb(0u, m_mouseX, m_mouseY, curA.data(), viewW, viewH, m_cfg.pixelFormat, 32, false, nullptr);
+                m_cursorSprite.blit_to_fb(0u, m_mouseX, m_mouseY, curB.data(), viewW, viewH, m_cfg.pixelFormat, 32, false, nullptr);
+            } else {
+                m_cursorSprite.blit_anim(0u, m_mouseX - 320, m_mouseY - 260, curB.data(), viewW, viewH, m_cfg.pixelFormat, 32, false, nullptr);
+            }
+            const bool is565 = (m_cfg.pixelFormat == SurfacePixelFormat::Rgb565);
+            for (size_t i = 0; i < pxCount; ++i) {
+                if (curA[i] != 0x0000u || curB[i] != 0xFFFFu) {
+                    const uint16_t c = curA[i];
+                    const uint8_t r5 = static_cast<uint8_t>((c >> (is565 ? 11 : 10)) & 31u);
+                    const uint8_t b5 = static_cast<uint8_t>(c & 31u);
+                    uint8_t* dst = m_fgBgra8.data() + i * 4u;
+                    dst[0] = static_cast<uint8_t>((b5 << 3) | (b5 >> 2));
+                    if (is565) {
+                        const uint8_t g6 = static_cast<uint8_t>((c >> 5) & 63u);
+                        dst[1] = static_cast<uint8_t>((g6 << 2) | (g6 >> 4));
+                    } else {
+                        const uint8_t g5 = static_cast<uint8_t>((c >> 5) & 31u);
+                        dst[1] = static_cast<uint8_t>((g5 << 3) | (g5 >> 2));
+                    }
+                    dst[2] = static_cast<uint8_t>((r5 << 3) | (r5 >> 2));
+                    dst[3] = 255u;
+                }
+            }
+        } else if (!m_cursorSprite.blit_anim(
+                0u, m_mouseX - 320, m_mouseY - 260, m_fb16.data(), viewW, viewH, m_cfg.pixelFormat, 32, false, nullptr)) {
+            m_cursorSprite.blit_to_fb(
+                0u, m_mouseX, m_mouseY, m_fb16.data(), viewW, viewH, m_cfg.pixelFormat, 32, false, nullptr);
         }
     }
 
@@ -522,6 +605,10 @@ void FieldScene::render(TitleFrameOutput& out) {
     out.subtitleUtf8 = nullptr;
     out.maskSubtitleBar = false;
     out.hdQuads = m_hdQuads.empty() ? nullptr : &m_hdQuads;
+    const bool uiBlocksSubPixel = m_battle.is_active() || m_campMenu.is_open() || m_dialogue.is_active();
+    out.subPixelOffsetX = uiBlocksSubPixel ? 0.0f : m_map.sub_pixel_cam_x();
+    out.subPixelOffsetY = uiBlocksSubPixel ? 0.0f : m_map.sub_pixel_cam_y();
+    out.fgBgra8 = hasFgShift ? m_fgBgra8.data() : nullptr;
 }
 
 void FieldScene::on_key_down(int vKey) {
@@ -587,19 +674,68 @@ void FieldScene::on_key_down(int vKey) {
         return;
     }
 
-    int dx = 0, dy = 0;
-    if (vKey == VK_LEFT || vKey == 'A') dx = -8;
-    else if (vKey == VK_RIGHT || vKey == 'D') dx = 8;
-    else if (vKey == VK_UP || vKey == 'W') dy = -8;
-    else if (vKey == VK_DOWN || vKey == 'S') dy = 8;
-    if (dx != 0 || dy != 0) {
-        m_map.move_player_delta(dx, dy);
+    if (vKey == VK_LEFT || vKey == VK_RIGHT || vKey == VK_UP || vKey == VK_DOWN ||
+        vKey == 'A' || vKey == 'D' || vKey == 'W' || vKey == 'S') {
+        const size_t idx = static_cast<size_t>(vKey & 0xFF);
+        m_heldKeys[idx] = true;
+        m_pulseKeys[idx] = true;
+    }
+}
+
+void FieldScene::on_key_up(int vKey) {
+    m_heldKeys[static_cast<size_t>(vKey & 0xFF)] = false;
+}
+
+void FieldScene::clear_input_state() {
+    m_heldKeys.fill(false);
+    m_pulseKeys.fill(false);
+}
+
+void FieldScene::set_input_paused(bool paused) {
+    m_inputPaused = paused;
+    if (paused) {
+        clear_input_state();
+    }
+}
+
+void FieldScene::set_widescreen(bool enabled) {
+    if (m_cfg.widescreen == enabled) return;
+    m_cfg.widescreen = enabled;
+    if (m_initialized && m_map.is_loaded()) {
         m_map.update_camera(active_view_width(), active_view_height());
+        m_map.snap_interpolation();
+    }
+}
+
+void FieldScene::set_language(const std::string& lang) {
+    const std::string norm = (lower_ascii(lang) == "zh") ? "zh" : "en";
+    if (norm == lower_ascii(m_cfg.language)) return;
+    m_cfg.language = norm;
+    if (!m_initialized) return;
+    if (!m_vfs.mount(m_gameRoot, m_cfg.language)) return;
+    m_font20.load_from_vfs(m_vfs, HsjFontKind::Font20);
+    if (!m_cursorSprite.load_from_vfs(m_vfs, "Fight/mouse/mousedefault.sf2", "", m_cfg.pixelFormat, nullptr)) {
+        m_cursorSprite.load_from_vfs(m_vfs, "Sys.DAT::CURSOR.SF2", "Sys/Sys.DAT", m_cfg.pixelFormat, nullptr);
+    }
+    m_tables.load_from_vfs(m_vfs);
+    m_campaign.load_sys_tables(m_vfs);
+    const BucketBManifest* hdPtr = m_hdReady ? &m_hdManifest : nullptr;
+    m_campMenu.reload_localized_assets(m_vfs, hdPtr);
+    m_battle.reload_localized_assets(m_vfs, hdPtr);
+    m_dialogue.reload_chrome(m_vfs, m_cfg.pixelFormat);
+    if (!m_map.map_stem().empty()) {
+        m_msg.load_from_vfs(m_vfs, m_map.map_stem());
+        if (!m_vm.is_busy()) {
+            m_eve.load_from_vfs(m_vfs, m_map.map_stem());
+        }
     }
 }
 
 void FieldScene::on_mouse_move(int engX, int engY) {
     if (!m_initialized || m_fmvActive) return;
+    m_mouseX = std::clamp(engX, 0, std::max(0, active_view_width() - 1));
+    m_mouseY = std::clamp(engY, 0, std::max(0, active_view_height() - 1));
+    m_showCursor = true;
     if (m_battle.is_active()) {
         m_battle.on_mouse_move(engX, engY, m_campaign, m_tables);
         return;

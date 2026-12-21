@@ -129,20 +129,21 @@ bool safe_read_main_canvas_ptrs(void*& outCanvasObj, void*& outMainPixels) {
     outCanvasObj = nullptr;
     outMainPixels = nullptr;
     if (!g_hdMainExe) return false;
-    __try {
+    bool ok = run_seh([&] {
         const auto* base = reinterpret_cast<const uint8_t*>(g_hdMainExe);
         void* app = *reinterpret_cast<void* const*>(base + 0x0018F38Cu);
-        if (!app) return false;
+        if (!app) return;
         void* canvas = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(app) + 0x280u);
-        if (!canvas) return false;
+        if (!canvas) return;
         outCanvasObj = canvas;
         outMainPixels = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(canvas) + 0x28u);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    });
+    if (!ok) {
         outCanvasObj = nullptr;
         outMainPixels = nullptr;
         return false;
     }
+    return outCanvasObj != nullptr;
 }
 
 bool safe_decode_saf_picture_1x(
@@ -150,23 +151,20 @@ bool safe_decode_saf_picture_1x(
     size_t safSpan,
     uint32_t picIdx,
     HdPictureData* data) {
-    __try {
-        return decode_saf_picture_1x(
+    bool decoded = false;
+    const bool ok = run_seh([&] {
+        decoded = decode_saf_picture_1x(
             safBuf, safSpan, picIdx,
             data->width1x, data->height1x,
             data->refRgb555, data->refOpaque, data->refRgba1x);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
+    return ok && decoded;
 }
 
 bool safe_read_csaf_pic_idx(const void* self, int32_t& outPicIdx) {
-    __try {
+    return run_seh([&] {
         outPicIdx = *reinterpret_cast<const int32_t*>(static_cast<const uint8_t*>(self) + 0x2Cu);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
 }
 
 bool safe_read_render_full_result(
@@ -179,7 +177,7 @@ bool safe_read_render_full_result(
     int32_t& h,
     int32_t& picIdx,
     uint16_t& layerCount) {
-    __try {
+    return run_seh([&] {
         bufPtr = *outBuf;
         w = *outW;
         h = *outH;
@@ -187,19 +185,16 @@ bool safe_read_render_full_result(
         picIdx = *reinterpret_cast<const int32_t*>(raw + 0x2Cu);
         const auto* framePtr = *reinterpret_cast<const uint8_t* const*>(raw + 0x18u);
         layerCount = framePtr ? *reinterpret_cast<const uint16_t*>(framePtr + 8u) : 0u;
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
 }
 
 bool safe_compute_saf_fp(const uint8_t* safBuf, SafFingerprint& outFp) {
     if (!safBuf) return false;
-    __try {
-        return compute_saf_fingerprint(safBuf, 64u * 1024u * 1024u, outFp);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    bool valid = false;
+    const bool ok = run_seh([&] {
+        valid = compute_saf_fingerprint(safBuf, 64u * 1024u * 1024u, outFp);
+    });
+    return ok && valid;
 }
 
 std::shared_ptr<const HdPictureData> get_or_load_hd_picture(
@@ -1053,12 +1048,13 @@ void consume_active_hd_quads(
     int fbW,
     int fbH,
     bool topDown,
-    std::vector<HdQuadDraw>& outQuads) {
+    std::vector<HdQuadDraw>& outQuads,
+    int cropX) {
     outQuads.clear();
     if (!g_hdHooksInstalled || !fbRgb555Bytes || fbW <= 0 || fbH <= 0) return;
 
     // Fast sampled framebuffer checksum so redundant WM_PAINT repaints retain active HD quads without flicker.
-    uint32_t fbSum = 0x811C9DC5u;
+    uint32_t fbSum = 0x811C9DC5u ^ static_cast<uint32_t>(cropX);
     const int rowStep = std::max(1, fbH / 25);
     const size_t rowBytes = static_cast<size_t>(fbW) * 2u;
     for (int y = 0; y < fbH; y += rowStep) {
@@ -1070,10 +1066,20 @@ void consume_active_hd_quads(
         }
     }
 
+    auto emitCropped = [&](const std::vector<HdQuadDraw>& uncropped) {
+        for (HdQuadDraw q : uncropped) {
+            q.dstX -= cropX;
+            if (!evaluate_quad_visibility_and_fade(q, fbRgb555Bytes, fbStrideBytes, fbW, fbH, topDown)) {
+                continue;
+            }
+            outQuads.push_back(std::move(q));
+        }
+    };
+
     std::lock_guard<std::mutex> lk(g_hdMutex);
     if (g_pendingQuads.empty()) {
         if (fbSum == g_lastFbChecksum && !g_lastCommittedQuads.empty()) {
-            outQuads = g_lastCommittedQuads;
+            emitCropped(g_lastCommittedQuads);
         } else {
             g_lastCommittedQuads.clear();
             g_lastFbChecksum = fbSum;
@@ -1084,6 +1090,8 @@ void consume_active_hd_quads(
     std::vector<PendingQuadItem> pending;
     pending.swap(g_pendingQuads);
 
+    std::vector<HdQuadDraw> rawCommitted;
+    rawCommitted.reserve(pending.size());
     for (const auto& item : pending) {
         auto pic = get_or_load_hd_picture(item.assetId, item.picIdx, item.safBuf, item.safSpan);
         if (!pic) continue;
@@ -1095,13 +1103,12 @@ void consume_active_hd_quads(
         q.srcY = item.srcY;
         q.clipW = item.clipW;
         q.clipH = item.clipH;
-        if (evaluate_quad_visibility_and_fade(q, fbRgb555Bytes, fbStrideBytes, fbW, fbH, topDown)) {
-            outQuads.push_back(std::move(q));
-        }
+        rawCommitted.push_back(std::move(q));
     }
 
-    g_lastCommittedQuads = outQuads;
+    g_lastCommittedQuads = std::move(rawCommitted);
     g_lastFbChecksum = fbSum;
+    emitCropped(g_lastCommittedQuads);
 }
 
 void clear_active_hd_quads() {

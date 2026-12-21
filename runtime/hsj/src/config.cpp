@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -44,7 +45,10 @@ std::string read_env_utf8(const wchar_t* name) {
     return {};
 }
 
-int parse_tribool_flag_from_cmdline(const std::wstring& cmdLine, const std::wstring& flag) {
+int parse_tribool_flag_from_cmdline(
+    const std::wstring& cmdLine,
+    const std::wstring& flag,
+    size_t* outLastPos = nullptr) {
     int result = -1;
     size_t searchFrom = 0;
     while (searchFrom < cmdLine.size()) {
@@ -58,12 +62,15 @@ int parse_tribool_flag_from_cmdline(const std::wstring& cmdLine, const std::wstr
         }
         if (after == cmdLine.size() || cmdLine[after] == L' ' || cmdLine[after] == L'\t') {
             result = 1;
+            if (outLastPos) *outLastPos = pos;
         } else if (cmdLine[after] == L'=' && after + 1 < cmdLine.size()) {
             const wchar_t c = cmdLine[after + 1];
             if (c == L'0' || c == L'f' || c == L'F' || c == L'n' || c == L'N') {
                 result = 0;
+                if (outLastPos) *outLastPos = pos;
             } else if (c == L'1' || c == L't' || c == L'T' || c == L'y' || c == L'Y') {
                 result = 1;
+                if (outLastPos) *outLastPos = pos;
             }
         }
         searchFrom = after;
@@ -118,6 +125,13 @@ std::string parse_string_flag_from_cmdline(const std::wstring& cmdLine, const st
     return result;
 }
 
+bool parse_bool_value(const std::string& raw, bool fallback) {
+    const std::string lv = lower_ascii(trim(raw));
+    if (lv == "1" || lv == "true" || lv == "yes" || lv == "on") return true;
+    if (lv == "0" || lv == "false" || lv == "no" || lv == "off") return false;
+    return fallback;
+}
+
 std::string normalize_lang(const std::string& raw, const std::string& fallback) {
     const std::string lv = lower_ascii(trim(raw));
     if (lv == "en" || lv == "zh") return lv;
@@ -126,9 +140,9 @@ std::string normalize_lang(const std::string& raw, const std::string& fallback) 
 
 CrtMode parse_crt_mode(const std::string& raw, CrtMode fallback) {
     const std::string lv = lower_ascii(trim(raw));
-    if (lv == "off" || lv == "0") return CrtMode::Off;
-    if (lv == "aperture_grille" || lv == "1") return CrtMode::ApertureGrille;
-    if (lv == "slot_mask" || lv == "2") return CrtMode::SlotMask;
+    if (lv == "off" || lv == "none" || lv == "0") return CrtMode::Off;
+    if (lv == "lottes" || lv == "lottes_shadow" || lv == "aperture_grille" || lv == "1") return CrtMode::Lottes;
+    if (lv == "lottes_aperture" || lv == "slot_mask" || lv == "2") return CrtMode::LottesAperture;
     return fallback;
 }
 
@@ -152,6 +166,7 @@ RuntimeConfig parse_config_text(const std::string& iniText) {
     }
     std::istringstream iss(startOff ? iniText.substr(startOff) : iniText);
     std::string line;
+    bool sawBorderless = false;
     while (std::getline(iss, line)) {
         const size_t comment = line.find_first_of(";#");
         if (comment != std::string::npos) line.resize(comment);
@@ -167,11 +182,29 @@ RuntimeConfig parse_config_text(const std::string& iniText) {
         } else if (key == "window_height") {
             cfg.windowHeight = parse_int_clamped(val, cfg.windowHeight, 400, 4320);
         } else if (key == "fullscreen") {
-            cfg.fullscreen = parse_int_clamped(val, 0, 0, 1) != 0;
+            if (!sawBorderless) {
+                cfg.fullscreen = parse_bool_value(val, cfg.fullscreen);
+                cfg.borderlessWindow = cfg.fullscreen;
+            }
+        } else if (key == "borderless_window") {
+            sawBorderless = true;
+            cfg.borderlessWindow = parse_bool_value(val, cfg.borderlessWindow);
+            cfg.fullscreen = cfg.borderlessWindow;
+        } else if (key == "start_borderless") {
+            cfg.startBorderless = parse_bool_value(val, cfg.startBorderless);
+        } else if (key == "borderless_fit") {
+            const std::string lv = lower_ascii(trim(val));
+            if (lv == "window" || lv == "0" || lv == "false") {
+                cfg.borderlessFitMonitor = false;
+            } else if (lv == "monitor" || lv == "full" || lv == "1" || lv == "true") {
+                cfg.borderlessFitMonitor = true;
+            }
         } else if (key == "vsync") {
             cfg.vsync = parse_int_clamped(val, 1, 0, 1) != 0;
         } else if (key == "target_present_hz") {
             cfg.targetPresentHz = parse_int_clamped(val, cfg.targetPresentHz, 20, 240);
+        } else if (key == "motion_interp") {
+            cfg.motionInterp = parse_bool_value(val, cfg.motionInterp);
         } else if (key == "pixel_format") {
             cfg.pixelFormat = parse_pixel_format(val, cfg.pixelFormat);
         } else if (key == "crt_mode") {
@@ -182,6 +215,12 @@ RuntimeConfig parse_config_text(const std::string& iniText) {
             cfg.maskStrength = parse_float_clamped(val, cfg.maskStrength, 0.0f, 1.0f);
         } else if (key == "bloom_strength") {
             cfg.bloomStrength = parse_float_clamped(val, cfg.bloomStrength, 0.0f, 0.5f);
+        } else if (key == "crt_sharpness") {
+            cfg.crtSharpness = parse_float_clamped(val, cfg.crtSharpness, 1.0f, 5.0f);
+        } else if (key == "crt_curvature") {
+            cfg.crtCurvature = parse_float_clamped(val, cfg.crtCurvature, 0.00f, 0.08f);
+        } else if (key == "crt_brightness") {
+            cfg.crtBrightness = parse_float_clamped(val, cfg.crtBrightness, 0.80f, 1.40f);
         } else if (key == "virtual_cd_drive" && !val.empty()) {
             const char drv = static_cast<char>(std::toupper(static_cast<unsigned char>(val[0])));
             if (drv >= 'A' && drv <= 'Z') cfg.virtualCdDrive = drv;
@@ -207,7 +246,13 @@ RuntimeConfig parse_config_text(const std::string& iniText) {
             cfg.qaExitAfterDumps = parse_int_clamped(val, cfg.qaExitAfterDumps, 0, 10000);
         } else if (key == "log_file") {
             cfg.logFile = val;
+        } else {
+            parse_controls_ini_kv(cfg.controls, key, val);
         }
+    }
+    if (cfg.startBorderless) {
+        cfg.borderlessWindow = true;
+        cfg.fullscreen = true;
     }
     return cfg;
 }
@@ -322,14 +367,123 @@ RuntimeConfig load_runtime_config(const std::wstring& iniPath, const std::wstrin
     if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-battle"); !v.empty()) {
         cfg.qaBattleId = parse_int_clamped(v, -1, 0, 1024);
     }
+    size_t miPos = 0, noMiPos = 0;
+    const int miFlag = parse_tribool_flag_from_cmdline(cmdLine, L"--motion-interp", &miPos);
+    const int noMiFlag = parse_tribool_flag_from_cmdline(cmdLine, L"--no-motion-interp", &noMiPos);
+    if (miFlag >= 0 && (noMiFlag < 0 || miPos >= noMiPos)) {
+        cfg.motionInterp = (miFlag != 0);
+    } else if (noMiFlag >= 0) {
+        cfg.motionInterp = (noMiFlag == 0);
+    }
+    size_t sbPos = 0, bPos = 0;
+    const int sbFlag = parse_tribool_flag_from_cmdline(cmdLine, L"--start-borderless", &sbPos);
+    const int bFlag = parse_tribool_flag_from_cmdline(cmdLine, L"--borderless", &bPos);
+    if (sbFlag >= 0) {
+        cfg.startBorderless = (sbFlag != 0);
+        if (bFlag < 0 || sbPos >= bPos) {
+            cfg.borderlessWindow = cfg.startBorderless;
+            cfg.fullscreen = cfg.startBorderless;
+        }
+    }
+    if (bFlag >= 0 && (sbFlag < 0 || bPos >= sbPos || !cfg.startBorderless)) {
+        cfg.borderlessWindow = (bFlag != 0);
+        cfg.fullscreen = cfg.borderlessWindow;
+    }
+    if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-interp-alpha"); !v.empty()) {
+        cfg.qaInterpAlpha = parse_float_clamped(v, cfg.qaInterpAlpha, 0.0f, 1.0f);
+    }
+    if (std::string v = parse_string_flag_from_cmdline(cmdLine, L"--qa-open-menu"); !v.empty()) {
+        cfg.qaOpenMenu = parse_int_clamped(v, cfg.qaOpenMenu, 0, 3);
+    }
     return cfg;
+}
+
+bool save_runtime_config_ini(const std::wstring& iniPath, const RuntimeConfig& cfg) {
+    if (iniPath.empty() || cfg.headless) return false;
+    const std::wstring tmpPath = iniPath + L".tmp";
+    {
+        std::ofstream ofs(tmpPath.c_str(), std::ios::binary | std::ios::trunc);
+        if (!ofs) return false;
+
+        const int bw = (cfg.borderlessWindow || cfg.fullscreen) ? 1 : 0;
+        const float scanline = std::clamp(cfg.scanlineStrength, 0.0f, 1.0f);
+        const float mask = std::clamp(cfg.maskStrength, 0.0f, 1.0f);
+        const float bloom = std::clamp(cfg.bloomStrength, 0.0f, 0.5f);
+        const float sharpness = std::clamp(cfg.crtSharpness, 1.0f, 5.0f);
+        const float curvature = std::clamp(cfg.crtCurvature, 0.00f, 0.08f);
+        const float brightness = std::clamp(cfg.crtBrightness, 0.80f, 1.40f);
+        const std::string lang = (lower_ascii(cfg.language) == "zh") ? "zh" : "en";
+        const std::string logFile = cfg.logFile.empty() ? std::string("hsj_runtime.log") : cfg.logFile;
+
+        char fbuf[256] = {};
+        ofs << "; Tiandi Jie Gaiden: Huan Shen Jie (hsj, 2002 v1.06E) - Windows 11 Modern Runtime (HsjNative.exe)\n"
+            << "; Launch Exe\\HsjNative.exe directly (0% Rpg.exe / 0% protect.dll StarForce).\n"
+            << "; Hotkeys: F1 / Home = In-Game Settings & CRT Menu, F8 = 60Hz Motion Interp, F9 = CRT Preset, F11 = Borderless Window.\n\n"
+            << "[display]\n"
+            << "window_width=" << std::clamp(cfg.windowWidth, 640, 7680) << "\n"
+            << "window_height=" << std::clamp(cfg.windowHeight, 400, 4320) << "\n"
+            << "fullscreen=" << bw << "\n"
+            << "borderless_window=" << bw << "\n"
+            << "start_borderless=" << (cfg.startBorderless ? 1 : 0) << "\n"
+            << "borderless_fit=" << (cfg.borderlessFitMonitor ? "monitor" : "window") << "\n"
+            << "vsync=" << (cfg.vsync ? 1 : 0) << "\n"
+            << "target_present_hz=" << std::clamp(cfg.targetPresentHz, 20, 240) << "\n"
+            << "; 1 = decouple 25 Hz logic from 60 Hz+ interpolated motion, camera & temporal frame smoothing (F8)\n"
+            << "motion_interp=" << (cfg.motionInterp ? 1 : 0) << "\n"
+            << "; 16-bit internal surface pixel format used by HsjNative.exe: rgb565 or rgb555\n"
+            << "pixel_format=" << pixel_format_name(cfg.pixelFormat) << "\n\n"
+            << "[crt]\n"
+            << "; CRT shader preset: off, lottes (Shadow Mask), lottes_aperture (Aperture Grille) (F9)\n"
+            << "crt_mode=" << crt_mode_name(cfg.crtMode) << "\n";
+        std::snprintf(
+            fbuf, sizeof(fbuf),
+            "scanline_strength=%.2f\nmask_strength=%.2f\nbloom_strength=%.2f\n"
+            "crt_sharpness=%.2f\ncrt_curvature=%.3f\ncrt_brightness=%.2f\n",
+            scanline, mask, bloom, sharpness, curvature, brightness);
+        ofs << fbuf << "\n"
+            << "[nocd]\n"
+            << "; Virtual CD-ROM drive letter returned by GetDriveTypeA / GetVolumeInformationA (\"PLAY_DISC\")\n"
+            << "virtual_cd_drive=" << ((cfg.virtualCdDrive >= 'A' && cfg.virtualCdDrive <= 'Z') ? cfg.virtualCdDrive : 'H') << "\n\n"
+            << "[l10n]\n"
+            << "; en = transparent ..\\en\\ non-destructive overlay | zh = original Traditional Chinese assets\n"
+            << "language=" << lang << "\n"
+            << "vwf=" << (cfg.vwf ? 1 : 0) << "\n"
+            << "; 1 = real 16:9 widescreen (856x480) support + automatic PAR 1:1 pillarbox\n"
+            << "widescreen=" << (cfg.widescreen ? 1 : 0) << "\n"
+            << "; 1 = render frame-synced English subtitles over Bink FMVs\n"
+            << "fmv_subtitles=" << (cfg.fmvSubtitles ? 1 : 0) << "\n"
+            << "; 1 = 4x HD compositor exclusively for Bucket-B 2D illustrated art (0% pixel art touched)\n"
+            << "hd_2d=" << (cfg.hd2d ? 1 : 0) << "\n\n"
+            << "[qa]\n"
+            << "headless=0\n"
+            << "qa_dump_dir=\n"
+            << "qa_dump_every_n=1\n"
+            << "qa_dump_max_frames=60\n"
+            << "qa_exit_after_dumps=0\n\n"
+            << "[debug]\n"
+            << "log_file=" << logFile << "\n";
+        write_controls_ini_section(ofs, cfg.controls);
+        ofs.flush();
+        if (!ofs) {
+            ofs.close();
+            DeleteFileW(tmpPath.c_str());
+            return false;
+        }
+    }
+
+    if (MoveFileExW(tmpPath.c_str(), iniPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        return true;
+    }
+    const BOOL copied = CopyFileW(tmpPath.c_str(), iniPath.c_str(), FALSE);
+    DeleteFileW(tmpPath.c_str());
+    return copied != FALSE;
 }
 
 const char* crt_mode_name(CrtMode mode) {
     switch (mode) {
         case CrtMode::Off: return "off";
-        case CrtMode::ApertureGrille: return "aperture_grille";
-        case CrtMode::SlotMask: return "slot_mask";
+        case CrtMode::Lottes: return "lottes";
+        case CrtMode::LottesAperture: return "lottes_aperture";
     }
     return "off";
 }

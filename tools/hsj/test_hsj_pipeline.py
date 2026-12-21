@@ -441,7 +441,7 @@ class HsjGameDataIntegrationTests(unittest.TestCase):
                     "file": "Multimedia/Map/Dat/Mp0101.msg",
                     "key": "g010_l02",
                     "max_width_px": 500,
-                    "target": "Second Senior Brother... are you /sstill/n angry?",
+                    "target": "Qianyang... are you /sstill/n angry?",
                 },
                 {
                     "id": "enc::Multimedia/public/Ail2.ENC::r0001_name",
@@ -475,7 +475,7 @@ class HsjGameDataIntegrationTests(unittest.TestCase):
             # Verify .MSG updated cleanly (both loose file and mirrored Dat.dat entry)
             loose_msg_bytes = (out_dir / "Multimedia/Map/Dat/Mp0101.msg").read_bytes()
             new_msg = parse_msg_bytes(loose_msg_bytes)
-            self.assertEqual(new_msg.groups[10].entries[2].text, "Second Senior Brother... are you /sstill/n angry?")
+            self.assertEqual(new_msg.groups[10].entries[2].text, "Qianyang... are you /sstill/n angry?")
             new_map_dat = parse_dat_bytes((out_dir / "Multimedia/Map/Dat/Dat.dat").read_bytes())
             mirrored_entry = new_map_dat.get_file("MP0101.MSG")
             self.assertIsNotNone(mirrored_entry)

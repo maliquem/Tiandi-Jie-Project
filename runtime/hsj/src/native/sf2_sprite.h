@@ -36,6 +36,7 @@ struct Sf2AnimRecord {
     int32_t bboxY = 0;
     int32_t bboxW = 0;
     int32_t bboxH = 0;
+    uint16_t durationTicks = 1;
     std::vector<Sf2AnimSubframe> subframes;
 };
 
@@ -100,6 +101,14 @@ public:
         bool hdEnabled = true,
         std::vector<HdQuadDraw>* outHdQuads = nullptr,
         bool flipX = false);
+
+    // Pre-rasterizes opaque pixels across all anims & subframes (with exact dx/dy offsets)
+    // directly from SF2 RLE tiles into a compact dstW*dstH 0/1 mask without allocating RGB buffers.
+    bool rasterize_opaque_mask(
+        int dstW,
+        int dstH,
+        std::vector<uint8_t>& outMask,
+        bool markOutsideBlocked = false) const;
 
 private:
     std::vector<uint8_t> m_uncompressed;

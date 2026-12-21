@@ -181,14 +181,19 @@ std::string MsgArchive::get_line(size_t groupIdx, size_t lineIdx) const {
     return {};
 }
 
-bool DialogueBox::init(const Vfs& vfs, SurfacePixelFormat fmt) {
-    clear();
+bool DialogueBox::reload_chrome(const Vfs& vfs, SurfacePixelFormat fmt) {
     // F-TALK, F-NAME, F-YESNO are Bucket-A/C UI chrome -> strictly 1x (hdManifest = nullptr).
     const bool okTalk = m_ftalk.load_from_vfs(vfs, "Sys.DAT::F-TALK.SF2", "Sys/Sys.DAT", fmt, nullptr);
     const bool okName = m_fname.load_from_vfs(vfs, "Sys.DAT::F-NAME.SF2", "Sys/Sys.DAT", fmt, nullptr);
     const bool okYn = m_fyesno.load_from_vfs(vfs, "Sys.DAT::F-YESNO.SF2", "Sys/Sys.DAT", fmt, nullptr);
     m_chromeLoaded = okTalk && okName && okYn;
+    m_bustCache.clear();
     return okTalk;
+}
+
+bool DialogueBox::init(const Vfs& vfs, SurfacePixelFormat fmt) {
+    clear();
+    return reload_chrome(vfs, fmt);
 }
 
 void DialogueBox::clear() {

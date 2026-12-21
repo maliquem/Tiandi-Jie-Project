@@ -1,5 +1,7 @@
 #pragma once
 
+#include "config.h"
+
 #include <windows.h>
 
 #include <cstdint>
@@ -17,6 +19,23 @@ struct ViewportRect {
 struct Point2i {
     int x = 0;
     int y = 0;
+};
+
+struct FrameMotionMeta {
+    int camX = 0;
+    int camY = 0;
+    bool hasCamera = false;
+    bool uiOverlayActive = false;
+    bool isFmv = false;
+
+    bool operator==(const FrameMotionMeta& o) const {
+        return camX == o.camX &&
+               camY == o.camY &&
+               hasCamera == o.hasCamera &&
+               uiOverlayActive == o.uiOverlayActive &&
+               isFmv == o.isFmv;
+    }
+    bool operator!=(const FrameMotionMeta& o) const { return !(*this == o); }
 };
 
 // Converts 16-bit RGB555 (0RRRRRGGGGGBBBBB) DIB pixels to top-down RGBA8.
@@ -95,5 +114,23 @@ bool is_virtual_registry_path(HKEY hKey, const char* subKey);
 
 // Returns true iff a MessageBoxA CP950 string is one of smzz's CD2 insert/do-not-eject prompts.
 bool is_nocd_prompt_message(const char* text);
+
+// Computes outer Win32 window rectangle & style for Windowed vs Borderless (Full Monitor or Window Size).
+RECT compute_window_mode_rect(
+    const RECT& rcMonitor,
+    const RECT& rcWork,
+    bool borderless,
+    bool borderlessFitMonitor,
+    int clientW,
+    int clientH,
+    DWORD& outStyle);
+
+// Applies Windowed / Borderless Window mode live on a Win32 window (no-op when headless).
+void apply_window_mode(
+    HWND hwnd,
+    const RuntimeConfig& cfg,
+    WINDOWPLACEMENT& savedPlacement,
+    bool& wasBorderless,
+    bool forceResizeWindowed = false);
 
 } // namespace smzz

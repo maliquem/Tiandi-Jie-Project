@@ -32,6 +32,7 @@ enum class CampTab : int {
 class CampMenu {
 public:
     bool init(const Vfs& vfs, const BucketBManifest* hdManifest, SurfacePixelFormat fmt);
+    void reload_localized_assets(const Vfs& vfs, const BucketBManifest* hdManifest);
     void shutdown();
 
     void open(CampTab initialTab, CampaignState& campaign, const GameTables& tables);
@@ -85,6 +86,7 @@ private:
     };
 
     void refresh_save_slots(const Vfs& vfs, const GameTables& tables);
+    bool load_sprites(const Vfs& vfs, const BucketBManifest* hdManifest, SurfacePixelFormat fmt);
     std::vector<ListRow> build_item_rows(const CampaignState& campaign, const GameTables& tables) const;
     std::vector<ListRow> build_skill_rows(const TsfPartySlot& slot, const GameTables& tables) const;
     std::vector<ListRow> build_shop_rows(const CampaignState& campaign, const GameTables& tables) const;

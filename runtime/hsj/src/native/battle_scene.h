@@ -82,12 +82,17 @@ struct BattleUnit {
     int footX = 0;
     int footY = 0;
     int atbGauge = 0; // 0..1000
+    int prevAtbGauge = 0;
     bool defending = false;
     std::string statusName;
     int statusTurns = 0;
 
     BattleAnimKind animKind = BattleAnimKind::Idle;
     int animTimer = 0;
+    int prevOffsetX = 0;
+    int prevOffsetY = 0;
+    int currOffsetX = 0;
+    int currOffsetY = 0;
     BattleActorSprites sprites;
 
     bool is_alive() const { return hp > 0; }
@@ -96,6 +101,7 @@ struct BattleUnit {
 struct BattleFloatingNumber {
     int x = 0;
     int y = 0;
+    int prevY = 0;
     std::string text;
     uint8_t r = 255;
     uint8_t g = 240;
@@ -118,6 +124,7 @@ struct BattleVictorySummary {
 class BattleScene {
 public:
     bool init(const Vfs& vfs, const BucketBManifest* hdManifest, SurfacePixelFormat fmt, bool headless);
+    void reload_localized_assets(const Vfs& vfs, const BucketBManifest* hdManifest);
     void shutdown();
 
     bool start_encounter(
@@ -138,6 +145,7 @@ public:
     const ResolvedEncounter& encounter() const { return m_encounter; }
     const std::vector<BattleUnit>& allies() const { return m_allies; }
     const std::vector<BattleUnit>& enemies() const { return m_enemies; }
+    const std::vector<BattleFloatingNumber>& floating_numbers() const { return m_floatNums; }
     const BattleVictorySummary& victory_summary() const { return m_victory; }
     bool has_valid_floor() const { return m_floorSprite && m_floorSprite->frame_count() > 0u; }
 
@@ -152,7 +160,8 @@ public:
         const GameTables& tables,
         bool vwfEnabled,
         bool hdEnabled,
-        std::vector<HdQuadDraw>* outHdQuads);
+        std::vector<HdQuadDraw>* outHdQuads,
+        float alpha = 1.0f);
 
     void on_key_down(int vKey, CampaignState& campaign, const GameTables& tables, BassAudio& audio, const Vfs& vfs);
     void on_mouse_move(int engX, int engY, const CampaignState& campaign, const GameTables& tables);
@@ -185,6 +194,7 @@ private:
         bool allTargets = false;
     };
 
+    void load_ui_sprites(const Vfs& vfs, const BucketBManifest* hdManifest, SurfacePixelFormat fmt);
     std::shared_ptr<Sf2Sprite> load_combat_sf2_1x(const Vfs& vfs, const std::string& relPath, const std::string& datRel);
     BattleActorSprites load_actor_sprites(const Vfs& vfs, const ApiActor* api, int32_t fallbackCharId);
     void render_actor_sprite(
@@ -193,7 +203,8 @@ private:
         int fbW,
         int fbH,
         SurfacePixelFormat fmt,
-        bool flipX);
+        bool flipX,
+        float alpha = 1.0f);
 
     std::vector<SkillEntry> build_active_ally_skills(const GameTables& tables) const;
     std::vector<ItemEntry> build_usable_items(const CampaignState& campaign, const GameTables& tables) const;
@@ -202,9 +213,10 @@ private:
 
     void handle_main_menu_key(int vKey);
     void handle_list_menu_key(int vKey, CampaignState& campaign, const GameTables& tables, BassAudio& audio, const Vfs& vfs);
-    void render_party_hud(uint16_t* fb16, int fbW, int fbH, SurfacePixelFormat fmt, const VwfFont& font, bool vwfEnabled, bool hdEnabled, std::vector<HdQuadDraw>* outHdQuads);
+    void render_party_hud(uint16_t* fb16, int fbW, int fbH, SurfacePixelFormat fmt, const VwfFont& font, bool vwfEnabled, bool hdEnabled, std::vector<HdQuadDraw>* outHdQuads, float alpha = 1.0f);
     void render_command_ui(uint16_t* fb16, int fbW, int fbH, SurfacePixelFormat fmt, const VwfFont& font, const CampaignState& campaign, const GameTables& tables, bool vwfEnabled);
     void render_victory_panel(uint16_t* fb16, int fbW, int fbH, SurfacePixelFormat fmt, const VwfFont& font, bool vwfEnabled);
+    void spawn_float_number(int x, int y, std::string text, uint8_t r, uint8_t g, uint8_t b, int ticksLeft = 22);
 
     void execute_ally_command(CampaignState& campaign, const GameTables& tables, BassAudio& audio, const Vfs& vfs);
     void execute_enemy_turn(size_t enemyIdx, const GameTables& tables, BassAudio& audio, const Vfs& vfs);

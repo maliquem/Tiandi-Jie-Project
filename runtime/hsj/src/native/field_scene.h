@@ -17,6 +17,7 @@
 #include "vfs.h"
 #include "vwf_font.h"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -44,11 +45,23 @@ public:
         bool resetVm = true);
 
     void step_tick_25hz();
-    void render(TitleFrameOutput& out);
+    void render(TitleFrameOutput& out, float alpha = 1.0f);
 
     void on_key_down(int vKey);
+    void on_key_up(int vKey);
+    void clear_input_state();
+    void set_input_paused(bool paused);
+    void set_external_input_poll(bool enabled) { m_externalInputPoll = enabled; }
     void on_mouse_move(int engX, int engY);
     void on_mouse_click(int engX, int engY, bool rightClick);
+    bool has_cursor_sprite() const { return m_cursorSprite.frame_count() > 0u; }
+
+    void set_widescreen(bool enabled);
+    void set_hd2d(bool enabled) { m_cfg.hd2d = enabled; }
+    void set_vwf(bool enabled) { m_cfg.vwf = enabled; }
+    void set_fmv_subtitles(bool enabled) { m_cfg.fmvSubtitles = enabled; }
+    void set_language(const std::string& lang);
+    const std::string& language() const { return m_cfg.language; }
 
     bool is_initialized() const { return m_initialized; }
     bool is_fmv_active() const { return m_fmvActive; }
@@ -88,14 +101,25 @@ private:
     void poll_battle_completion();
 
     RuntimeConfig m_cfg{};
+    HWND m_hwnd = nullptr;
     std::string m_gameRoot;
     std::string m_exeDir;
     std::string m_lastError;
     bool m_initialized = false;
     bool m_returnToTitle = false;
+    bool m_inputPaused = false;
+    bool m_externalInputPoll = false;
     bool m_fmvActive = false;
     bool m_gameOverFmvActive = false;
     bool m_binkAdvancedThisFrame = false;
+    uint32_t m_decodedBinkFrame = 0;
+
+    std::array<bool, 256> m_heldKeys{};
+    std::array<bool, 256> m_pulseKeys{};
+    Sf2Sprite m_cursorSprite;
+    int m_mouseX = 428;
+    int m_mouseY = 240;
+    bool m_showCursor = false;
 
     Vfs m_vfs;
     VwfFont m_font20;
@@ -119,6 +143,7 @@ private:
 
     std::vector<uint16_t> m_fb16;
     std::vector<uint8_t> m_outBgra8;
+    std::vector<uint8_t> m_fgBgra8;
     std::vector<HdQuadDraw> m_hdQuads;
     std::string m_activeSubText;
     bool m_activeSubMask = false;

@@ -56,6 +56,7 @@ struct WrappedDialogueLine {
 class DialogueBox {
 public:
     bool init(const Vfs& vfs, SurfacePixelFormat fmt);
+    bool reload_chrome(const Vfs& vfs, SurfacePixelFormat fmt);
     void clear();
 
     bool is_active() const { return m_active; }

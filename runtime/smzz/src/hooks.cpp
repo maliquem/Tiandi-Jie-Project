@@ -4,10 +4,14 @@
 #include "d3d11_presenter.h"
 #include "hd_2d.h"
 #include "iat_hook.h"
+#include "input_mapper.h"
 #include "l10n_hook.h"
+#include "overlay_menu.h"
 #include "pixel_math.h"
+#include "runtime_util.h"
 #include "widescreen_patch.h"
 
+#include <mmsystem.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -23,31 +27,27 @@
 namespace smzz {
 namespace {
 
+struct BinkVgaWriteSite {
+    uint32_t rva;
+    uint8_t size;
+    uint8_t expected[14];
+};
+
+// RAD binkw32.dll v3.0.0.0 (timestamp 0x3706cca4) leaked 6 Hercules/MDA monochrome debug spinner writes
+// to hard-coded address 0x000B0000 inside async I/O spin-wait loops (0x13B3 crashes Win11 with 0xC0000005).
+const BinkVgaWriteSite kBinkVgaDebugSites[] = {
+    {0x114Du, 12u, {0xA0u, 0x00u, 0x00u, 0x0Bu, 0x00u, 0xFEu, 0xC0u, 0xA2u, 0x00u, 0x00u, 0x0Bu, 0x00u}},
+    {0x1242u, 14u, {0x8Au, 0x0Du, 0x00u, 0x00u, 0x0Bu, 0x00u, 0xFEu, 0xC1u, 0x88u, 0x0Du, 0x00u, 0x00u, 0x0Bu, 0x00u}},
+    {0x13B3u, 14u, {0x8Au, 0x0Du, 0x00u, 0x00u, 0x0Bu, 0x00u, 0xFEu, 0xC1u, 0x88u, 0x0Du, 0x00u, 0x00u, 0x0Bu, 0x00u}},
+    {0x14CBu, 12u, {0xA0u, 0x00u, 0x00u, 0x0Bu, 0x00u, 0xFEu, 0xC0u, 0xA2u, 0x00u, 0x00u, 0x0Bu, 0x00u}},
+    {0x153Bu, 12u, {0xA0u, 0x00u, 0x00u, 0x0Bu, 0x00u, 0xFEu, 0xC0u, 0xA2u, 0x00u, 0x00u, 0x0Bu, 0x00u}},
+    {0x15CBu, 12u, {0xA0u, 0x00u, 0x00u, 0x0Bu, 0x00u, 0xFEu, 0xC0u, 0xA2u, 0x00u, 0x00u, 0x0Bu, 0x00u}},
+};
+
 constexpr uintptr_t kVirtualRegHandleVal = 0x534D5A5Au; // 'SMZZ'
 HKEY virtual_reg_handle() {
     return reinterpret_cast<HKEY>(kVirtualRegHandleVal);
 }
-
-// Virtual BINKBUFFER layout matching offsets read by CBinkPlayer in Sm_win2.exe (0x004038D7..0x0040391F).
-struct VirtualBinkBuffer {
-    uint32_t width = 0;        // +0x00
-    uint32_t height = 0;       // +0x04
-    uint32_t windowWidth = 0;  // +0x08
-    uint32_t windowHeight = 0; // +0x0C
-    uint32_t surfaceType = 0;  // +0x10 (3 = BINKSURFACE565)
-    void* buffer = nullptr;    // +0x14
-    uint32_t bufferPitch = 0;  // +0x18
-    int32_t windowX = 0;       // +0x1C
-    int32_t windowY = 0;       // +0x20
-    bool submittedOnce = false;
-    std::vector<uint8_t> pixels;
-};
-
-static_assert(offsetof(VirtualBinkBuffer, width) == 0x00, "BINKBUFFER.Width offset mismatch");
-static_assert(offsetof(VirtualBinkBuffer, height) == 0x04, "BINKBUFFER.Height offset mismatch");
-static_assert(offsetof(VirtualBinkBuffer, surfaceType) == 0x10, "BINKBUFFER.SurfaceType offset mismatch");
-static_assert(offsetof(VirtualBinkBuffer, buffer) == 0x14, "BINKBUFFER.Buffer offset mismatch");
-static_assert(offsetof(VirtualBinkBuffer, bufferPitch) == 0x18, "BINKBUFFER.BufferPitch offset mismatch");
 
 RuntimeConfig g_cfg{};
 HMODULE g_mainExe = nullptr;
@@ -61,14 +61,31 @@ std::atomic<bool> g_presenterActive{false};
 std::atomic<bool> g_widescreenApplied{false};
 std::atomic<bool> g_l10nApplied{false};
 std::atomic<bool> g_hd2dApplied{false};
+bool g_exeStringsApplied = false;
 FmvSubtitleCatalog g_fmvSubtitles;
+OverlayMenu g_overlayMenu;
 HWND g_gameHwnd = nullptr;
 WNDPROC g_origWndProc = nullptr;
 std::atomic<int> g_baseEngineScaleX{2};
 std::atomic<int> g_baseEngineScaleY{2};
 std::atomic<int> g_activeEngineClientW{640};
 std::atomic<int> g_activeEngineClientH{400};
-bool g_isFullscreen = false;
+std::atomic<int> g_activeCropX{0};
+bool g_isBorderless = false;
+bool g_iniSavePending = false;
+WPARAM g_swallowNextKeyUpVk = 0;
+bool g_swallowNextLButtonUp = false;
+bool g_swallowNextRButtonUp = false;
+constexpr UINT_PTR kGamepadTimerId = 0x544A01u;
+XInputGamepad g_gamepad;
+std::mutex g_gamepadMutex;
+uint64_t g_lastPadPollMs = 0u;
+std::atomic<int> g_virtualCursorClientX{960};
+std::atomic<int> g_virtualCursorClientY{540};
+std::atomic<int> g_virtualCursorEngX{320};
+std::atomic<int> g_virtualCursorEngY{200};
+std::array<bool, kMaxControlActions> g_prevPadActionDown{};
+thread_local bool g_inInputSynth = false;
 WINDOWPLACEMENT g_savedPlacement{sizeof(WINDOWPLACEMENT)};
 std::vector<uint8_t> g_rgbaScratch;
 
@@ -80,24 +97,62 @@ uint32_t g_qaSeekSeedHeight = 0u;
 uint32_t g_qaSeekSeedPitch = 0u;
 std::atomic<uint64_t> g_lastBinkBlitTickMs{0};
 std::atomic<bool> g_qaMovieRedirected{false};
+std::atomic<bool> g_binkSoundDisabled{false};
 void* g_activeBinkHandle = nullptr;
 std::string g_activeBinkMovie;
 int g_binkFallbackFrame = 0;
 
+bool verify_bink_pe_sites(const uint8_t* image, size_t imageSize) {
+    if (!image || imageSize < sizeof(IMAGE_DOS_HEADER)) return false;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0) return false;
+    const size_t ntOff = static_cast<size_t>(dos->e_lfanew);
+    if (ntOff + sizeof(IMAGE_NT_HEADERS32) > imageSize) return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(image + ntOff);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_I386) return false;
+    for (const auto& site : kBinkVgaDebugSites) {
+        if (static_cast<size_t>(site.rva) + site.size > imageSize) return false;
+        if (std::memcmp(image + site.rva, site.expected, site.size) != 0) return false;
+    }
+    return true;
+}
+
+bool read_smzz_canvas_ptr_seh(HMODULE mainExe, const void*& outCanvas) {
+    outCanvas = nullptr;
+    if (!mainExe) return false;
+    const bool ok = run_seh([&] {
+        const auto* base = reinterpret_cast<const uint8_t*>(mainExe);
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0) return;
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+        if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.SizeOfImage <= 0x0018F390u) return;
+        const uint32_t appPtr = *reinterpret_cast<const uint32_t*>(base + 0x0018F38Cu);
+        if (!appPtr) return;
+        const uint32_t canvasPtr = *reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(appPtr) + 0x284u);
+        if (!canvasPtr) return;
+        outCanvas = reinterpret_cast<const void*>(static_cast<uintptr_t>(canvasPtr));
+    });
+    if (!ok) {
+        outCanvas = nullptr;
+        return false;
+    }
+    return outCanvas != nullptr;
+}
+
 int read_active_bink_frame_locked() {
     ++g_binkFallbackFrame;
     if (!g_activeBinkHandle) return g_binkFallbackFrame;
-    __try {
+    int frameOut = g_binkFallbackFrame;
+    run_seh([&] {
         // Verified from CBinkPlayer @ 0x00403925..0x0040392E: +0x10 = Frames, +0x14 = FrameNum (1-based)
         const auto* raw = static_cast<const uint8_t*>(g_activeBinkHandle);
         const uint32_t totalFrames = *reinterpret_cast<const uint32_t*>(raw + 0x10u);
         const uint32_t frameNum = *reinterpret_cast<const uint32_t*>(raw + 0x14u);
         if (frameNum > 0u && totalFrames > 0u && frameNum <= totalFrames + 4u) {
-            return static_cast<int>(frameNum);
+            frameOut = static_cast<int>(frameNum);
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-    }
-    return g_binkFallbackFrame;
+    });
+    return frameOut;
 }
 
 bool is_bink_actively_blitting() {
@@ -144,6 +199,8 @@ using FnSetFocus = HWND(WINAPI*)(HWND);
 using FnMessageBoxA = int(WINAPI*)(HWND, LPCSTR, LPCSTR, UINT);
 using FnGetClientRect = BOOL(WINAPI*)(HWND, LPRECT);
 using FnInvalidateRect = BOOL(WINAPI*)(HWND, const RECT*, BOOL);
+using FnGetAsyncKeyState = SHORT(WINAPI*)(int);
+using FnGetKeyState = SHORT(WINAPI*)(int);
 using FnStretchDIBits = int(WINAPI*)(HDC, int, int, int, int, int, int, int, int, const void*, const BITMAPINFO*, UINT, DWORD);
 
 // Original Bink / Audio API pointers (exact x86 __stdcall stack cleanup matching @N imports)
@@ -178,6 +235,8 @@ FnSetFocus g_origSetFocus = nullptr;
 FnMessageBoxA g_origMessageBoxA = nullptr;
 FnGetClientRect g_origGetClientRect = nullptr;
 FnInvalidateRect g_origInvalidateRect = nullptr;
+FnGetAsyncKeyState g_origGetAsyncKeyState = nullptr;
+FnGetKeyState g_origGetKeyState = nullptr;
 FnStretchDIBits g_origStretchDIBits = nullptr;
 
 FnBinkBufferOpen g_origBinkBufferOpen = nullptr;
@@ -199,6 +258,16 @@ void ensure_config_loaded() {
     std::call_once(g_configOnce, [] {
         const wchar_t* cmdLine = GetCommandLineW();
         g_cfg = load_runtime_config(g_iniPathW, cmdLine ? std::wstring(cmdLine) : std::wstring{});
+        if (!g_exeDirA.empty()) {
+            RuntimeLogger::instance().set_log_path(utf8_to_wstring(g_exeDirA + "\\smzz_runtime.log"));
+            RuntimeLogger::instance().install_crash_logger();
+        }
+        RuntimeLogger::instance().logf(
+            "Config loaded: %dx%d crt=%s motion_interp=%d hz=%d start_borderless=%d borderless=%d widescreen=%d hd_2d=%d lang=%s headless=%d",
+            g_cfg.windowWidth, g_cfg.windowHeight, crt_mode_name(g_cfg.crtMode),
+            g_cfg.motionInterp ? 1 : 0, g_cfg.targetPresentHz,
+            g_cfg.startBorderless ? 1 : 0, (g_cfg.borderlessWindow || g_cfg.fullscreen) ? 1 : 0,
+            g_cfg.widescreen ? 1 : 0, g_cfg.hd2d ? 1 : 0, g_cfg.lang.c_str(), g_cfg.headless ? 1 : 0);
     });
 }
 
@@ -208,71 +277,345 @@ bool matches_virtual_cd_root(LPCSTR rootPath) {
     return drv == g_cfg.virtualCdDrive;
 }
 
-void compute_window_rect(int clientW, int clientH, bool fullscreen, bool headless, DWORD& outStyle, RECT& outRect) {
-    if (headless) {
-        // Borderless invisible popup guarantees exact configured client dimensions (e.g. 1920x1080)
-        // independent of desktop taskbar work-area clamping.
-        outStyle = WS_POPUP;
-        outRect = RECT{0, 0, std::max(320, clientW), std::max(200, clientH)};
-        return;
+void get_output_size(HWND hwnd, int& outW, int& outH) {
+    if (!g_cfg.headless && hwnd) {
+        RECT rc{};
+        if (GetClientRect(hwnd, &rc) && (rc.right - rc.left) > 0 && (rc.bottom - rc.top) > 0) {
+            outW = rc.right - rc.left;
+            outH = rc.bottom - rc.top;
+            return;
+        }
     }
-
-    HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    MONITORINFO mi{sizeof(MONITORINFO)};
-    GetMonitorInfoW(mon, &mi);
-
-    if (fullscreen) {
-        outStyle = WS_POPUP | WS_VISIBLE;
-        outRect = mi.rcMonitor;
-        return;
-    }
-
-    outStyle = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
-    const int workW = mi.rcWork.right - mi.rcWork.left;
-    const int workH = mi.rcWork.bottom - mi.rcWork.top;
-    int w = std::min(clientW, workW);
-    int h = std::min(clientH, workH);
-    RECT adj{0, 0, w, h};
-    AdjustWindowRect(&adj, outStyle, FALSE);
-    const int fullW = std::min(static_cast<int>(adj.right - adj.left), workW);
-    const int fullH = std::min(static_cast<int>(adj.bottom - adj.top), workH);
-    const int x = mi.rcWork.left + std::max(0, (workW - fullW) / 2);
-    const int y = mi.rcWork.top + std::max(0, (workH - fullH) / 2);
-    outRect = RECT{x, y, x + fullW, y + fullH};
+    outW = std::max(640, g_cfg.windowWidth);
+    outH = std::max(400, g_cfg.windowHeight);
 }
 
-void toggle_borderless_fullscreen(HWND hwnd) {
-    if (!hwnd || g_cfg.headless) return;
-    if (!g_isFullscreen) {
-        g_savedPlacement.length = sizeof(WINDOWPLACEMENT);
-        GetWindowPlacement(hwnd, &g_savedPlacement);
-        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi{sizeof(MONITORINFO)};
-        if (GetMonitorInfoW(mon, &mi)) {
-            SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-            SetWindowPos(
-                hwnd, HWND_TOP,
-                mi.rcMonitor.left, mi.rcMonitor.top,
-                mi.rcMonitor.right - mi.rcMonitor.left,
-                mi.rcMonitor.bottom - mi.rcMonitor.top,
-                SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-            g_isFullscreen = true;
+void refresh_overlay_presenter(HWND hwnd) {
+    if (!g_presenterActive.load(std::memory_order_acquire)) return;
+    int outW = 1920, outH = 1080;
+    get_output_size(hwnd, outW, outH);
+    get_presenter().update_overlay_menu(g_overlayMenu, outW, outH);
+}
+
+void update_smzz_window_title(HWND hwnd) {
+    if (g_cfg.headless || !hwnd) return;
+    const wchar_t* titleW = L"\u5929\u5730\u52AB\uFF1A\u795E\u9B54\u81F3\u5C0A\u50B3";
+    if (g_cfg.lang == "en") {
+        titleW = !localized_window_title_utf16().empty()
+                     ? localized_window_title_utf16().c_str()
+                     : L"Tiandi Jie: Shenmo Zhizun Zhuan";
+    }
+    SetWindowTextW(hwnd, titleW);
+}
+
+void flush_ini_save() {
+    if (g_iniSavePending && !g_cfg.headless) {
+        save_runtime_config_ini(g_iniPathW, g_cfg);
+        g_iniSavePending = false;
+    }
+}
+
+void on_overlay_closed(HWND hwnd) {
+    if (hwnd && GetCapture() == hwnd) {
+        ReleaseCapture();
+    }
+    flush_ini_save();
+    refresh_overlay_presenter(hwnd);
+    if (!g_cfg.headless) {
+        SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW)));
+    }
+}
+
+void sync_after_hotkey(HWND hwnd, bool persistIni = true) {
+    g_overlayMenu.sync_from_config(g_cfg);
+    refresh_overlay_presenter(hwnd);
+    if (persistIni && !g_cfg.headless) {
+        save_runtime_config_ini(g_iniPathW, g_cfg);
+        g_iniSavePending = false;
+    }
+}
+
+void sync_from_overlay(HWND hwnd, const OverlayChangeFlags& ch, bool deferDiskSave = false) {
+    if (!ch.anyChanged) return;
+    g_overlayMenu.apply_to_config(g_cfg);
+    if (ch.windowLayoutChanged && !g_cfg.headless && hwnd) {
+        apply_window_mode(hwnd, g_cfg, g_savedPlacement, g_isBorderless, ch.windowSizeChanged);
+    }
+    if (ch.displayChanged && g_presenterActive.load(std::memory_order_acquire)) {
+        auto& pres = get_presenter();
+        pres.set_vsync(g_cfg.vsync);
+        pres.set_target_present_hz(g_cfg.targetPresentHz);
+        pres.set_motion_interp(g_cfg.motionInterp);
+        pres.set_hd2d_enabled(g_cfg.hd2d);
+        pres.set_fmv_subtitles_enabled(g_cfg.fmvSubtitles);
+    }
+    if (ch.crtChanged && g_presenterActive.load(std::memory_order_acquire)) {
+        auto& pres = get_presenter();
+        pres.set_crt_mode(g_cfg.crtMode);
+        pres.set_crt_params(
+            g_cfg.scanlineStrength, g_cfg.maskStrength, g_cfg.bloomStrength,
+            g_cfg.crtSharpness, g_cfg.crtCurvature, g_cfg.crtBrightness);
+    }
+    if (ch.sceneCfgChanged) {
+        set_widescreen_enabled(g_cfg.widescreen);
+        set_active_vwf_enabled(g_cfg.vwf && g_cfg.lang == "en");
+    }
+    if (ch.languageChanged) {
+        const bool enableEn = (g_cfg.lang == "en");
+        if (enableEn && !g_exeStringsApplied && g_mainExe && !g_exeDirA.empty()) {
+            std::string l10nErr;
+            if (apply_smzz_win2_exe_strings_from_file(g_mainExe, g_exeDirA + "\\en\\smzz_exe_strings.json", &l10nErr)) {
+                g_exeStringsApplied = true;
+            }
         }
+        if (g_exeStringsApplied) {
+            set_smzz_win2_exe_strings_enabled(enableEn);
+        }
+        set_smzz_chatur_decimal_enabled(g_mainExe, enableEn);
+        set_active_vwf_enabled(g_cfg.vwf && enableEn);
+        update_smzz_window_title(hwnd);
+    }
+    refresh_overlay_presenter(hwnd);
+    if (!g_cfg.headless) {
+        if (deferDiskSave) {
+            g_iniSavePending = true;
+        } else {
+            save_runtime_config_ini(g_iniPathW, g_cfg);
+            g_iniSavePending = false;
+        }
+    }
+}
+
+void toggle_borderless_window(HWND hwnd) {
+    if (!hwnd || g_cfg.headless) return;
+    g_cfg.borderlessWindow = !g_cfg.borderlessWindow;
+    g_cfg.fullscreen = g_cfg.borderlessWindow;
+    apply_window_mode(hwnd, g_cfg, g_savedPlacement, g_isBorderless, false);
+    sync_after_hotkey(hwnd);
+    RuntimeLogger::instance().logf(
+        "Hotkey F11: borderless_window=%d fit=%s",
+        g_cfg.borderlessWindow ? 1 : 0,
+        g_cfg.borderlessFitMonitor ? "monitor" : "window");
+}
+
+void emit_synth_engine_input(HWND hwnd, UINT keyMsg, uint16_t targetVk, LPARAM origLParam) {
+    if (!hwnd || !g_origWndProc || targetVk == 0) return;
+    const bool prev = g_inInputSynth;
+    g_inInputSynth = true;
+    const bool isDown = (keyMsg == WM_KEYDOWN || keyMsg == WM_SYSKEYDOWN);
+    if (targetVk == VK_LBUTTON || targetVk == VK_RBUTTON || targetVk == VK_MBUTTON) {
+        const LPARAM engLp = MAKELPARAM(
+            g_virtualCursorEngX.load(std::memory_order_relaxed),
+            g_virtualCursorEngY.load(std::memory_order_relaxed));
+        UINT mMsg = WM_LBUTTONDOWN;
+        WPARAM mWp = isDown ? MK_LBUTTON : 0;
+        if (targetVk == VK_LBUTTON) mMsg = isDown ? WM_LBUTTONDOWN : WM_LBUTTONUP;
+        else if (targetVk == VK_RBUTTON) { mMsg = isDown ? WM_RBUTTONDOWN : WM_RBUTTONUP; mWp = isDown ? MK_RBUTTON : 0; }
+        else { mMsg = isDown ? WM_MBUTTONDOWN : WM_MBUTTONUP; mWp = isDown ? MK_MBUTTON : 0; }
+        CallWindowProcW(g_origWndProc, hwnd, mMsg, mWp, engLp);
     } else {
-        SetWindowLongW(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
-        SetWindowPlacement(hwnd, &g_savedPlacement);
-        SetWindowPos(
-            hwnd, nullptr, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-        g_isFullscreen = false;
+        CallWindowProcW(g_origWndProc, hwnd, keyMsg, targetVk, origLParam);
+    }
+    g_inInputSynth = prev;
+}
+
+bool raw_smzz_key_down_with(int vk, SHORT(WINAPI* fn)(int), SHORT(WINAPI* fallback)(int)) {
+    if (vk <= 0 || vk >= 256 || g_cfg.headless) return false;
+    auto call = fn ? fn : fallback;
+    const SHORT st = call(vk);
+    if ((st & static_cast<SHORT>(0x8000)) != 0) return true;
+    if (vk == VK_CONTROL) {
+        return (call(VK_LCONTROL) & static_cast<SHORT>(0x8000)) != 0 ||
+               (call(VK_RCONTROL) & static_cast<SHORT>(0x8000)) != 0;
+    }
+    if (vk == VK_SHIFT) {
+        return (call(VK_LSHIFT) & static_cast<SHORT>(0x8000)) != 0 ||
+               (call(VK_RSHIFT) & static_cast<SHORT>(0x8000)) != 0;
+    }
+    if (vk == VK_MENU) {
+        return (call(VK_LMENU) & static_cast<SHORT>(0x8000)) != 0 ||
+               (call(VK_RMENU) & static_cast<SHORT>(0x8000)) != 0;
+    }
+    return false;
+}
+
+bool raw_smzz_async_key_down(int vk, void*) {
+    return raw_smzz_key_down_with(vk, g_origGetAsyncKeyState, GetAsyncKeyState);
+}
+
+bool raw_smzz_sync_key_down(int vk, void*) {
+    return raw_smzz_key_down_with(vk, g_origGetKeyState, GetKeyState);
+}
+
+void release_active_pad_actions(HWND hwnd) {
+    size_t actCnt = 0;
+    const ActionDef* defs = get_action_defs(actCnt);
+    const size_t limit = std::min(actCnt, kMaxControlActions);
+    for (size_t i = 0; i < limit; ++i) {
+        if (g_prevPadActionDown[i]) {
+            g_prevPadActionDown[i] = false;
+            emit_synth_engine_input(hwnd, WM_KEYUP, defs[i].origVk, 0);
+        }
+    }
+}
+
+std::array<bool, static_cast<size_t>(PadButton::Count)> copy_gamepad_down_state() {
+    std::lock_guard<std::mutex> lk(g_gamepadMutex);
+    return g_gamepad.down_state();
+}
+
+void poll_gamepad_pump(HWND hwnd, bool forcePoll) {
+    if (g_cfg.headless || !g_presenterActive.load(std::memory_order_acquire)) return;
+    XInputPollOutput out{};
+    {
+        std::lock_guard<std::mutex> lk(g_gamepadMutex);
+        const uint64_t nowMs = GetTickCount64();
+        if (!forcePoll && g_lastPadPollMs != 0u && (nowMs - g_lastPadPollMs) < 4u) {
+            return;
+        }
+        const float dtSec = (g_lastPadPollMs == 0u || nowMs <= g_lastPadPollMs)
+                                ? 0.016f
+                                : static_cast<float>(nowMs - g_lastPadPollMs) / 1000.0f;
+        g_lastPadPollMs = nowMs;
+        out = g_gamepad.poll(nowMs, dtSec, g_overlayMenu.is_open());
+    }
+
+    const uint64_t prevGen = g_overlayMenu.generation();
+    const bool statusChanged = g_overlayMenu.set_gamepad_status(out.connected, out.activeSlot);
+
+    if (out.toggleMenuChord) {
+        const bool wasOpen = g_overlayMenu.is_open();
+        if (!wasOpen) g_overlayMenu.sync_from_config(g_cfg);
+        g_overlayMenu.toggle_open();
+        if (g_overlayMenu.is_open()) {
+            release_active_pad_actions(hwnd);
+            refresh_overlay_presenter(hwnd);
+            SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW)));
+        } else {
+            on_overlay_closed(hwnd);
+        }
+        return;
+    }
+
+    if (g_overlayMenu.is_open()) {
+        OverlayChangeFlags ch{};
+        bool dirtyUi = statusChanged || (g_overlayMenu.generation() != prevGen);
+        if (out.cursorDx != 0.0f || out.cursorDy != 0.0f) {
+            int outW = 1920, outH = 1080;
+            if (hwnd) {
+                RECT rc{};
+                if (GetClientRect(hwnd, &rc) && rc.right > rc.left && rc.bottom > rc.top) {
+                    outW = rc.right - rc.left;
+                    outH = rc.bottom - rc.top;
+                }
+            }
+            const int nx = std::clamp(g_virtualCursorClientX.load(std::memory_order_relaxed) + static_cast<int>(out.cursorDx), 0, std::max(0, outW - 1));
+            const int ny = std::clamp(g_virtualCursorClientY.load(std::memory_order_relaxed) + static_cast<int>(out.cursorDy), 0, std::max(0, outH - 1));
+            g_virtualCursorClientX.store(nx, std::memory_order_relaxed);
+            g_virtualCursorClientY.store(ny, std::memory_order_relaxed);
+            g_overlayMenu.on_mouse_move(nx, ny, ch);
+            dirtyUi = true;
+        }
+        if (g_overlayMenu.is_capturing_pad() && out.firstCaptureButton != PadButton::None) {
+            g_overlayMenu.on_pad_button_pressed(out.firstCaptureButton, ch);
+            dirtyUi = true;
+        } else {
+            for (size_t i = 0; i < out.navCount; ++i) {
+                g_overlayMenu.on_pad_nav(out.navEvents[i], ch);
+                dirtyUi = true;
+            }
+        }
+        if (ch.anyChanged) {
+            sync_from_overlay(hwnd, ch, false);
+        } else if (!g_overlayMenu.is_open()) {
+            on_overlay_closed(hwnd);
+        } else if (dirtyUi) {
+            refresh_overlay_presenter(hwnd);
+        }
+        release_active_pad_actions(hwnd);
+        return;
+    }
+
+    if (out.cursorDx != 0.0f || out.cursorDy != 0.0f) {
+        int outW = 1920, outH = 1080;
+        if (hwnd) {
+            RECT rc{};
+            if (GetClientRect(hwnd, &rc) && rc.right > rc.left && rc.bottom > rc.top) {
+                outW = rc.right - rc.left;
+                outH = rc.bottom - rc.top;
+            }
+        }
+        const int nx = std::clamp(g_virtualCursorClientX.load(std::memory_order_relaxed) + static_cast<int>(out.cursorDx), 0, std::max(0, outW - 1));
+        const int ny = std::clamp(g_virtualCursorClientY.load(std::memory_order_relaxed) + static_cast<int>(out.cursorDy), 0, std::max(0, outH - 1));
+        g_virtualCursorClientX.store(nx, std::memory_order_relaxed);
+        g_virtualCursorClientY.store(ny, std::memory_order_relaxed);
+        Point2i pt = remap_mouse_to_engine(
+            nx, ny, get_presenter().active_viewport(),
+            g_activeEngineClientW.load(std::memory_order_acquire),
+            g_activeEngineClientH.load(std::memory_order_acquire));
+        const int cropX = g_activeCropX.load(std::memory_order_acquire);
+        const int scaleX = g_baseEngineScaleX.load(std::memory_order_relaxed);
+        pt.x += cropX * scaleX;
+        g_virtualCursorEngX.store(pt.x, std::memory_order_relaxed);
+        g_virtualCursorEngY.store(pt.y, std::memory_order_relaxed);
+        if (hwnd && g_origWndProc) {
+            const bool prev = g_inInputSynth;
+            g_inInputSynth = true;
+            CallWindowProcW(g_origWndProc, hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(pt.x, pt.y));
+            g_inInputSynth = prev;
+        }
+    }
+
+    size_t actCnt = 0;
+    const ActionDef* defs = get_action_defs(actCnt);
+    const size_t limit = std::min(actCnt, g_cfg.controls.count);
+    for (size_t i = 0; i < limit; ++i) {
+        const auto& ab = g_cfg.controls.slots[i];
+        const bool nowDown =
+            (ab.pads[0] != PadButton::None && out.down[static_cast<size_t>(ab.pads[0])]) ||
+            (ab.pads[1] != PadButton::None && out.down[static_cast<size_t>(ab.pads[1])]);
+        const bool wasDown = g_prevPadActionDown[i];
+        g_prevPadActionDown[i] = nowDown;
+        if (nowDown != wasDown) {
+            emit_synth_engine_input(hwnd, nowDown ? WM_KEYDOWN : WM_KEYUP, defs[i].origVk, 0);
+        }
     }
 }
 
 LRESULT CALLBACK Hook_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (g_inInputSynth) {
+        return g_origWndProc ? CallWindowProcW(g_origWndProc, hwnd, msg, wParam, lParam)
+                             : DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
     switch (msg) {
+        case WM_TIMER:
+            if (wParam == kGamepadTimerId) {
+                poll_gamepad_pump(hwnd, true);
+                return 0;
+            }
+            break;
+
         case WM_ERASEBKGND:
             if (g_presenterActive.load(std::memory_order_acquire)) {
                 return 1;
+            }
+            break;
+
+        case WM_SETCURSOR:
+            if (g_presenterActive.load(std::memory_order_acquire) &&
+                g_overlayMenu.is_open() &&
+                LOWORD(lParam) == HTCLIENT &&
+                !g_cfg.headless) {
+                SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW)));
+                return TRUE;
+            }
+            break;
+
+        case WM_KILLFOCUS:
+            release_active_pad_actions(hwnd);
+            if (g_overlayMenu.is_open()) {
+                g_overlayMenu.set_open(false);
+                on_overlay_closed(hwnd);
             }
             break;
 
@@ -282,20 +625,125 @@ LRESULT CALLBACK Hook_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 const int h = HIWORD(lParam);
                 if (w > 0 && h > 0) {
                     get_presenter().resize(w, h);
+                    if (g_overlayMenu.is_open()) {
+                        get_presenter().update_overlay_menu(g_overlayMenu, w, h);
+                    }
                 }
             }
             break;
 
         case WM_KEYDOWN:
+        case WM_SYSKEYDOWN:
             if (g_presenterActive.load(std::memory_order_acquire)) {
-                if (wParam == VK_F11) {
-                    toggle_borderless_fullscreen(hwnd);
+                const bool isSys = (msg == WM_SYSKEYDOWN);
+                if (isSys && wParam == VK_F4 && !(g_overlayMenu.is_open() && g_overlayMenu.is_capturing())) {
+                    break;
+                }
+                const bool nonRepeat = (lParam & (1 << 30)) == 0;
+                const bool shiftHeld = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                if (g_overlayMenu.is_open() && g_overlayMenu.is_capturing()) {
+                    if (nonRepeat) {
+                        OverlayChangeFlags ch{};
+                        g_overlayMenu.on_key_down(wParam, shiftHeld, ch);
+                        if (ch.anyChanged) {
+                            sync_from_overlay(hwnd, ch, false);
+                        } else {
+                            refresh_overlay_presenter(hwnd);
+                        }
+                    }
                     return 0;
                 }
-                if (wParam == VK_F9) {
-                    get_presenter().cycle_crt_mode();
+                if (!isSys && (wParam == VK_F1 || wParam == VK_HOME) && nonRepeat) {
+                    const bool wasOpen = g_overlayMenu.is_open();
+                    if (!wasOpen) {
+                        g_overlayMenu.sync_from_config(g_cfg);
+                    }
+                    g_overlayMenu.toggle_open();
+                    if (g_overlayMenu.is_open()) {
+                        release_active_pad_actions(hwnd);
+                        refresh_overlay_presenter(hwnd);
+                        if (!g_cfg.headless) {
+                            SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW)));
+                        }
+                    } else {
+                        g_swallowNextKeyUpVk = wParam;
+                        on_overlay_closed(hwnd);
+                    }
                     return 0;
                 }
+                if (!isSys && wParam == VK_F11 && nonRepeat) {
+                    toggle_borderless_window(hwnd);
+                    return 0;
+                }
+                if (!isSys && wParam == VK_F9 && nonRepeat) {
+                    const CrtMode m = get_presenter().cycle_crt_mode();
+                    g_cfg.crtMode = m;
+                    sync_after_hotkey(hwnd);
+                    RuntimeLogger::instance().logf("Hotkey F9: crt_mode=%s", crt_mode_name(m));
+                    return 0;
+                }
+                if (!isSys && wParam == VK_F8 && nonRepeat) {
+                    g_cfg.motionInterp = !g_cfg.motionInterp;
+                    get_presenter().set_motion_interp(g_cfg.motionInterp);
+                    sync_after_hotkey(hwnd);
+                    RuntimeLogger::instance().logf("Hotkey F8: motion_interp=%d", g_cfg.motionInterp ? 1 : 0);
+                    return 0;
+                }
+                if (g_overlayMenu.is_open()) {
+                    OverlayChangeFlags ch{};
+                    g_overlayMenu.on_key_down(wParam, shiftHeld, ch);
+                    if (ch.anyChanged) {
+                        sync_from_overlay(hwnd, ch, false);
+                    }
+                    if (!g_overlayMenu.is_open()) {
+                        g_swallowNextKeyUpVk = wParam;
+                        on_overlay_closed(hwnd);
+                    } else {
+                        refresh_overlay_presenter(hwnd);
+                    }
+                    return 0;
+                }
+                const WndProcRemapResult remap = resolve_wndproc_targets(g_cfg.controls, static_cast<uint16_t>(wParam));
+                for (size_t i = 0; i < remap.extraCount; ++i) {
+                    if (!nonRepeat && is_mouse_button_vk(remap.extraTargets[i])) continue;
+                    emit_synth_engine_input(hwnd, msg, remap.extraTargets[i], lParam);
+                }
+                if (!remap.forwardOriginal) {
+                    return 0;
+                }
+            }
+            break;
+
+        case WM_KEYUP:
+        case WM_SYSKEYUP:
+        case WM_CHAR:
+            if (g_presenterActive.load(std::memory_order_acquire)) {
+                if (g_overlayMenu.is_open()) {
+                    return 0;
+                }
+                const bool isKeyUp = (msg == WM_KEYUP || msg == WM_SYSKEYUP);
+                if (isKeyUp && g_swallowNextKeyUpVk != 0 && wParam == g_swallowNextKeyUpVk) {
+                    g_swallowNextKeyUpVk = 0;
+                    return 0;
+                }
+                if (isKeyUp) {
+                    const WndProcRemapResult remap = resolve_wndproc_targets(g_cfg.controls, static_cast<uint16_t>(wParam));
+                    for (size_t i = 0; i < remap.extraCount; ++i) {
+                        emit_synth_engine_input(hwnd, msg, remap.extraTargets[i], lParam);
+                    }
+                    if (!remap.forwardOriginal) {
+                        return 0;
+                    }
+                }
+            }
+            break;
+
+        case WM_MOUSEWHEEL:
+            if (g_presenterActive.load(std::memory_order_acquire) && g_overlayMenu.is_open()) {
+                if (g_overlayMenu.on_mouse_wheel(GET_WHEEL_DELTA_WPARAM(wParam))) {
+                    refresh_overlay_presenter(hwnd);
+                }
+                return 0;
             }
             break;
 
@@ -304,21 +752,102 @@ LRESULT CALLBACK Hook_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         case WM_LBUTTONUP:
         case WM_RBUTTONDOWN:
         case WM_RBUTTONUP:
+        case WM_MBUTTONDOWN:
+        case WM_MBUTTONUP:
+        case WM_XBUTTONDOWN:
+        case WM_XBUTTONUP:
         case WM_LBUTTONDBLCLK:
         case WM_RBUTTONDBLCLK:
             if (g_presenterActive.load(std::memory_order_acquire)) {
+                if (g_overlayMenu.is_open()) {
+                    const int mx = GET_X_LPARAM(lParam);
+                    const int my = GET_Y_LPARAM(lParam);
+                    OverlayChangeFlags ch{};
+                    if (msg == WM_MOUSEMOVE) {
+                        g_virtualCursorClientX.store(mx, std::memory_order_relaxed);
+                        g_virtualCursorClientY.store(my, std::memory_order_relaxed);
+                        g_overlayMenu.on_mouse_move(mx, my, ch);
+                    } else if (msg == WM_LBUTTONDOWN) {
+                        if (!g_cfg.headless && !g_overlayMenu.is_capturing()) SetCapture(hwnd);
+                        g_overlayMenu.on_mouse_down(mx, my, false, ch);
+                    } else if (msg == WM_RBUTTONDOWN) {
+                        g_overlayMenu.on_mouse_down(mx, my, true, ch);
+                    } else if (msg == WM_MBUTTONDOWN) {
+                        g_overlayMenu.on_mouse_button_bind(VK_MBUTTON, mx, my, ch);
+                    } else if (msg == WM_XBUTTONDOWN) {
+                        const WPARAM xvk = (GET_XBUTTON_WPARAM(wParam) == XBUTTON1) ? VK_XBUTTON1 : VK_XBUTTON2;
+                        g_overlayMenu.on_mouse_button_bind(xvk, mx, my, ch);
+                    } else if (msg == WM_LBUTTONUP) {
+                        if (GetCapture() == hwnd) ReleaseCapture();
+                        g_overlayMenu.on_mouse_up(mx, my);
+                        flush_ini_save();
+                    }
+                    if (!g_overlayMenu.is_open()) {
+                        if (msg == WM_LBUTTONDOWN) g_swallowNextLButtonUp = true;
+                        else if (msg == WM_RBUTTONDOWN) g_swallowNextRButtonUp = true;
+                        on_overlay_closed(hwnd);
+                    } else if (ch.anyChanged) {
+                        sync_from_overlay(hwnd, ch, msg == WM_MOUSEMOVE && g_overlayMenu.is_dragging_slider());
+                    } else {
+                        refresh_overlay_presenter(hwnd);
+                    }
+                    return 0;
+                }
+                if (msg == WM_LBUTTONUP && g_swallowNextLButtonUp) {
+                    g_swallowNextLButtonUp = false;
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    return 0;
+                }
+                if (msg == WM_RBUTTONUP && g_swallowNextRButtonUp) {
+                    g_swallowNextRButtonUp = false;
+                    return 0;
+                }
                 const int wx = GET_X_LPARAM(lParam);
                 const int wy = GET_Y_LPARAM(lParam);
-                const Point2i pt = remap_mouse_to_engine(
+                g_virtualCursorClientX.store(wx, std::memory_order_relaxed);
+                g_virtualCursorClientY.store(wy, std::memory_order_relaxed);
+                Point2i pt = remap_mouse_to_engine(
                     wx, wy,
                     get_presenter().active_viewport(),
                     g_activeEngineClientW.load(std::memory_order_acquire),
                     g_activeEngineClientH.load(std::memory_order_acquire));
+                const int cropX = g_activeCropX.load(std::memory_order_acquire);
+                const int scaleX = g_baseEngineScaleX.load(std::memory_order_relaxed);
+                pt.x += cropX * scaleX;
+                g_virtualCursorEngX.store(pt.x, std::memory_order_relaxed);
+                g_virtualCursorEngY.store(pt.y, std::memory_order_relaxed);
                 lParam = MAKELPARAM(pt.x, pt.y);
+
+                uint16_t mouseVk = 0;
+                bool mouseDown = false;
+                if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) { mouseVk = VK_LBUTTON; mouseDown = true; }
+                else if (msg == WM_LBUTTONUP) { mouseVk = VK_LBUTTON; mouseDown = false; }
+                else if (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONDBLCLK) { mouseVk = VK_RBUTTON; mouseDown = true; }
+                else if (msg == WM_RBUTTONUP) { mouseVk = VK_RBUTTON; mouseDown = false; }
+                else if (msg == WM_MBUTTONDOWN) { mouseVk = VK_MBUTTON; mouseDown = true; }
+                else if (msg == WM_MBUTTONUP) { mouseVk = VK_MBUTTON; mouseDown = false; }
+                else if (msg == WM_XBUTTONDOWN) { mouseVk = (GET_XBUTTON_WPARAM(wParam) == XBUTTON1) ? VK_XBUTTON1 : VK_XBUTTON2; mouseDown = true; }
+                else if (msg == WM_XBUTTONUP) { mouseVk = (GET_XBUTTON_WPARAM(wParam) == XBUTTON1) ? VK_XBUTTON1 : VK_XBUTTON2; mouseDown = false; }
+                if (mouseVk != 0) {
+                    const WndProcRemapResult remap = resolve_wndproc_targets(g_cfg.controls, mouseVk);
+                    for (size_t i = 0; i < remap.extraCount; ++i) {
+                        emit_synth_engine_input(hwnd, mouseDown ? WM_KEYDOWN : WM_KEYUP, remap.extraTargets[i], 0);
+                    }
+                    if (!remap.forwardOriginal) {
+                        return 0;
+                    }
+                }
             }
             break;
 
         case WM_DESTROY:
+            if (!g_cfg.headless) {
+                KillTimer(hwnd, kGamepadTimerId);
+            }
+            if (GetCapture() == hwnd) {
+                ReleaseCapture();
+            }
+            flush_ini_save();
             if (g_presenterActive.exchange(false, std::memory_order_acq_rel)) {
                 if (D3D11Presenter* p = g_presenter.load(std::memory_order_acquire)) {
                     p->shutdown();
@@ -388,22 +917,8 @@ bool raw_file_exists_no_hook(const char* path) {
 }
 
 bool apply_nocd_and_l10n_path(LPCSTR lpFileName, bool isWriteOperation, std::string& outPath) {
-    if (!lpFileName) return false;
-    std::string rewritten;
-    const bool didCdRewrite = rewrite_cd_path(lpFileName, g_exeDirA, rewritten);
-    const char* effective = didCdRewrite ? rewritten.c_str() : lpFileName;
-
-    std::string localized;
-    if (resolve_localized_overlay_path(
-            effective, g_exeDirA, g_cfg.lang, isWriteOperation, localized, raw_file_exists_no_hook)) {
-        outPath = std::move(localized);
-        return true;
-    }
-    if (didCdRewrite) {
-        outPath = std::move(rewritten);
-        return true;
-    }
-    return false;
+    return resolve_nocd_and_l10n_path_with(
+        lpFileName, g_exeDirA, g_cfg.lang, isWriteOperation, raw_file_exists_no_hook, outPath);
 }
 
 HANDLE WINAPI Hook_CreateFileA(
@@ -455,7 +970,11 @@ LSTATUS WINAPI Hook_RegOpenKeyExA(
     REGSAM samDesired,
     PHKEY phkResult) {
     if (is_virtual_registry_path(hKey, lpSubKey)) {
-        if (phkResult) *phkResult = virtual_reg_handle();
+        // Sm_win2.exe @ 0x00403115 mistakenly passes g_App->m_pCanvas as phkResult;
+        // writing 'SMZZ' there corrupts CCanvas+0 and triggers RtlFreeHeap AV in CCanvas::Destroy.
+        if (phkResult && !is_smzz_canvas_ptr(phkResult, g_mainExe)) {
+            *phkResult = virtual_reg_handle();
+        }
         return ERROR_SUCCESS;
     }
     return g_origRegOpenKeyExA
@@ -584,7 +1103,8 @@ HWND WINAPI Hook_CreateWindowExA(
     if (isMainTopWindow) {
         // Apply Sm_win2.exe widescreen patches outside DllMain and strictly before CApp::Init allocates CCanvas.
         // Transactional across both .rdata vtable hooks and .text sites: rollback hooks if .text patching fails.
-        if (g_cfg.widescreen && !g_widescreenApplied.load(std::memory_order_acquire)) {
+        set_widescreen_enabled(g_cfg.widescreen);
+        if (!g_widescreenApplied.load(std::memory_order_acquire)) {
             std::string patchErr;
             if (install_smzz_win2_draw_hooks(g_mainExe, &patchErr)) {
                 if (apply_smzz_win2_widescreen_patches(g_mainExe, &patchErr)) {
@@ -595,19 +1115,22 @@ HWND WINAPI Hook_CreateWindowExA(
             }
         }
 
-        // Apply Sm_win2.exe VWF font hook and transactional RAM .EXE string injection when lang=en.
+        // Always install CFont VWF sites + load subtitle/HD2D tables when files exist on disk so menu toggles work live.
         if (!g_l10nApplied.exchange(true, std::memory_order_acq_rel)) {
             const bool enableEn = (g_cfg.lang == "en");
             std::string l10nErr;
-            apply_smzz_win2_vwf_patches(g_mainExe, enableEn, &l10nErr);
-            if (enableEn && !g_exeDirA.empty()) {
-                apply_smzz_win2_exe_strings_from_file(g_mainExe, g_exeDirA + "\\en\\smzz_exe_strings.json", &l10nErr);
+            apply_smzz_win2_vwf_patches(g_mainExe, enableEn && g_cfg.vwf, &l10nErr, enableEn);
+            if (!g_exeDirA.empty()) {
+                if (enableEn) {
+                    g_exeStringsApplied = apply_smzz_win2_exe_strings_from_file(
+                        g_mainExe, g_exeDirA + "\\en\\smzz_exe_strings.json", &l10nErr);
+                }
                 std::string subErr;
                 load_fmv_subtitles_from_file(g_exeDirA + "\\en\\smzz_fmv_subtitles.json", g_fmvSubtitles, &subErr);
             }
         }
-        // Install 4x HD Bucket-B CSaf/blitter hooks when hd_2d=1.
-        if (g_cfg.hd2d && !g_hd2dApplied.exchange(true, std::memory_order_acq_rel) && !g_exeDirA.empty()) {
+        // Install 4x HD Bucket-B CSaf/blitter hooks whenever bucket_b_manifest.json is present.
+        if (!g_hd2dApplied.exchange(true, std::memory_order_acq_rel) && !g_exeDirA.empty()) {
             std::string hdErr;
             install_smzz_win2_hd2d_hooks(g_mainExe, g_exeDirA, &hdErr);
         }
@@ -616,18 +1139,50 @@ HWND WINAPI Hook_CreateWindowExA(
         }
 
         RECT r{};
-        compute_window_rect(g_cfg.windowWidth, g_cfg.windowHeight, g_cfg.fullscreen, g_cfg.headless, finalStyle, r);
-        finalX = r.left;
-        finalY = r.top;
-        finalW = r.right - r.left;
-        finalH = r.bottom - r.top;
-        finalExStyle &= ~WS_EX_TOPMOST;
         if (g_cfg.headless) {
-            finalStyle &= ~WS_VISIBLE;
-            finalExStyle |= WS_EX_NOACTIVATE;
-            g_isFullscreen = false;
+            finalStyle = WS_POPUP;
+            finalExStyle = (finalExStyle & ~WS_EX_TOPMOST) | WS_EX_NOACTIVATE;
+            finalX = 0;
+            finalY = 0;
+            finalW = std::max(320, g_cfg.windowWidth);
+            finalH = std::max(200, g_cfg.windowHeight);
+            g_isBorderless = false;
         } else {
-            g_isFullscreen = g_cfg.fullscreen;
+            POINT curPt{};
+            GetCursorPos(&curPt);
+            HMONITOR mon = MonitorFromPoint(curPt, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{sizeof(MONITORINFO)};
+            if (!GetMonitorInfoW(mon, &mi)) {
+                mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+                mi.cbSize = sizeof(MONITORINFO);
+                GetMonitorInfoW(mon, &mi);
+            }
+            DWORD dummyWinStyle = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+            const RECT winRect = compute_window_mode_rect(
+                mi.rcMonitor, mi.rcWork, false, false, g_cfg.windowWidth, g_cfg.windowHeight, dummyWinStyle);
+            const bool wantBorderless = g_cfg.borderlessWindow || g_cfg.fullscreen;
+            if (wantBorderless) {
+                g_cfg.borderlessWindow = true;
+                g_cfg.fullscreen = true;
+                finalStyle = WS_POPUP | WS_VISIBLE;
+                finalExStyle &= ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE | WS_EX_TOPMOST);
+                r = compute_window_mode_rect(
+                    mi.rcMonitor, mi.rcWork, true, g_cfg.borderlessFitMonitor,
+                    g_cfg.windowWidth, g_cfg.windowHeight, finalStyle);
+                g_savedPlacement.length = sizeof(WINDOWPLACEMENT);
+                g_savedPlacement.showCmd = SW_SHOWNORMAL;
+                g_savedPlacement.rcNormalPosition = winRect;
+                g_isBorderless = true;
+            } else {
+                finalStyle = dummyWinStyle;
+                r = winRect;
+                g_isBorderless = false;
+                finalExStyle &= ~WS_EX_TOPMOST;
+            }
+            finalX = r.left;
+            finalY = r.top;
+            finalW = r.right - r.left;
+            finalH = r.bottom - r.top;
         }
     }
 
@@ -636,11 +1191,22 @@ HWND WINAPI Hook_CreateWindowExA(
         finalX, finalY, finalW, finalH, hWndParent, hMenu, hInstance, lpParam);
 
     if (hwnd && isMainTopWindow) {
+        if (g_isBorderless && !g_cfg.headless) {
+            SetWindowPos(hwnd, HWND_TOP, finalX, finalY, finalW, finalH, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        }
         g_gameHwnd = hwnd;
         g_origWndProc = reinterpret_cast<WNDPROC>(
             SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Hook_WndProc)));
         if (get_presenter().init_window(hwnd, g_cfg)) {
             g_presenterActive.store(true, std::memory_order_release);
+            g_overlayMenu.sync_from_config(g_cfg);
+            if (g_cfg.qaOpenMenu >= 1 && g_cfg.qaOpenMenu <= 3) {
+                g_overlayMenu.set_open(true, g_cfg.qaOpenMenu - 1);
+            }
+            if (!g_cfg.headless) {
+                SetTimer(hwnd, kGamepadTimerId, 16u, nullptr);
+            }
+            refresh_overlay_presenter(hwnd);
         }
     }
     return hwnd;
@@ -699,6 +1265,34 @@ BOOL WINAPI Hook_InvalidateRect(HWND hWnd, const RECT* lpRect, BOOL bErase) {
     return ok;
 }
 
+SHORT WINAPI Hook_GetAsyncKeyState(int vKey) {
+    ensure_config_loaded();
+    if (g_presenterActive.load(std::memory_order_acquire) && g_overlayMenu.is_open()) {
+        return 0;
+    }
+    if (g_cfg.headless) return 0;
+    bool down = false;
+    const auto padDown = copy_gamepad_down_state();
+    if (query_governed_vk_down(g_cfg.controls, vKey, raw_smzz_async_key_down, nullptr, &padDown, down)) {
+        return down ? static_cast<SHORT>(0x8001) : static_cast<SHORT>(0);
+    }
+    return g_origGetAsyncKeyState ? g_origGetAsyncKeyState(vKey) : GetAsyncKeyState(vKey);
+}
+
+SHORT WINAPI Hook_GetKeyState(int vKey) {
+    ensure_config_loaded();
+    if (g_presenterActive.load(std::memory_order_acquire) && g_overlayMenu.is_open()) {
+        return 0;
+    }
+    if (g_cfg.headless) return 0;
+    bool down = false;
+    const auto padDown = copy_gamepad_down_state();
+    if (query_governed_vk_down(g_cfg.controls, vKey, raw_smzz_sync_key_down, nullptr, &padDown, down)) {
+        return down ? static_cast<SHORT>(0x8000) : static_cast<SHORT>(0);
+    }
+    return g_origGetKeyState ? g_origGetKeyState(vKey) : GetKeyState(vKey);
+}
+
 int WINAPI Hook_StretchDIBits(
     HDC hdc,
     int xDest,
@@ -729,6 +1323,7 @@ int WINAPI Hook_StretchDIBits(
         const int stride = ((w * 2 + 3) & ~3);
 
         int submitW = w;
+        int cropX = 0;
         if (g_widescreenApplied.load(std::memory_order_acquire) &&
             w == kWidescreenWidth && h == kWidescreenHeight) {
             int activeMapPixelW = 0;
@@ -740,6 +1335,13 @@ int WINAPI Hook_StretchDIBits(
                 if (activeMapPixelW > 0 && activeMapPixelW <= kOriginalWidth) {
                     clamp_active_narrow_map_camera(g_mainExe, kOriginalWidth);
                 }
+            } else if (!g_cfg.widescreen) {
+                // Live 16:9 -> centered 4:3 crop while keeping 428 buffer intact so switching back is instant.
+                submitW = kOriginalWidth;
+                cropX = (kWidescreenWidth - kOriginalWidth) / 2;
+                if (activeMapPixelW > 0) {
+                    clamp_active_narrow_map_camera(g_mainExe, kWidescreenWidth);
+                }
             } else if (activeMapPixelW > kOriginalWidth) {
                 // Defensive fallback; primary clamping runs synchronously pre-draw in Hook_CLayerManager_Draw.
                 clamp_active_narrow_map_camera(g_mainExe, kWidescreenWidth);
@@ -748,16 +1350,21 @@ int WINAPI Hook_StretchDIBits(
 
         const int scaleX = g_baseEngineScaleX.load(std::memory_order_relaxed);
         const int scaleY = g_baseEngineScaleY.load(std::memory_order_relaxed);
+        g_activeCropX.store(cropX, std::memory_order_release);
         g_activeEngineClientW.store(submitW * scaleX, std::memory_order_release);
         g_activeEngineClientH.store(h * scaleY, std::memory_order_release);
 
+        const uint8_t* rgbSrc = static_cast<const uint8_t*>(lpBits) + static_cast<size_t>(cropX) * 2u;
         g_rgbaScratch.resize(static_cast<size_t>(submitW) * static_cast<size_t>(h) * 4u);
-        rgb555_to_rgba8(static_cast<const uint8_t*>(lpBits), stride, submitW, h, topDown, g_rgbaScratch.data());
+        rgb555_to_rgba8(rgbSrc, stride, submitW, h, topDown, g_rgbaScratch.data());
         std::vector<HdQuadDraw> hdQuads;
         if (g_cfg.hd2d) {
-            consume_active_hd_quads(static_cast<const uint8_t*>(lpBits), stride, submitW, h, topDown, hdQuads);
+            consume_active_hd_quads(rgbSrc, stride, submitW, h, topDown, hdQuads, cropX);
         }
-        get_presenter().submit_frame(g_rgbaScratch.data(), submitW, h, hdQuads.empty() ? nullptr : &hdQuads);
+        const FrameMotionMeta motionMeta = query_active_motion_meta(g_mainExe);
+        get_presenter().submit_frame(
+            g_rgbaScratch.data(), submitW, h,
+            hdQuads.empty() ? nullptr : &hdQuads, nullptr, false, &motionMeta);
         return SrcHeight;
     }
 
@@ -779,16 +1386,23 @@ void* WINAPI Hook_BinkBufferOpen(HWND wnd, uint32_t width, uint32_t height, uint
         // 3 = BINKSURFACE565 (16-bit RGB565, directly verified in Sm_win2.exe @ 0x0040389D).
         vb->surfaceType = static_cast<uint32_t>(BinkPixelFormat::Rgb565);
         vb->bufferPitch = ((width * 2u + 3u) & ~3u);
-        vb->pixels.assign(static_cast<size_t>(vb->bufferPitch) * static_cast<size_t>(height), 0u);
+        vb->screenWidth = width;
+        vb->screenHeight = height;
+        vb->screenDepth = 16u;
+        vb->stretchWidth = width;
+        vb->stretchHeight = height;
+        vb->wnd = wnd;
+        vb->pixelsSize = static_cast<size_t>(vb->bufferPitch) * static_cast<size_t>(height);
+        vb->pixelsData = new uint8_t[vb->pixelsSize]();
         {
             std::lock_guard<std::mutex> lk(g_binkMutex);
             if (!g_qaSeekSeedPixels.empty() && g_qaSeekSeedWidth == width && g_qaSeekSeedHeight == height &&
-                g_qaSeekSeedPitch == vb->bufferPitch && g_qaSeekSeedPixels.size() == vb->pixels.size()) {
+                g_qaSeekSeedPitch == vb->bufferPitch && g_qaSeekSeedPixels.size() == vb->pixelsSize) {
                 // Seed buffer with decoded frame target-1 so static blocks untouched by frame target aren't black.
-                vb->pixels = g_qaSeekSeedPixels;
+                std::memcpy(vb->pixelsData, g_qaSeekSeedPixels.data(), vb->pixelsSize);
                 g_qaSeekSeedPixels.clear();
             }
-            vb->buffer = vb->pixels.data();
+            vb->buffer = vb->pixelsData;
             vb->submittedOnce = false;
             g_virtualBinkBuffers.push_back(vb);
         }
@@ -809,6 +1423,7 @@ void WINAPI Hook_BinkBufferClose(void* buf) {
             }
         }
         if (toDelete) {
+            delete[] toDelete->pixelsData;
             delete toDelete;
             return;
         }
@@ -852,8 +1467,8 @@ void WINAPI Hook_BinkBufferBlit(void* buf, const void* rects, uint32_t numRects)
                 const int w = static_cast<int>(vb->width);
                 const int h = static_cast<int>(vb->height);
                 submitRgba.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
-                if (bink_buffer_to_rgba8(
-                        vb->pixels.data(),
+                if (vb->pixelsData && bink_buffer_to_rgba8(
+                        vb->pixelsData,
                         static_cast<int>(vb->bufferPitch),
                         w, h,
                         static_cast<BinkPixelFormat>(vb->surfaceType),
@@ -872,18 +1487,21 @@ void WINAPI Hook_BinkBufferBlit(void* buf, const void* rects, uint32_t numRects)
         if (shouldSubmit) {
             const int scaleX = g_baseEngineScaleX.load(std::memory_order_relaxed);
             const int scaleY = g_baseEngineScaleY.load(std::memory_order_relaxed);
+            g_activeCropX.store(0, std::memory_order_release);
             g_activeEngineClientW.store(submitW * scaleX, std::memory_order_release);
             g_activeEngineClientH.store(submitH * scaleY, std::memory_order_release);
             // Lock-order safe: g_binkMutex is released before acquiring D3D11Presenter::m_frameMutex.
             g_lastBinkBlitTickMs.store(GetTickCount64(), std::memory_order_release);
             std::string subText;
             bool maskBottomBar = false;
-            if (g_cfg.lang == "en" && !movieName.empty()) {
+            if (g_cfg.fmvSubtitles && g_cfg.lang == "en" && !movieName.empty()) {
                 lookup_fmv_subtitle(g_fmvSubtitles, movieName, curFrame, subText, maskBottomBar);
             }
+            FrameMotionMeta fmvMeta{};
+            fmvMeta.isFmv = true;
             get_presenter().submit_frame(
                 submitRgba.data(), submitW, submitH, nullptr,
-                subText.empty() ? nullptr : &subText, maskBottomBar);
+                subText.empty() ? nullptr : &subText, maskBottomBar, &fmvMeta);
         }
         return;
     }
@@ -897,8 +1515,10 @@ int32_t WINAPI Hook_BinkBufferSetOffset(void* buf, int32_t destX, int32_t destY)
         std::lock_guard<std::mutex> lk(g_binkMutex);
         auto it = std::find(g_virtualBinkBuffers.begin(), g_virtualBinkBuffers.end(), buf);
         if (it != g_virtualBinkBuffers.end()) {
-            (*it)->windowX = destX;
-            (*it)->windowY = destY;
+            (*it)->clientOffsetX = destX;
+            (*it)->clientOffsetY = destY;
+            (*it)->destX = destX;
+            (*it)->destY = destY;
             return 1;
         }
     }
@@ -915,9 +1535,17 @@ int32_t WINAPI Hook_BinkBufferCheckWinPos(void* buf, int32_t* newX, int32_t* new
 int32_t WINAPI Hook_BinkSetSoundSystem(void* openFn, uint32_t param) {
     ensure_config_loaded();
     if (g_cfg.headless) {
+        g_binkSoundDisabled.store(true, std::memory_order_release);
         return 1;
     }
-    return g_origBinkSetSoundSystem ? g_origBinkSetSoundSystem(openFn, param) : 0;
+    HMODULE binkMod = GetModuleHandleW(L"binkw32.dll");
+    void* fnMiles = binkMod ? reinterpret_cast<void*>(GetProcAddress(binkMod, "_BinkOpenMiles@4")) : nullptr;
+    void* fnDirectSound = binkMod ? reinterpret_cast<void*>(GetProcAddress(binkMod, "_BinkOpenDirectSound@4")) : nullptr;
+    bool soundDisabled = false;
+    const int32_t ret = select_bink_sound_system(
+        openFn, param, waveOutGetNumDevs() != 0, fnMiles, fnDirectSound, g_origBinkSetSoundSystem, soundDisabled);
+    g_binkSoundDisabled.store(soundDisabled, std::memory_order_release);
+    return ret;
 }
 
 bool is_safe_relative_qa_movie(const std::string& raw, std::string& outRel) {
@@ -941,15 +1569,12 @@ bool is_safe_relative_qa_movie(const std::string& raw, std::string& outRel) {
 }
 
 bool read_bink_header_seh(void* handle, uint32_t& outW, uint32_t& outH, uint32_t& outFrames) {
-    __try {
+    return run_seh([&] {
         const auto* raw = static_cast<const uint8_t*>(handle);
         outW = *reinterpret_cast<const uint32_t*>(raw + 0x00u);
         outH = *reinterpret_cast<const uint32_t*>(raw + 0x04u);
         outFrames = *reinterpret_cast<const uint32_t*>(raw + 0x10u);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
 }
 
 bool seek_bink_seed_loop_seh(
@@ -961,17 +1586,14 @@ bool seek_bink_seed_loop_seh(
     int32_t(WINAPI* fnDo)(void*),
     void(WINAPI* fnNext)(void*),
     int32_t(WINAPI* fnCopy)(void*, void*, int32_t, uint32_t, uint32_t, uint32_t, uint32_t)) {
-    __try {
+    return run_seh([&] {
         for (uint32_t f = 1u; f < target; ++f) {
             fnDo(handle);
             fnCopy(handle, seedPtr, pitch, height, 0u, 0u,
                    static_cast<uint32_t>(BinkPixelFormat::Rgb565));
             fnNext(handle);
         }
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
 }
 
 bool seek_bink_and_seed_buffer(void* handle, int targetFrame) {
@@ -1007,8 +1629,11 @@ bool seek_bink_and_seed_buffer(void* handle, int targetFrame) {
 
 void* WINAPI Hook_BinkOpen(const char* name, uint32_t flags) {
     ensure_config_loaded();
+    if (!name || name[0] == '\0') {
+        return nullptr;
+    }
     std::string overridePath;
-    std::string effectiveLabel = name ? std::string(name) : std::string{};
+    std::string effectiveLabel(name);
     bool didQaRedirect = false;
     std::string safeRel;
     if (g_cfg.headless && !g_exeDirA.empty() && is_safe_relative_qa_movie(g_cfg.qaMovie, safeRel) &&
@@ -1017,8 +1642,11 @@ void* WINAPI Hook_BinkOpen(const char* name, uint32_t flags) {
         name = overridePath.c_str();
         effectiveLabel = safeRel;
         didQaRedirect = true;
+    } else if (resolve_bink_open_path(name, g_exeDirA, g_cfg.lang, raw_file_exists_no_hook, overridePath)) {
+        name = overridePath.c_str();
+        effectiveLabel = overridePath;
     }
-    if (g_cfg.headless) {
+    if (g_cfg.headless || g_binkSoundDisabled.load(std::memory_order_acquire)) {
         if (HMODULE binkMod = GetModuleHandleW(L"binkw32.dll")) {
             using FnBinkSetSoundTrack = void(WINAPI*)(uint32_t);
             if (auto fnTrack = reinterpret_cast<FnBinkSetSoundTrack>(GetProcAddress(binkMod, "_BinkSetSoundTrack@4"))) {
@@ -1117,7 +1745,7 @@ void install_runtime_hooks(HMODULE selfDll) {
 
     char exePathA[MAX_PATH] = {};
     const DWORD exeLen = GetModuleFileNameA(mainExe, exePathA, static_cast<DWORD>(std::size(exePathA)));
-    if (exeLen > 0) {
+    if (exeLen > 0 && exeLen < static_cast<DWORD>(std::size(exePathA))) {
         g_exeDirA.assign(exePathA, exeLen);
         const size_t slash = g_exeDirA.find_last_of("\\/");
         if (slash != std::string::npos) g_exeDirA.resize(slash);
@@ -1125,7 +1753,7 @@ void install_runtime_hooks(HMODULE selfDll) {
 
     wchar_t dllPathW[MAX_PATH] = {};
     const DWORD dllLen = GetModuleFileNameW(selfDll ? selfDll : mainExe, dllPathW, static_cast<DWORD>(std::size(dllPathW)));
-    if (dllLen > 0) {
+    if (dllLen > 0 && dllLen < static_cast<DWORD>(std::size(dllPathW))) {
         g_iniPathW.assign(dllPathW, dllLen);
         const size_t slash = g_iniPathW.find_last_of(L"\\/");
         if (slash != std::wstring::npos) g_iniPathW.resize(slash + 1);
@@ -1139,8 +1767,11 @@ void install_runtime_hooks(HMODULE selfDll) {
                      reinterpret_cast<void**>(&g_origGetVolumeInformationA));
     patch_cd_file_hooks_in_module(mainExe);
 
-    // Also redirect CD2 movie/audio paths opened directly by statically imported RAD Bink / Miles DLLs.
-    patch_cd_file_hooks_in_module(GetModuleHandleW(L"binkw32.dll"));
+    // Also redirect CD2 movie/audio paths opened directly by statically imported RAD Bink / Miles DLLs,
+    // and NOP binkw32.dll v3.0.0.0's leaked 0x000B0000 VGA debug writes that crash Win11 during FMVs.
+    HMODULE binkMod = GetModuleHandleW(L"binkw32.dll");
+    patch_cd_file_hooks_in_module(binkMod);
+    patch_binkw32_vga_debug_writes(binkMod);
     patch_cd_file_hooks_in_module(GetModuleHandleW(L"mss32.dll"));
 
     patch_module_iat(mainExe, "ADVAPI32.dll", "RegOpenKeyExA", reinterpret_cast<void*>(Hook_RegOpenKeyExA),
@@ -1168,6 +1799,10 @@ void install_runtime_hooks(HMODULE selfDll) {
                      reinterpret_cast<void**>(&g_origGetClientRect));
     patch_module_iat(mainExe, "USER32.dll", "InvalidateRect", reinterpret_cast<void*>(Hook_InvalidateRect),
                      reinterpret_cast<void**>(&g_origInvalidateRect));
+    patch_module_iat(mainExe, "USER32.dll", "GetAsyncKeyState", reinterpret_cast<void*>(Hook_GetAsyncKeyState),
+                     reinterpret_cast<void**>(&g_origGetAsyncKeyState));
+    patch_module_iat(mainExe, "USER32.dll", "GetKeyState", reinterpret_cast<void*>(Hook_GetKeyState),
+                     reinterpret_cast<void**>(&g_origGetKeyState));
 
     patch_module_iat(mainExe, "GDI32.dll", "StretchDIBits", reinterpret_cast<void*>(Hook_StretchDIBits),
                      reinterpret_cast<void**>(&g_origStretchDIBits));
@@ -1201,6 +1836,119 @@ void install_runtime_hooks(HMODULE selfDll) {
                      reinterpret_cast<void**>(&g_origAilStartStream));
     patch_module_iat(mainExe, "mss32.dll", "_AIL_start_sample@4", reinterpret_cast<void*>(Hook_AilStartSample),
                      reinterpret_cast<void**>(&g_origAilStartSample));
+}
+
+size_t patch_binkw32_vga_debug_writes_buffer(uint8_t* image, size_t imageSize) {
+    if (!verify_bink_pe_sites(image, imageSize)) {
+        return 0u;
+    }
+    size_t patched = 0u;
+    for (const auto& site : kBinkVgaDebugSites) {
+        std::memset(image + site.rva, 0x90, site.size);
+        ++patched;
+    }
+    return patched;
+}
+
+size_t patch_binkw32_vga_debug_writes(HMODULE binkMod) {
+    if (!binkMod) return 0u;
+    auto* base = reinterpret_cast<uint8_t*>(binkMod);
+    bool headerAndSitesOk = false;
+    run_seh([&] {
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0) return;
+        const size_t ntOff = static_cast<size_t>(dos->e_lfanew);
+        if (ntOff > 0x1000u) return;
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + ntOff);
+        if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_I386) return;
+        headerAndSitesOk = verify_bink_pe_sites(base, nt->OptionalHeader.SizeOfImage);
+    });
+    if (!headerAndSitesOk) {
+        return 0u;
+    }
+
+    const size_t siteCount = std::size(kBinkVgaDebugSites);
+    const uint32_t minRva = kBinkVgaDebugSites[0].rva;
+    const uint32_t maxEnd = kBinkVgaDebugSites[siteCount - 1u].rva + kBinkVgaDebugSites[siteCount - 1u].size;
+    DWORD oldProt = 0;
+    // All 6 sites reside in one contiguous span (~1.1 KB): protect/restore once so earlier restores never lock later sites.
+    if (!VirtualProtect(base + minRva, maxEnd - minRva, PAGE_EXECUTE_READWRITE, &oldProt)) {
+        return 0u;
+    }
+    for (const auto& site : kBinkVgaDebugSites) {
+        std::memset(base + site.rva, 0x90, site.size);
+    }
+    DWORD dummy = 0;
+    VirtualProtect(base + minRva, maxEnd - minRva, oldProt, &dummy);
+    FlushInstructionCache(GetCurrentProcess(), base + minRva, maxEnd - minRva);
+    return siteCount;
+}
+
+int32_t select_bink_sound_system(
+    void* openFn,
+    uint32_t param,
+    bool hasAudioOutput,
+    void* fnMiles,
+    void* fnDirectSound,
+    int32_t(WINAPI* origSetSound)(void*, uint32_t),
+    bool& outSoundDisabled) {
+    if (!hasAudioOutput || !origSetSound) {
+        outSoundDisabled = true;
+        return 1;
+    }
+    // Preserve real FMV audio: skip null-driver Miles open directly into DirectSound fallback.
+    const bool skipMilesNullDriver = (fnMiles != nullptr && openFn == fnMiles && param == 0u);
+    if (!skipMilesNullDriver && openFn != nullptr && origSetSound(openFn, param) != 0) {
+        outSoundDisabled = false;
+        return 1;
+    }
+    if (fnDirectSound != nullptr && !(openFn == fnDirectSound && param == 0u) &&
+        origSetSound(fnDirectSound, 0u) != 0) {
+        outSoundDisabled = false;
+        return 1;
+    }
+    outSoundDisabled = true;
+    return 1;
+}
+
+bool is_smzz_canvas_ptr(const void* ptr, HMODULE mainExe) {
+    if (!ptr || !mainExe) return false;
+    const void* canvasPtr = nullptr;
+    return read_smzz_canvas_ptr_seh(mainExe, canvasPtr) && canvasPtr == ptr;
+}
+
+bool resolve_nocd_and_l10n_path_with(
+    const char* rawName,
+    const std::string& exeDir,
+    const std::string& lang,
+    bool isWriteOperation,
+    bool (*fileExists)(const char*),
+    std::string& outPath) {
+    if (!rawName || rawName[0] == '\0') return false;
+    std::string rewritten;
+    const bool didCdRewrite = !exeDir.empty() && rewrite_cd_path(rawName, exeDir, rewritten);
+    const char* effective = didCdRewrite ? rewritten.c_str() : rawName;
+
+    std::string localized;
+    if (!exeDir.empty() &&
+        resolve_localized_overlay_path(effective, exeDir, lang, isWriteOperation, localized, fileExists)) {
+        outPath = std::move(localized);
+        return true;
+    }
+    if (didCdRewrite) {
+        outPath = std::move(rewritten);
+        return true;
+    }
+    return false;
+}
+
+bool resolve_bink_open_path(
+    const char* rawName,
+    const std::string& exeDir,
+    const std::string& lang,
+    bool (*fileExists)(const char*),
+    std::string& outPath) {
+    return resolve_nocd_and_l10n_path_with(rawName, exeDir, lang, false, fileExists, outPath);
 }
 
 void shutdown_runtime_hooks() {
